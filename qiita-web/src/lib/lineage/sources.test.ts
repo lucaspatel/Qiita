@@ -1,0 +1,287 @@
+import { tableFromArrays, tableToIPC } from 'apache-arrow';
+import { strToU8, zipSync } from 'fflate';
+import { beforeEach, describe, expect, it, vi } from 'vitest';
+import type { ApiResult } from '$lib/api';
+import type { FeatureTable } from '$lib/featureTable';
+
+// A fake control plane keyed by route. Each entry is the data to answer, or an
+// HTTP status to fail with.
+type Answer = object | number;
+const fake = vi.hoisted(() => ({
+  routes: new Map<string, unknown>(),
+  calls: [] as string[]
+}));
+
+const answer = (key: string): ApiResult<never> => {
+  fake.calls.push(key);
+  const a = fake.routes.get(key);
+  if (a === undefined) return { ok: false, status: 404, detail: `no fake for ${key}` };
+  if (typeof a === 'number') return { ok: false, status: a, detail: `HTTP ${a}` };
+  return { ok: true, status: 200, data: a as never };
+};
+
+vi.mock('$lib/api', () => ({
+  api: {
+    studyPools: async (s: number) => answer(`studyPools ${s}`),
+    prepProtocols: async () => answer('prepProtocols'),
+    sequencedSampleIdxs: async (s: number) => answer(`sequencedSampleIdxs ${s}`),
+    processing: async (q: { sequenced_pool_idx?: number }) =>
+      answer(q.sequenced_pool_idx == null ? 'processing' : `processing pool ${q.sequenced_pool_idx}`),
+    studySequencedSample: async (s: number, ss: number) => answer(`studySequencedSample ${s} ${ss}`),
+    sequenceRange: async (ps: number) => answer(`sequenceRange ${ps}`),
+    poolCompletion: async (_r: number, p: number) => answer(`poolCompletion ${p}`),
+    masks: async (p: number) => answer(`masks ${p}`),
+    maskSamples: async (m: number, p: number) => answer(`maskSamples ${m} ${p}`),
+    processingSamples: async (r: number, p: number) => answer(`processingSamples ${r} ${p}`),
+    poolAlignments: async (_r: number, p: number) => answer(`poolAlignments ${p}`),
+    alignmentCohort: async (_r: number, p: number, a: number) => answer(`alignmentCohort ${p} ${a}`),
+    featureTable: async (body: unknown) => answer(`featureTable ${JSON.stringify(body)}`)
+  }
+}));
+
+const { biosampleName, loadLineageInputs, studyTable, tableColumns } = await import('./sources');
+
+const set = (key: string, a: Answer) => fake.routes.set(key, a);
+
+const sample = (prep_sample_idx: number, over: Record<string, unknown> = {}) => ({
+  prep_sample_idx,
+  biosample_idx: prep_sample_idx + 1000,
+  prep_protocol_idx: 1,
+  sequenced_pool_idx: 10,
+  retired: false,
+  raw_read_count_r1r2: null,
+  spikein_read_count_r1r2: null,
+  biological_read_count_r1r2: null,
+  quality_filtered_read_count_r1r2: null,
+  ...over
+});
+
+/** A study with one pool (10, on run 100) and the given sequenced samples. */
+function study(samples: Record<number, Answer>) {
+  set('studyPools 1', { sequenced_pool: [{ sequenced_pool_idx: 10, sequencing_run_idx: 100, sample_count: 2 }] });
+  set('prepProtocols', [{ prep_protocol_idx: 1, name: 'KL Amplicon' }]);
+  set('sequencedSampleIdxs 1', { idxs: Object.keys(samples).map(Number) });
+  set('processing', { processing: [] });
+  for (const [ss, a] of Object.entries(samples)) set(`studySequencedSample 1 ${ss}`, a);
+  set('masks 10', { masks: [] });
+  set('processing pool 10', { processing: [] });
+  set('poolAlignments 10', { alignments: [] });
+  set('poolCompletion 10', { demux_state: 'completed' });
+}
+
+beforeEach(() => {
+  fake.routes.clear();
+  fake.calls.length = 0;
+});
+
+describe('biosampleName', () => {
+  it('prefers the BioSample accession, then the ENA sample accession, then the QB', () => {
+    expect(biosampleName({ biosample_accession: 'SAMN1', ena_sample_accession: 'ERS1', export_entity_id: 'QB1' })).toEqual({
+      label: 'SAMN1',
+      label_source: 'biosample_accession'
+    });
+    expect(biosampleName({ biosample_accession: null, ena_sample_accession: 'ERS1', export_entity_id: 'QB1' })).toEqual({
+      label: 'ERS1',
+      label_source: 'ena_sample_accession'
+    });
+    expect(biosampleName({ biosample_accession: '', ena_sample_accession: null, export_entity_id: 'QB1' })).toEqual({
+      label: 'QB1',
+      label_source: 'export_entity_id'
+    });
+  });
+});
+
+describe('tableColumns', () => {
+  it('counts features per biosample, taking the most where a biosample has several columns', () => {
+    const t = {
+      samples: ['QM1', 'QM2', 'QM3'],
+      biosampleOf: { QM1: 'SAMN1', QM2: 'SAMN1', QM3: 'QB9' },
+      s: Int32Array.from([0, 1, 1, 1, 2]),
+      c: Float64Array.from([5, 1, 2, 3, 0])
+    } as unknown as FeatureTable;
+    expect(tableColumns(t)).toEqual(
+      new Map([
+        ['SAMN1', 3],
+        ['QB9', 0]
+      ])
+    );
+  });
+});
+
+describe('loadLineageInputs', () => {
+  it('reads a sample, its read range and its mask counts into one row', async () => {
+    study({
+      5: sample(50, {
+        raw_read_count_r1r2: 1000,
+        spikein_read_count_r1r2: 10,
+        biological_read_count_r1r2: 900,
+        quality_filtered_read_count_r1r2: 800
+      })
+    });
+    set('sequenceRange 50', { sequence_idx_start: 101, sequence_idx_stop: 200, minted_by_work_ticket_state: 'completed' });
+
+    const r = await loadLineageInputs(1);
+    expect(r.ok && r.data.samples).toEqual([
+      {
+        prep_sample_idx: 50,
+        biosample_idx: 1050,
+        prep_protocol_idx: 1,
+        sequenced_pool_idx: 10,
+        range: { reads: 100, ticket_state: 'completed' },
+        masked: {
+          raw_read_count_r1r2: 1000,
+          spikein_read_count_r1r2: 10,
+          biological_read_count_r1r2: 900,
+          quality_filtered_read_count_r1r2: 800
+        }
+      }
+    ]);
+  });
+
+  it('keeps a sample whose reads have not landed (404 range), with no range and no mask counts', async () => {
+    study({ 5: sample(50) });
+    set('sequenceRange 50', 404);
+    const r = await loadLineageInputs(1);
+    expect(r.ok && r.data.samples).toMatchObject([{ prep_sample_idx: 50, range: null, masked: null }]);
+    expect(r.ok && r.data.unreadable).toBe(0);
+  });
+
+  it('leaves out and counts a sample whose own read or range read fails', async () => {
+    study({ 5: sample(50), 6: 500, 7: sample(70) });
+    set('sequenceRange 50', 503);
+    set('sequenceRange 70', 404);
+    const r = await loadLineageInputs(1);
+    expect(r.ok && r.data.samples.map((s) => s.prep_sample_idx)).toEqual([70]);
+    expect(r.ok && r.data.unreadable).toBe(2);
+  });
+
+  it('leaves out a retired sample without counting it unreadable or reading its range', async () => {
+    study({ 5: sample(50, { retired: true }) });
+    const r = await loadLineageInputs(1);
+    expect(r.ok && r.data.samples).toEqual([]);
+    expect(r.ok && r.data.unreadable).toBe(0);
+    expect(fake.calls).not.toContain('sequenceRange 50');
+  });
+
+  it("fails with the listing's own error when one of the study's listings fails", async () => {
+    study({});
+    set('sequencedSampleIdxs 1', 403);
+    expect(await loadLineageInputs(1)).toEqual({ ok: false, status: 403, detail: 'HTTP 403' });
+  });
+
+  it('collects each pool’s masks, processing runs and alignments with their rosters', async () => {
+    study({});
+    set('masks 10', { masks: [{ mask_idx: 7 }] });
+    set('maskSamples 7 10', { samples: [{ prep_sample_idx: 50 }] });
+    set('processing pool 10', { processing: [{ processing_idx: 3 }] });
+    set('processingSamples 3 10', { samples: [{ prep_sample_idx: 51 }] });
+    set('poolAlignments 10', { alignments: [{ alignment_idx: 4 }, { alignment_idx: 5 }] });
+    set('alignmentCohort 10 4', { prep_sample_idx: [50, 51] });
+    set('alignmentCohort 10 5', 403);
+
+    const r = await loadLineageInputs(1);
+    if (!r.ok) throw new Error(r.detail);
+    expect(r.data.masks).toEqual([{ pool: 10, mask: { mask_idx: 7 }, samples: [{ prep_sample_idx: 50 }] }]);
+    expect(r.data.processing).toEqual([{ pool: 10, run: { processing_idx: 3 }, samples: [{ prep_sample_idx: 51 }] }]);
+    expect(r.data.alignments).toEqual([
+      { pool: 10, alignment: { alignment_idx: 4 }, cohort: [50, 51] },
+      { pool: 10, alignment: { alignment_idx: 5 }, cohort: null }
+    ]);
+  });
+
+  it('gives a mask whose roster is refused an empty roster rather than failing', async () => {
+    study({});
+    set('masks 10', { masks: [{ mask_idx: 7 }] });
+    set('maskSamples 7 10', 500);
+    const r = await loadLineageInputs(1);
+    expect(r.ok && r.data.masks).toEqual([{ pool: 10, mask: { mask_idx: 7 }, samples: [] }]);
+  });
+
+  it('records a pool’s demux state, and leaves it out where the caller may not read it', async () => {
+    study({});
+    set('studyPools 1', {
+      sequenced_pool: [
+        { sequenced_pool_idx: 10, sequencing_run_idx: 100, sample_count: 1 },
+        { sequenced_pool_idx: 11, sequencing_run_idx: 101, sample_count: 1 }
+      ]
+    });
+    for (const k of ['masks 11', 'processing pool 11', 'poolAlignments 11'])
+      set(k, k.startsWith('masks') ? { masks: [] } : k.startsWith('processing') ? { processing: [] } : { alignments: [] });
+    set('poolCompletion 11', 403);
+
+    const r = await loadLineageInputs(1);
+    if (!r.ok) throw new Error(r.detail);
+    expect(r.data.demux).toEqual(new Map([[10, 'completed']]));
+    expect(r.data.poolRuns).toEqual(
+      new Map([
+        [10, 100],
+        [11, 101]
+      ])
+    );
+  });
+
+  it('names protocols by idx and keeps only active runs of a table method as table runs', async () => {
+    study({});
+    set('processing', {
+      processing: [
+        { processing_idx: 1, workflow: 'amplicon', status: 'active' },
+        { processing_idx: 2, workflow: 'amplicon', status: 'superseded' },
+        { processing_idx: 3, workflow: 'long-read-assembly', status: 'active' }
+      ]
+    });
+    const r = await loadLineageInputs(1);
+    if (!r.ok) throw new Error(r.detail);
+    expect(r.data.protocols).toEqual(new Map([[1, 'KL Amplicon']]));
+    expect(r.data.tableRuns.map((x) => x.processing_idx)).toEqual([1]);
+  });
+
+  it('reports progress from 0 to every sample read', async () => {
+    study({ 5: sample(50), 6: sample(60) });
+    set('sequenceRange 50', 404);
+    set('sequenceRange 60', 404);
+    const seen: [number, number][] = [];
+    await loadLineageInputs(1, (d, t) => seen.push([d, t]));
+    expect(seen[0]).toEqual([0, 2]);
+    expect(seen.at(-1)).toEqual([2, 2]);
+    expect(seen).toHaveLength(3);
+  });
+});
+
+describe('studyTable', () => {
+  const ref = { method: 'amplicon', parameters: { trim: 150 } };
+  const featureTableKey = (study: string) =>
+    `featureTable ${JSON.stringify({ method: 'amplicon', parameters: { trim: 150 }, study: { key: 'export_entity_id', value: study }, taxonomy: null })}`;
+  const ipc = (cols: Parameters<typeof tableFromArrays>[0]) => tableToIPC(tableFromArrays(cols), 'stream');
+  const zip = () =>
+    zipSync({
+      'samples.json': strToU8(
+        JSON.stringify({
+          method: 'amplicon',
+          value_kind: 'count',
+          parameters: { trim: 150 },
+          taxonomy: null,
+          samples: [{ export_id: 'QM1', biosample: 'SAMEA1' }]
+        })
+      ),
+      'values.arrows': ipc({ sample: ['QM1'], feature: ['QF1'], value: Float64Array.from([5]) }),
+      'features.arrows': ipc({ feature: ['QF1'], sequence: ['ACGT'], length: Int32Array.from([4]), md5: ['m1'] })
+    }).buffer;
+
+  it('asks for the table over the study by its public handle, once per page load', async () => {
+    set(featureTableKey('QS1'), zip());
+    const a = await studyTable('QS1', ref);
+    const b = await studyTable('QS1', ref);
+    expect(a.ok && a.data.samples).toEqual(['QM1']);
+    expect(b).toBe(a);
+    expect(fake.calls.filter((c) => c.startsWith('featureTable'))).toEqual([featureTableKey('QS1')]);
+  });
+
+  it('drops a failed read so the next ask tries again', async () => {
+    set(featureTableKey('QS2'), 500);
+    const first = await studyTable('QS2', ref);
+    expect(first.ok).toBe(false);
+    await Promise.resolve();
+    await studyTable('QS2', ref);
+    expect(fake.calls.filter((c) => c === featureTableKey('QS2'))).toHaveLength(2);
+  });
+});
