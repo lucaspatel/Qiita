@@ -1,0 +1,18 @@
+<script lang="ts">
+  // Unlinked demos for review. The Grid's configurations live under /demo/grid, where its
+  // browser tests drive them.
+  import PageHeading from '$lib/ui/PageHeading.svelte';
+  import Tabs from '$lib/ui/Tabs.svelte';
+  import ComponentGallery from './ComponentGallery.svelte';
+  import LogoGallery from './LogoGallery.svelte';
+
+  let tab = $state('logo');
+</script>
+
+<PageHeading title="Demos" subtitle="You're not supposed to see this!" />
+
+<div class="mb-6 border-b border-gray-200">
+  <Tabs label="Demos" bind:active={tab} tabs={[{ id: 'logo', label: 'Logo' }, { id: 'components', label: 'Components' }]} />
+</div>
+
+{#if tab === 'logo'}<LogoGallery />{:else}<ComponentGallery />{/if}
