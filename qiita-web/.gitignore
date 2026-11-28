@@ -1,0 +1,13 @@
+node_modules/
+/build/
+.svelte-kit/
+# vendored Tailwind UI kit — reference only, licensed asset, not part of the app
+/application-ui-v4/
+.env
+.DS_Store
+
+# Playwright
+/test-results/
+/playwright-report/
+coverage/
+tests/.cache/
