@@ -3,7 +3,7 @@
   // ready, how much passed QC, how far it is into ENA. Above them, charts over
   // time: samples landed (in-house and from ENA), and % passing QC by instrument.
   import { auth } from '$lib/auth.svelte';
-  import { loadRuns, refreshRuns, type LoadedRuns } from '$lib/sequencingRuns';
+  import { landingsOf, loadRuns, refreshRuns, type LoadedRuns } from '$lib/sequencingRuns';
   import { compact, isEnaImportRun, isoDay, pct, READS_STATE_LABEL, type ReadsState } from '$lib/runs';
   import { studyHref } from '$lib/studyRef';
   import PageHeading from '$lib/ui/PageHeading.svelte';
@@ -56,15 +56,7 @@
         samples: r.run.read_metrics.sample_count
       }))
   );
-  // An in-house run lands on the day it was sequenced; an ENA import, which has
-  // no run date, on the day it was imported.
-  const landings = $derived(
-    shown.flatMap((r) => {
-      const ena = isEnaImportRun(r.run);
-      const date = ena ? new Date(r.run.created_at) : r.date;
-      return date ? [{ date, samples: r.run.read_metrics.sample_count, source: ena ? ('ena' as const) : ('inhouse' as const) }] : [];
-    })
-  );
+  const landings = $derived(landingsOf(shown));
   const CHARTS = [
     { id: 'samples', label: 'Samples over time' },
     { id: 'qc', label: 'Passing QC' }

@@ -86,7 +86,9 @@ export function errorDetail(body: unknown, fallback: string): string {
 }
 
 function networkErr(e: unknown, timeoutMs: number): Err {
-  const timedOut = e instanceof DOMException && e.name === 'TimeoutError';
+  // Only the timeout signal ever aborts a request here, and Safari reports it as an
+  // AbortError ("Fetch is aborted") rather than a TimeoutError.
+  const timedOut = e instanceof DOMException && (e.name === 'TimeoutError' || e.name === 'AbortError');
   return {
     ok: false,
     status: 0,

@@ -2,8 +2,8 @@
 // lists runs, so they are found through the studies: each study's pools name their
 // runs. A run reads only for its creator and wet_lab_admin+; the rest are counted,
 // not shown. Kept for the page's life so moving between the run pages is instant.
-import { api, type PoolCompletion, type SequencingRun } from './api';
-import { enaState, instrumentOf, readsState, runDate, worstState, type ReadsState } from './runs';
+import { api, type ApiResult, type PoolCompletion, type SequencingRun } from './api';
+import { enaState, instrumentOf, isEnaImportRun, readsState, runDate, worstState, type ReadsState } from './runs';
 
 export type StudyRef = {
   study_idx: number;
@@ -38,7 +38,15 @@ export type LoadedRuns = {
   failed: string[];
 };
 
-const CONC = 8;
+// Under the browser's ~6 connections per host, so the page's other reads still get one.
+const CONC = 4;
+
+/** `f` again, once, when it fails without an answer: a request's timeout runs from when
+ *  it is made, so one queued behind a burst can time out without reaching the server. */
+async function once<T>(f: () => Promise<ApiResult<T>>): Promise<ApiResult<T>> {
+  const r = await f();
+  return !r.ok && r.status === 0 ? f() : r;
+}
 
 async function inBatches<T, R>(items: T[], f: (x: T) => Promise<R>, done?: (n: number) => void): Promise<R[]> {
   const out: R[] = [];
@@ -72,7 +80,7 @@ async function load(onProgress?: (p: number) => void): Promise<LoadedRuns> {
   const failed: string[] = [];
   const studies: StudyRef[] = [];
   for (let after: number | undefined, more = true; more;) {
-    const r = await api.studies({ after_study_idx: after, limit: 200 });
+    const r = await once(() => api.studies({ after_study_idx: after, limit: 200 }));
     if (!r.ok) throw new Error(`Listing studies: HTTP ${r.status} — ${r.detail}`);
     for (const s of r.data.studies)
       if ('study_idx' in s)
@@ -89,7 +97,7 @@ async function load(onProgress?: (p: number) => void): Promise<LoadedRuns> {
   // Pools by idx, each with the studies whose samples it holds.
   const pools = new Map<number, PoolRow>();
   await inBatches(studies, async (s) => {
-    const r = await api.studyPools(s.study_idx);
+    const r = await once(() => api.studyPools(s.study_idx));
     if (!r.ok) {
       if (r.status !== 403) failed.push(`${s.label}: HTTP ${r.status}`);
       return;
@@ -118,7 +126,7 @@ async function load(onProgress?: (p: number) => void): Promise<LoadedRuns> {
     await inBatches(
       runIdxs,
       async (idx) => {
-        const r = await api.sequencingRun(idx);
+        const r = await once(() => api.sequencingRun(idx));
         if (r.ok) return r.data;
         if (r.status === 403) unreadable++;
         else failed.push(`run ${idx}: HTTP ${r.status}`);
@@ -133,7 +141,7 @@ async function load(onProgress?: (p: number) => void): Promise<LoadedRuns> {
   await inBatches(
     readablePools,
     async (p) => {
-      const r = await api.poolCompletion(p.sequencing_run_idx, p.sequenced_pool_idx);
+      const r = await once(() => api.poolCompletion(p.sequencing_run_idx, p.sequenced_pool_idx));
       if (!r.ok) {
         p.reason = `Status unavailable (HTTP ${r.status}).`;
         return;
@@ -162,4 +170,16 @@ async function load(onProgress?: (p: number) => void): Promise<LoadedRuns> {
   rows.sort((a, b) => (b.date?.getTime() ?? 0) - (a.date?.getTime() ?? 0));
   onProgress?.(1);
   return { runs: rows, unreadable, failed };
+}
+
+export type Landing = { date: Date; samples: number; source: 'inhouse' | 'ena' };
+
+/** When each run's samples landed: an in-house run on the day it was sequenced; an
+ *  ENA import, which has no run date, on the day it was imported. */
+export function landingsOf(rows: RunRow[]): Landing[] {
+  return rows.flatMap((r) => {
+    const ena = isEnaImportRun(r.run);
+    const date = ena ? new Date(r.run.created_at) : r.date;
+    return date ? [{ date, samples: r.run.read_metrics.sample_count, source: ena ? ('ena' as const) : ('inhouse' as const) }] : [];
+  });
 }
