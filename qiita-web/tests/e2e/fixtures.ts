@@ -57,9 +57,9 @@ export const showSteps = (page: Page) => viewSwitch(page, 'Steps').click();
 
 /** Turn the sheet's "Edit sheet" switch on or off. */
 export async function setEditing(page: Page, on: boolean) {
-  const toggle = page.getByRole('checkbox', { name: 'Edit sheet' });
-  await toggle.setChecked(on);
-  await expect(toggle).toBeChecked({ checked: on });
+  const toggle = page.getByRole('switch', { name: 'Edit sheet' });
+  if ((await toggle.getAttribute('aria-checked')) !== String(on)) await toggle.click();
+  await expect(toggle).toHaveAttribute('aria-checked', String(on));
 }
 
 /** Open the raw sample sheet, turning on editing unless told not to. */

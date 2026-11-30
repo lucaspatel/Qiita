@@ -74,6 +74,7 @@
     compact = false,
     resizable = false,
     columnMenu,
+    editButtons = true,
     selectable = false,
     editable = false,
     canEditRows: canEditRowsProp = true,
@@ -120,6 +121,9 @@
     resizable?: boolean;
     /** Show/hide columns from a toolbar menu; on by default past 6 columns. */
     columnMenu?: boolean;
+    /** Editable: Undo/Redo (and add row/column) buttons in the toolbar. Off for a host
+     *  that puts them in its own toolbar, through `undo`, `redo` and `undoState`. */
+    editButtons?: boolean;
     /** Click or drag to select cells, and copy them. */
     selectable?: boolean;
     editable?: boolean;
@@ -346,7 +350,7 @@
   // The toolbar row above the table, when anything puts something in it; the table's
   // top border is drawn only under it (see the frame note at the top).
   const hasToolbar = $derived(
-    !!(search || toolbar || count || showColumnMenu || isEditable || columns.some((c) => c.filter === 'select'))
+    !!(search || toolbar || count || showColumnMenu || (isEditable && editButtons) || columns.some((c) => c.filter === 'select'))
   );
 
   /** Filter to rows matching `q`, as typing in the toolbar's box would. */
@@ -562,7 +566,11 @@
     history.push(now());
     take(next);
   }
-  function undo() {
+  /** Whether there is an edit to undo, and one to redo. */
+  export function undoState(): { canUndo: boolean; canRedo: boolean } {
+    return { canUndo, canRedo };
+  }
+  export function undo() {
     if (controlled) {
       const b = past.pop();
       if (!b) return;
@@ -574,7 +582,7 @@
     const s = history.undo(now());
     if (s) take(s);
   }
-  function redo() {
+  export function redo() {
     if (controlled) {
       const b = future.pop();
       if (!b) return;
@@ -1000,7 +1008,7 @@
       {#if search}
         <TextInput size="xs" placeholder={searchPlaceholder} bind:value={query} class="w-56" />
       {/if}
-      {#if isEditable}
+      {#if isEditable && editButtons}
         <div class="flex items-center gap-1">
           <Button size="xs" onclick={undo} disabled={!canUndo} title="Undo (⌘Z)">Undo</Button>
           <Button size="xs" onclick={redo} disabled={!canRedo} title="Redo (⇧⌘Z)">Redo</Button>
@@ -1194,6 +1202,9 @@
                 {@const focused = canSelect && cell.getIsFocused()}
                 {@const filling = fillDrag?.to && inRect(fillDrag.to, i, j) && !inRect(fillDrag.src, i, j)}
                 {@const custom = cellClass?.(row.original, cell.column.id)}
+                <!-- A cell drawing a selection edge, fill handle or editor stacks its own
+                     layers, under the pinned column (z-[5]) it scrolls beneath. -->
+                {@const overlaid = isEditing || filling || (canSelect && cell.getIsSelected()) || (fillDrag?.to && inRect(fillDrag.to, i, j))}
                 <td role={canSelect ? 'gridcell' : undefined}
                   data-row={row.id}
                   data-col={cell.column.id}
@@ -1201,7 +1212,7 @@
                     {canSelect ? 'border-r' : ''}
                     {spec?.align === 'right' ? 'text-right tabular-nums' : ''}
                     {spec?.mono || (stick(j) && !spec?.cell) ? 'font-mono text-xs' : ''}
-                    {stick(j) ? 'sticky z-[5]' : ''}
+                    {stick(j) ? 'sticky z-[5]' : overlaid ? 'z-[3]' : ''}
                     {issue ? 'bg-red-50 text-red-800' : custom ? custom : was !== undefined ? 'bg-teal-50 text-teal-800' : filling ? 'bg-teal-50' : canSelect && cell.getIsSelected() && !focused ? 'bg-teal-600/5' : stick(j) ? 'bg-white group-hover:bg-gray-50' : spec?.scope === 'local' ? 'bg-gray-50 group-hover:bg-gray-100' : 'group-hover:bg-gray-50'}
                     {spec?.locked && isEditable ? 'text-gray-500' : 'text-gray-700'}"
                   style:left={stick(j) ? `${pinLeft}px` : undefined}

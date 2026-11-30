@@ -23,7 +23,11 @@
   import SegmentedControl from '$lib/ui/SegmentedControl.svelte';
   import Select from '$lib/ui/Select.svelte';
   import TextInput from '$lib/ui/TextInput.svelte';
+  import Toggle from '$lib/ui/Toggle.svelte';
   import TextLink from '$lib/ui/TextLink.svelte';
+  import Spinner from '$lib/ui/Spinner.svelte';
+  import DescList from '$lib/ui/DescList.svelte';
+  import DescItem from '$lib/ui/DescItem.svelte';
   import { MIN_BLANKS } from '$lib/features/library-prep/amplicon/validate';
   import { parseVisionMate } from '$lib/features/library-prep/amplicon/visionmate';
   import { RUN_FOLDERS, STUDIES, demoBox, empGolay, type Demo } from '$lib/features/library-prep/mock/mock';
@@ -59,6 +63,7 @@
   import { isLongReadMethod, LONGREAD_METHODS } from '$lib/features/library-prep/long-read/methods';
   import { AMPLICON_SPEC, LONGREAD_SPEC } from '$lib/features/library-prep/specs';
   import Grid from '$lib/ui/grid/Grid.svelte';
+  import type { Col } from '$lib/ui/grid/types';
   import ProblemList from '$lib/ui/ProblemList.svelte';
   import Tabs from '$lib/ui/Tabs.svelte';
   import { issueIndex, toTsv, type CellEdit, type ColumnSpec, type Problem, type Row } from '$lib/table/model';
@@ -365,6 +370,7 @@
     untrack(() => {
       built = false;
       pf = null;
+      buildError = '';
     });
   });
   async function buildPreflight() {
@@ -467,6 +473,12 @@
     }
   });
   const flow = $derived(FLOWS[protocol ?? SUPPORTED_PROTOCOL]);
+  // The pre-flight builds itself on its step, and again after an edit unbuilds it.
+  // A refusal is not retried until the sheets change (the edit clears the error).
+  $effect(() => {
+    const b = flow.build;
+    if (step === b.at && !b.done && !b.disabled && !buildError) untrack(b.run);
+  });
   // Save the pre-prep file(s) as they stand right now — a backup at any step.
   const downloadCheckpoint = () => flow.checkpoint.forEach((f) => download(f.name, f.text));
 
@@ -503,9 +515,32 @@
 
   /** The grids, by study key (the long-read grid is LONGREAD_GRID). */
   const LONGREAD_GRID = 'long-read';
-  let sheetRefs = $state<Record<string, { focusCell: (row: number, column: string) => boolean; filter: (query: string) => void }>>({});
+  type SheetGrid = {
+    focusCell: (row: number, column: string) => boolean;
+    filter: (query: string) => void;
+    undo: () => void;
+    redo: () => void;
+    undoState: () => { canUndo: boolean; canRedo: boolean };
+  };
+  let sheetRefs = $state<Record<string, SheetGrid>>({});
+  /** The grid the tech is looking at. */
+  const editorGrid = (): SheetGrid | undefined => sheetRefs[isAmplicon ? (sheets[editorTab]?.key ?? '') : LONGREAD_GRID];
   let sheetQuery = $state('');
+  let tsvInput = $state<HTMLInputElement>();
   /** Filter every grid, so switching study tabs keeps the filter. */
+  /** Show a study's sheet in the sheet view. */
+  function openSheet(key: string) {
+    view = 'sheet';
+    if (isAmplicon && key) editorKey = key;
+  }
+  type SheetRow = (typeof sheets)[number];
+  const sheetSummaryColumns: Col<SheetRow>[] = [
+    { name: 'study', label: 'Study', value: (s) => titleOf(s.key), cell: sheetStudyCell },
+    { name: 'wells', label: 'Wells', align: 'right', value: (s) => s.wells.length },
+    { name: 'blanks', label: 'Blanks', align: 'right', value: (s) => s.wells.filter((w) => w.control).length },
+    { name: 'file', label: 'File', mono: true, value: (s) => s.fileName },
+    { name: 'open', label: '', sortable: false, cell: sheetOpenCell }
+  ];
   const searchSheets = (q: string) => {
     sheetQuery = q;
     for (const ref of Object.values(sheetRefs)) ref?.filter(q);
@@ -697,6 +732,11 @@
   </ul>
 {/snippet}
 
+{#snippet sheetStudyCell(s: SheetRow)}
+  <span class="inline-flex items-center gap-2"><span class="size-2.5 shrink-0 rounded-full" style="background:{colorOf(s.key)}"></span>{titleOf(s.key)}</span>
+{/snippet}
+{#snippet sheetOpenCell(s: SheetRow)}<TextLink onclick={() => openSheet(s.key)}>View sheet</TextLink>{/snippet}
+
 {#snippet lrField(label: string, value: string, set: (v: string) => void, mono = false)}
   <label class="block">
     <span class="block text-sm/6 font-medium text-gray-900">{label}</span>
@@ -705,88 +745,71 @@
 {/snippet}
 
 {#snippet sheetPanel()}
-  <div class="flex min-w-0 flex-col gap-3">
-    {#if isAmplicon && sheets.length > 1}
-      <div class="border-b border-gray-200">
-        <Tabs
-          label="Study sheets"
-          tabs={sheets.map((sh, i) => ({ id: sh.key, label: nameOf(sh.key), count: problemsBySheet[i]?.length, badge: sh.key === OTHER ? 'not in Qiita-miint' : undefined }))}
-          bind:active={() => sheets[editorTab]?.key ?? '', (k) => (editorKey = k)}
-        />
+  <!-- Laid out like every table in a card: tabs, a toolbar, the grid edge to edge,
+       then its problems. -->
+  {#if isAmplicon && sheets.length > 1}
+    <div class="border-b border-gray-200 px-4 sm:px-6">
+      <Tabs
+        label="Study sheets"
+        tabs={sheets.map((sh, i) => ({ id: sh.key, label: nameOf(sh.key), count: problemsBySheet[i]?.length, badge: sh.key === OTHER ? 'not in Qiita-miint' : undefined }))}
+        bind:active={() => sheets[editorTab]?.key ?? '', (k) => (editorKey = k)}
+      />
+    </div>
+  {/if}
+  <div class="flex flex-col gap-1 border-b border-gray-200 px-4 py-3 sm:px-6 {sheetEditable ? 'bg-amber-50/60' : ''}">
+    <div class="flex w-full flex-wrap items-center gap-x-3 gap-y-2">
+      <span class="min-w-0 truncate font-mono text-xs font-medium text-gray-900" title={editorName}>{editorName}</span>
+      <span class="shrink-0 text-sm text-gray-500 tabular-nums">{editorRows.length} × {editorColumns.length}</span>
+      <Toggle bind:checked={sheetEditable} label="Edit sheet" class="select-none" />
+      <span class="ml-auto flex flex-wrap items-center gap-2">
+        {#if sheetEditable}
+          {@const g = editorGrid()}
+          <Button variant="outline" onclick={() => g?.undo()} disabled={!g?.undoState().canUndo} title="Undo (⌘Z)">Undo</Button>
+          <Button variant="outline" onclick={() => g?.redo()} disabled={!g?.undoState().canRedo} title="Redo (⇧⌘Z)">Redo</Button>
+        {/if}
+        <Button
+          variant="outline"
+          disabled={!sheetEditable}
+          title={sheetEditable ? 'Replace the sheet with a TSV file; every change is checked' : 'Turn on Edit sheet to load a file'}
+          onclick={() => tsvInput?.click()}>Load TSV…</Button
+        >
+        <input bind:this={tsvInput} type="file" accept=".tsv,.txt,.csv" class="hidden" disabled={!sheetEditable} onchange={loadTsv} />
+        <Button variant="outline" onclick={downloadEditor}>Download</Button>
+        <TextInput type="search" placeholder="Search…" aria-label="Search the sheet" value={sheetQuery} oninput={(e) => searchSheets(e.currentTarget.value)} class="w-32 shrink-0" />
+      </span>
+    </div>
+    <p class="flex items-center gap-1.5 text-xs {sheetEditable ? 'text-amber-800' : 'text-gray-500'}">
+      {#if sheetEditable}
+        Edits change the prep.{#if isAmplicon}&nbsp;Grey columns come from the steps.{/if}
+      {:else}
+        <Icon name="lock" class="size-3.5" /> Read-only.
+      {/if}
+      {#if editorNote}<span class="text-gray-500">{editorNote}</span>{/if}
+    </p>
+  </div>
+  {#if isAmplicon && !sheets.length}
+    <div class="px-4 py-5 sm:p-6">
+      <div class="rounded-lg border-2 border-dashed border-gray-300 px-6 py-10 text-center">
+        <p class="text-sm font-medium text-gray-900">No sample sheet yet</p>
+        <p class="mt-1 text-sm text-gray-500">Place a rack on the Plates step.</p>
+      </div>
+    </div>
+  {:else}
+    {#if isAmplicon}
+      {#each sheets as sh, i (sh.key)}
+        <div class:hidden={i !== editorTab}>
+          <Grid bind:this={sheetRefs[sh.key]} columns={ampliconGridColumns} rows={sh.built.map((b) => b.row)} issues={issuesOf(i)} onedit={onAmpliconEdit(sh.key)} editable={sheetEditable} confirmAbove={10} selectable height="55vh" pinFirst search={false} count={false} columnMenu={false} editButtons={false} />
+        </div>
+      {/each}
+    {:else}
+      <Grid bind:this={sheetRefs[LONGREAD_GRID]} columns={LONGREAD_GRID_COLUMNS} rows={lrRows} issues={issuesOf(0)} onedit={onLongReadEdit} editable={sheetEditable} confirmAbove={10} selectable height="55vh" pinFirst search={false} count={false} columnMenu={false} editButtons={false} />
+    {/if}
+    {#if allProblems.length}
+      <div class="border-t border-gray-200 px-4 py-3 sm:px-6">
+        <ProblemList problems={allProblems} sheetTitle={titleOf} onpick={pickProblem} />
       </div>
     {/if}
-    <!-- Toolbar: what the file is on the left; how to act on it on the right. Each side
-         wraps as a whole, so a narrow card stacks the groups instead of splitting them. -->
-    <div class="flex flex-wrap items-center justify-between gap-x-6 gap-y-3">
-      <div class="min-w-0">
-        <p class="truncate font-mono text-xs font-medium text-gray-900" title={editorName}>{editorName}</p>
-        <p class="text-xs text-gray-500">{editorRows.length} {editorRows.length === 1 ? 'row' : 'rows'} · {editorColumns.length} columns</p>
-      </div>
-      <div class="flex flex-wrap items-center gap-3">
-        <label class="relative block">
-          <span class="sr-only">Search the sheet</span>
-          <svg viewBox="0 0 16 16" fill="currentColor" aria-hidden="true" class="pointer-events-none absolute top-1/2 left-2 size-3.5 -translate-y-1/2 text-gray-400"><path fill-rule="evenodd" d="M9.965 11.026a5 5 0 1 1 1.06-1.06l2.755 2.754a.75.75 0 1 1-1.06 1.06l-2.755-2.754ZM10.5 7a3.5 3.5 0 1 1-7 0 3.5 3.5 0 0 1 7 0Z" clip-rule="evenodd" /></svg>
-          <TextInput type="search" size="xs" placeholder="Search" value={sheetQuery} oninput={(e) => searchSheets(e.currentTarget.value)} class="w-40 pl-7" />
-        </label>
-        <!-- Tailwind UI: forms / toggles / with right label -->
-        <label class="flex cursor-pointer items-center gap-2">
-          <span class="group relative inline-flex w-9 shrink-0 rounded-full bg-gray-200 p-0.5 inset-ring inset-ring-gray-900/5 outline-offset-2 outline-amber-500 transition-colors duration-200 ease-in-out has-checked:bg-amber-500 has-focus-visible:outline-2">
-            <span class="size-4 rounded-full bg-white shadow-xs ring-1 ring-gray-900/5 transition-transform duration-200 ease-in-out group-has-checked:translate-x-4"></span>
-            <input type="checkbox" bind:checked={sheetEditable} class="absolute inset-0 size-full cursor-pointer appearance-none focus:outline-hidden" />
-          </span>
-          <span class="text-xs font-semibold text-gray-700">Edit sheet</span>
-        </label>
-        <!-- Tailwind UI: elements / button groups / basic -->
-        <span class="isolate inline-flex rounded-md shadow-xs">
-          <label
-            class="relative inline-flex items-center rounded-l-md bg-white px-2.5 py-1 text-xs font-semibold text-gray-700 ring-1 ring-gray-300 ring-inset focus-within:z-10 {sheetEditable ? 'cursor-pointer hover:bg-gray-50' : 'cursor-not-allowed text-gray-400'}"
-            title={sheetEditable ? 'Replace the sheet with a TSV file; every change is checked' : 'Turn on Edit sheet to load a file'}
-            aria-disabled={!sheetEditable}
-          >
-            Load TSV…
-            <input type="file" accept=".tsv,.txt,.csv" class="hidden" disabled={!sheetEditable} onchange={loadTsv} />
-          </label>
-          <button type="button" class="relative -ml-px inline-flex items-center rounded-r-md bg-white px-2.5 py-1 text-xs font-semibold text-gray-700 ring-1 ring-gray-300 ring-inset hover:bg-gray-50 focus:z-10" onclick={downloadEditor}>Download</button>
-        </span>
-      </div>
-    </div>
-    <p class="flex items-start gap-1.5 text-xs {sheetEditable ? 'text-amber-800' : 'text-gray-500'}">
-      {#if sheetEditable}
-        <svg viewBox="0 0 16 16" fill="currentColor" aria-hidden="true" class="mt-px size-3.5 shrink-0"><path d="M13.488 2.513a1.75 1.75 0 0 0-2.475 0L6.75 6.774a2.75 2.75 0 0 0-.596.892l-.848 2.047a.75.75 0 0 0 .98.98l2.047-.848a2.75 2.75 0 0 0 .892-.596l4.261-4.262a1.75 1.75 0 0 0 0-2.474Z" /><path d="M4.75 3.5c-.69 0-1.25.56-1.25 1.25v6.5c0 .69.56 1.25 1.25 1.25h6.5c.69 0 1.25-.56 1.25-1.25V9A.75.75 0 0 1 14 9v2.25A2.75 2.75 0 0 1 11.25 14h-6.5A2.75 2.75 0 0 1 2 11.25v-6.5A2.75 2.75 0 0 1 4.75 2H7a.75.75 0 0 1 0 1.5H4.75Z" /></svg>
-        <span>
-          Edits change the prep. {#if isAmplicon}Grey columns come from the steps.{/if}
-        </span>
-      {:else}
-        <Icon name="lock" class="mt-px size-3.5" />
-        <span>Read-only.</span>
-      {/if}
-    </p>
-    {#if editorNote}<p class="text-xs text-gray-500">{editorNote}</p>{/if}
-    <div class="min-w-0">
-      {#if isAmplicon && !sheets.length}
-        <div class="rounded-lg border-2 border-dashed border-gray-300 px-6 py-10 text-center">
-          <p class="text-sm font-medium text-gray-900">No sample sheet yet</p>
-          <p class="mt-1 text-sm text-gray-500">Place a rack on the Plates step.</p>
-        </div>
-      {:else}
-        <div class="flex min-w-0 flex-col gap-5">
-          <!-- an amber frame while editing is on, so the mode shows on the grid itself -->
-          <div class="rounded-md ring-offset-2 transition-shadow {sheetEditable ? 'ring-2 ring-amber-400' : ''}">
-            {#if isAmplicon}
-              {#each sheets as sh, i (sh.key)}
-                <div class:hidden={i !== editorTab}>
-                  <Grid bind:this={sheetRefs[sh.key]} columns={ampliconGridColumns} rows={sh.built.map((b) => b.row)} issues={issuesOf(i)} onedit={onAmpliconEdit(sh.key)} editable={sheetEditable} confirmAbove={10} selectable height="55vh" pinFirst search={false} count={false} columnMenu={false} />
-                </div>
-              {/each}
-            {:else}
-              <Grid bind:this={sheetRefs[LONGREAD_GRID]} columns={LONGREAD_GRID_COLUMNS} rows={lrRows} issues={issuesOf(0)} onedit={onLongReadEdit} editable={sheetEditable} confirmAbove={10} selectable height="55vh" pinFirst search={false} count={false} columnMenu={false} />
-            {/if}
-          </div>
-          <ProblemList problems={allProblems} sheetTitle={titleOf} onpick={pickProblem} />
-        </div>
-      {/if}
-    </div>
-  </div>
+  {/if}
 {/snippet}
 
 <!-- Library prep is bench work at a desktop: plate maps and a wide sample sheet don't fit a
@@ -863,8 +886,8 @@
       ]}
     />
   </div>
-  <div class="px-4 py-5 sm:p-6 {view === 'sheet' && isAmplicon && sheets.length > 1 ? 'pt-2 sm:pt-2' : ''}">
   <div class:hidden={view !== 'sheet'}>{@render sheetPanel()}</div>
+  <div class={view === 'sheet' ? '' : 'px-4 py-5 sm:p-6'}>
   {#if view === 'sheet'}
     <!-- the sheet panel above -->
   {:else if step === 0}
@@ -961,7 +984,7 @@
         </label>
       </div>
     {:else if step === 4}
-      <h2 class="text-sm/6 font-semibold text-gray-900">Build the pre-flight</h2>
+      <h2 class="text-sm/6 font-semibold text-gray-900">Pre-flight</h2>
       <details class="mt-4" open>
         <summary class="cursor-pointer text-xs text-teal-700">The builder calls the server would make</summary>
         <pre class="mt-2 max-h-80 overflow-auto rounded bg-gray-50 p-3 text-[11px] leading-4">{lrPreview}</pre>
@@ -1187,50 +1210,58 @@
       </ul>
     {/if}
   {:else if step === 3}
-    <h2 class="text-sm/6 font-semibold text-gray-900">Build the pre-flight</h2>
-    <ul role="list" class="mt-4 divide-y divide-gray-100 rounded-md border border-gray-200 text-sm">
-      {#each sheets as s (s.key)}
-        <li class="px-4 py-3">
-          <div class="flex flex-wrap items-center gap-3">
-            <span class="size-3 rounded-full" style="background:{colorOf(s.key)}"></span>
-            <span class="font-medium text-gray-900">{titleOf(s.key)}</span>
-            <span class="text-gray-500">{s.wells.length} wells ({s.wells.filter((w) => w.control).length} blanks)</span>
-            <span class="ml-auto font-mono text-xs text-gray-500">{s.fileName}</span>
-          </div>
-          <details class="mt-2">
-            <summary class="cursor-pointer text-xs text-teal-700">Show the sheet</summary>
-            <pre data-sheet={s.key} class="mt-2 max-h-64 overflow-auto rounded bg-gray-50 p-2 text-[11px] leading-4">{s.text}</pre>
-          </details>
-        </li>
-      {/each}
-    </ul>
-    <div class="mt-6 flex flex-wrap items-start gap-6">
+    <!-- The pre-flight is built from the sheets as soon as the step opens (and again
+         after any edit), so the step is a review: the result, what went in, the plate. -->
+    <div class="flex flex-wrap items-start justify-between gap-3">
+      <div>
+        <h2 class="text-sm/6 font-semibold text-gray-900">Pre-flight</h2>
+        <p class="text-sm text-gray-500">Built in this browser from the sample sheets, with kl-run-preflight.</p>
+      </div>
+      {#if built && pf}
+        <Button variant="primary" onclick={() => pf && downloadBytes(preflightName, pf.blob)}>Download pre-flight</Button>
+      {/if}
+    </div>
+
+    <div class="mt-4">
+      {#if barcodeIssues.length}
+        <Alert tone="error" title="Fix the barcodes before the pre-flight can be built">
+          <ul class="list-disc pl-4">{#each barcodeIssues as t, i (i)}<li>{t}</li>{/each}</ul>
+        </Alert>
+      {:else if buildError}
+        <Alert tone="error" title="kl-run-preflight refused the sheets">
+          <p class="font-mono text-xs">{buildError}</p>
+          {#snippet actions()}<Button size="xs" onclick={() => openSheet(sheets[0]?.key ?? '')}>Open the sheet</Button>{/snippet}
+        </Alert>
+      {:else if built && pf}
+        <DescList layout="grid">
+          <DescItem label="File" mono>{preflightName}</DescItem>
+          <DescItem label="Sheet type">{pf.sheet_type}</DescItem>
+          <DescItem label="Samples">{pf.samples.length}</DescItem>
+          <DescItem label="Wells">{Object.keys(plate384).length}, each with its own Golay barcode</DescItem>
+          <DescItem label="Projects">{pf.projects.map((p) => p.name).join(', ')}</DescItem>
+        </DescList>
+        {#if pf.grain_problems?.length}
+          <Alert tone="warn" title="Values that differ where they should agree" class="mt-3">
+            {#each pf.grain_problems as [column, group, values] (column + group)}
+              <p class="text-xs"><span class="font-mono">{column}</span>: {values.length} values in {group} ({values.join(', ')})</p>
+            {/each}
+          </Alert>
+        {/if}
+      {:else}
+        <Spinner inline label={metameq.isReady ? 'Building the pre-flight…' : `Loading kl-run-preflight… ${metameq.loadProgress}%`} />
+      {/if}
+    </div>
+
+    <h3 class="mt-8 text-sm font-semibold text-gray-900">Sheets</h3>
+    <div class="mt-2 overflow-hidden rounded-md ring-1 ring-gray-200">
+      <Grid columns={sheetSummaryColumns} rows={sheets} compact search={false} count={false} columnMenu={false} />
+    </div>
+
+    <h3 class="mt-8 text-sm font-semibold text-gray-900">Plate</h3>
+    <div class="mt-2 flex flex-wrap items-start gap-6">
       <PlateMap format={384} wells={plate384} />
       <div class="max-w-48">{@render legend()}<p class="mt-3 text-xs text-gray-500">Hover a well for its sample, tube code and barcode.</p></div>
     </div>
-    {#if barcodeIssues.length}
-      <ul class="mt-4 space-y-1 text-sm text-red-700">{#each barcodeIssues as t, i (i)}<li>{t}</li>{/each}</ul>
-    {:else}
-      <p class="mt-4 text-sm text-gray-600">{Object.keys(plate384).length} wells, each with its own Golay barcode.</p>
-    {/if}
-    {#if building}
-      <p class="mt-4 text-sm text-gray-600">Building with kl-run-preflight… {metameq.isReady ? '' : `${metameq.loadProgress}%`}</p>
-    {:else if buildError}
-      <Alert tone="error" title="kl-run-preflight refused the sheets" class="mt-4"><p class="font-mono text-xs">{buildError}</p></Alert>
-    {:else if built && pf}
-      <Alert tone={pf.grain_problems?.length ? 'warn' : 'success'} title="Pre-flight ready" class="mt-4">
-        <p>
-          <span class="font-mono text-xs">{preflightName}</span> · {pf.sheet_type} · {pf.samples.length} samples ·
-          {pf.projects.map((p) => p.name).join(', ')}
-        </p>
-        {#each pf.grain_problems ?? [] as [column, group, values] (column + group)}
-          <p class="text-xs">{column}: {values.length} values in {group} ({values.join(', ')})</p>
-        {/each}
-        {#snippet actions()}
-          <Button size="xs" onclick={() => pf && downloadBytes(preflightName, pf.blob)}>Download</Button>
-        {/snippet}
-      </Alert>
-    {/if}
   {:else if step === 4}
     <h2 class="text-sm/6 font-semibold text-gray-900">Sequence</h2>
     <p class="mt-1 text-sm text-gray-500">When the run has finished, pick its folder.</p>
@@ -1264,11 +1295,7 @@
         <Button size="md" onclick={downloadCheckpoint} title="Download the pre-prep file(s) as they stand now — a backup, one per study">Download checkpoint</Button>
       {/if}
       {#if step < steps.length - 1}
-        {#if step === flow.build.at && !flow.build.done}
-          <Button variant="primary" size="md" disabled={flow.build.disabled} onclick={flow.build.run}>Build pre-flight</Button>
-        {:else}
-          <Button variant="primary" size="md" disabled={!canLeave[step]} onclick={() => go(nextStep)}>Next: {steps[nextStep]}</Button>
-        {/if}
+        <Button variant="primary" size="md" disabled={!canLeave[step]} onclick={() => go(nextStep)}>Next: {steps[nextStep]}</Button>
       {/if}
     </div>
   </div>
