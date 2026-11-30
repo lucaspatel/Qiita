@@ -5,6 +5,7 @@
   import Tabs from '$lib/ui/Tabs.svelte';
   import ComponentGallery from './ComponentGallery.svelte';
   import LogoGallery from './LogoGallery.svelte';
+  import LoadingGallery from './LoadingGallery.svelte';
 
   let tab = $state('logo');
 </script>
@@ -12,7 +13,7 @@
 <PageHeading title="Demos" subtitle="You're not supposed to see this!" />
 
 <div class="mb-6 border-b border-gray-200">
-  <Tabs label="Demos" bind:active={tab} tabs={[{ id: 'logo', label: 'Logo' }, { id: 'components', label: 'Components' }]} />
+  <Tabs label="Demos" bind:active={tab} tabs={[{ id: 'logo', label: 'Logo' }, { id: 'components', label: 'Components' }, { id: 'loading', label: 'Animations' }]} />
 </div>
 
-{#if tab === 'logo'}<LogoGallery />{:else}<ComponentGallery />{/if}
+{#if tab === 'logo'}<LogoGallery />{:else if tab === 'loading'}<LoadingGallery />{:else}<ComponentGallery />{/if}
