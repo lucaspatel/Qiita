@@ -62,7 +62,7 @@ smokePage('ticket (failed)', {
   loaded: {
     setup: (api) => answer(api, failed, failedSteps),
     ready: async (page) => {
-      await expect(page.getByRole('heading', { name: 'Ticket #102 · Taxonomic profile' })).toBeVisible();
+      await expect(page.getByRole('heading', { name: 'Ticket #102 · Profile taxonomy' })).toBeVisible();
       await expect(page.getByText('Failure', { exact: true })).toBeVisible();
       await expect(page.getByText(/missing its k-mer sketch file \/scratch/)).toBeVisible();
       // The failing step's log opens first.
@@ -80,16 +80,16 @@ async function checkAll(page: Page, mobile: boolean | undefined) {
 test('ticket (completed): shows the receipt and logs, accessibly, within the screen', async ({ page, api }, info) => {
   answer(api, completed, completedSteps);
   await page.goto('/tickets/101');
-  await expect(page.getByRole('heading', { name: 'Ticket #101 · ENA download' })).toBeVisible();
+  await expect(page.getByRole('heading', { name: 'Ticket #101 · Download from ENA' })).toBeVisible();
   await expect(page.getByRole('link', { name: 'PRJEB11419' })).toBeVisible();
-  await expect(page.getByText('runs downloaded')).toBeVisible();
+  await expect(page.getByText('runs downloaded').first()).toBeVisible();
   await checkAll(page, info.project.use.isMobile);
 });
 
 test('ticket (processing): follows a live ticket, accessibly, within the screen', async ({ page, api }, info) => {
   answer(api, processing, processingSteps);
   await page.goto('/tickets/103');
-  await expect(page.getByRole('heading', { name: 'Ticket #103 · Read mask' })).toBeVisible();
+  await expect(page.getByRole('heading', { name: 'Ticket #103 · Mask reads' })).toBeVisible();
   await expect(page.getByText('refreshing every 15s')).toBeVisible();
   await expect(page.getByText('INFO masking reads')).toBeVisible();
   await checkAll(page, info.project.use.isMobile);

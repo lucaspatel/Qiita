@@ -233,6 +233,9 @@ export const api = {
   /** The study record, in the view the caller's tier earns (`full`, `summary`, `public`). */
   studyRecord: (study_idx: number) =>
     call(client.GET('/api/v1/study/{study_idx}', { params: { path: { study_idx } }, ...T() })),
+  /** The studies a prep_sample's biosample belongs to. */
+  prepSampleStudies: (prep_sample_idx: number) =>
+    call(client.GET('/api/v1/prep-sample/{prep_sample_idx}/study/list', { params: { path: { prep_sample_idx } }, ...T() })),
   /** Create a study. Needs study:write + a complete profile. */
   createStudy: (body: StudyCreate) => call(client.POST('/api/v1/study', { body, ...T() })),
   /** Resolve study natural keys (accessions, QS) to idxs or public handles. */

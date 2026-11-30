@@ -14,9 +14,9 @@
     actionLabel,
     classifyLog,
     stepReceipt,
+    type Receipt,
     contextFields,
     duration,
-    scopeLabel,
     STATE_TONE,
     when
   } from '$lib/tickets';
@@ -33,6 +33,7 @@
   import PanelMessage from '$lib/ui/PanelMessage.svelte';
   import Spinner from '$lib/ui/Spinner.svelte';
   import TextLink from '$lib/ui/TextLink.svelte';
+  import TicketTarget from '$lib/ui/TicketTarget.svelte';
 
   const idx = $derived(Number(page.params.work_ticket_idx));
   let res = $state<ApiResult<WorkTicket> | null>(null);
@@ -59,20 +60,35 @@
 
   // The steps that have run. The server has no step list, but the logs route
   // answers for every step that reached a backend (with its name and latest
-  // attempt) and 404s past the last, so the steps are found by asking in order.
-  type Step = { index: number; name: string; attempts: number };
+  // attempt) and 404s past the last, so the steps are found by asking, a few at
+  // a time. A one-line tail is the step's receipt, when it wrote one.
+  type Step = { index: number; name: string; attempts: number; receipt: Receipt | null };
   let steps = $state<Step[] | null>(null);
   const MAX_STEPS = 30;
+  const PROBE = 6;
 
   async function discoverSteps(): Promise<Step[]> {
     const found: Step[] = [];
-    for (let i = 0; i < MAX_STEPS; i++) {
-      const r = await api.ticketLogs(idx, i, { tailLines: 1 });
-      if (!r.ok) break;
-      found.push({ index: i, name: r.data.step_name, attempts: r.data.attempt + 1 });
+    for (let i = 0; i < MAX_STEPS; i += PROBE) {
+      const got = await Promise.all(
+        Array.from({ length: PROBE }, (_, k) => api.ticketLogs(idx, i + k, { tailLines: 1 }))
+      );
+      for (const [k, r] of got.entries()) {
+        if (!r.ok) return found;
+        found.push({
+          index: i + k,
+          name: r.data.step_name,
+          attempts: r.data.attempt + 1,
+          receipt: stepReceipt(r.data.stdout ?? '')
+        });
+      }
     }
     return found;
   }
+  // The failing step when it left no log (it failed before reaching a backend).
+  const lostStep = $derived(
+    t?.failure_step_name && steps && !steps.some((s) => s.name === t.failure_step_name) ? t.failure_step_name : null
+  );
 
   let stepIndex = $state<number | null>(null);
   // null: the latest attempt.
@@ -136,28 +152,14 @@
 
   const logText = () => (logs?.ok ? [logs.data.stderr, logs.data.stdout].filter(Boolean).join('\n') : '');
 
-  // Marks a lifecycle value that is a principal idx, for `PrincipalName`.
-  const PRINCIPAL_ROW = 'principal:';
-  function lifecycle(w: WorkTicket): [string, string][] {
-    const rows: [string, string][] = [
-      ['Action', `${actionLabel(w.action_id)} · ${w.action_id} @${w.action_version}`],
-      ['Target', scopeLabel(w.scope_target)],
-      [
-        'Submitted by',
-        // Rendered as a name (see the row loop); 'you' needs none.
-        w.originator_principal_idx === me ? 'you' : `${PRINCIPAL_ROW}${w.originator_principal_idx}`
-      ],
-      ['Retries', `${w.retry_count} / ${w.max_retries}`],
-      ['Created', when(w.created_at)],
-      [
-        live ? 'Running for' : 'Took',
-        duration(w.created_at, live ? new Date().toISOString() : w.updated_at) || '—'
-      ]
-    ];
-    if (w.mask_idx != null) rows.push(['Mask', `mask ${w.mask_idx}`]);
-    if (w.shard_id != null) rows.push(['Shard', String(w.shard_id)]);
-    return rows;
-  }
+
+  const OUTCOME_CLASS: Record<string, string> = {
+    completed: 'text-teal-700',
+    no_data: 'text-gray-500',
+    failed: 'text-red-700',
+    running: 'text-blue-700',
+    retrying: 'text-amber-700'
+  };
 
   const LEVEL_CLASS = {
     error: 'text-red-300',
@@ -172,7 +174,7 @@
 
 <PageHeading
   title="Ticket #{idx}{t ? ` · ${actionLabel(t.action_id)}` : ''}"
-  subtitle="Work-ticket lifecycle and step logs."
+  subtitle={t ? `${actionLabel(t.action_id) === t.action_id ? '' : t.action_id} @${t.action_version}` : undefined}
 />
 
 {#if !auth.isSet}
@@ -194,11 +196,24 @@
         <Badge tone={STATE_TONE[t.state]} class="capitalize">{t.state.replace('_', ' ')}</Badge>
       {/snippet}
       <DescList layout="grid">
-        {#each lifecycle(t) as [k, v] (k)}
-          <DescItem label={k}>
-            {#if v.startsWith(PRINCIPAL_ROW)}<PrincipalName idx={Number(v.slice(PRINCIPAL_ROW.length))} />{:else}{v}{/if}
+        <DescItem label="Target"><TicketTarget target={t.scope_target} /></DescItem>
+        <DescItem label="Submitted by">
+          {#if t.originator_principal_idx === me}you{:else}<PrincipalName idx={t.originator_principal_idx} />{/if}
+        </DescItem>
+        <DescItem label="Created">{when(t.created_at)}</DescItem>
+        <DescItem label={live ? 'Running for' : 'Took'}>
+          {duration(t.created_at, live ? new Date().toISOString() : t.updated_at) || '—'}
+        </DescItem>
+        {#if t.retry_count}<DescItem label="Retries">{t.retry_count} of {t.max_retries}</DescItem>{/if}
+        {#if t.on_success || t.follow_on_work_ticket_idx || t.follow_on_error}
+          <DescItem label="Then">
+            {#if t.follow_on_work_ticket_idx}<TextLink href="/tickets/{t.follow_on_work_ticket_idx}">#{t.follow_on_work_ticket_idx}</TextLink>{/if}
+            {#if t.on_success}{actionLabel(t.on_success.action_id)}{/if}
+            {#if t.follow_on_error}<span class="block text-xs text-red-700">{t.follow_on_error}</span>{/if}
           </DescItem>
-        {/each}
+        {/if}
+        {#if t.mask_idx != null}<DescItem label="Mask">mask {t.mask_idx}</DescItem>{/if}
+        {#if t.shard_id != null}<DescItem label="Shard">{t.shard_id}</DescItem>{/if}
       </DescList>
       <!-- A no-data end is recorded only in the step's log: say so here. -->
       {#if t.state === 'no_data'}
@@ -249,7 +264,7 @@
             {#each fields as f (f.key)}
               <div class="flex min-w-0 gap-2 {f.kind === 'rows' || f.kind === 'json' ? 'sm:col-span-2' : ''}">
                 <dt class="w-28 shrink-0 font-medium text-gray-500" title={f.key}>{f.label}</dt>
-                <dd class="min-w-0 flex-1 text-gray-900">
+                <dd class="min-w-0 flex-1 break-all text-gray-900">
                   {#if f.kind === 'text'}{f.text}
                   {:else if f.kind === 'reference'}
                     {@const r = refs[f.referenceIdx]}
@@ -290,24 +305,37 @@
     {:else if !steps.length}
       <PanelMessage>No step has reached a backend yet{live ? ' — this page follows the ticket' : ''}.</PanelMessage>
     {:else}
-      <!-- One button per step that has run; the failing one is marked red. -->
-      <div class="flex flex-wrap gap-2 border-b border-gray-200 px-4 py-3 sm:px-6">
+      <!-- One row per step that has run, with what its receipt counted; click for its log. -->
+      <ol class="divide-y divide-gray-100 border-b border-gray-200 text-sm">
         {#each steps as s (s.index)}
           {@const failing = s.name === t.failure_step_name}
-          <button
-            type="button"
-            onclick={() => pick(s)}
-            class="rounded-md px-3 py-1.5 text-sm ring-1 ring-inset {stepIndex === s.index
-              ? 'bg-teal-700 text-white ring-teal-700'
-              : failing
-                ? 'bg-red-50 text-red-700 ring-red-600/20 hover:bg-red-100'
-                : 'bg-white text-gray-700 ring-gray-300 hover:bg-gray-50'}"
-          >
-            <span>{s.index + 1}.</span>
-            {s.name}{#if s.attempts > 1}<span>&nbsp;· {s.attempts} attempts</span>{/if}
-          </button>
+          {@const outcome = failing ? 'failed' : (s.receipt?.outcome ?? (live && s.index === steps.length - 1 ? (t.transient_reason ? 'retrying' : 'running') : null))}
+          <li>
+            <button
+              type="button"
+              onclick={() => pick(s)}
+              class="flex w-full items-baseline gap-3 px-4 py-2 text-left sm:px-6 {stepIndex === s.index ? 'bg-teal-50' : 'hover:bg-gray-50'}"
+            >
+              <span class="w-5 shrink-0 text-right text-gray-500 tabular-nums">{s.index + 1}</span>
+              <span class="w-56 shrink-0 truncate font-medium {failing ? 'text-red-700' : 'text-gray-900'}" title={s.name}>{s.name}</span>
+              <span class="w-20 shrink-0 text-xs {OUTCOME_CLASS[outcome ?? ''] ?? 'text-gray-500'}">{(outcome ?? '—').replace('_', ' ')}</span>
+              <span class="min-w-0 flex-1 truncate text-xs text-gray-600">
+                {#each s.receipt?.summary ?? [] as f, i (f.label)}{i ? ' · ' : ''}<span class="text-gray-500">{f.label}</span> <span class="tabular-nums">{f.value}</span>{/each}
+                {#if !s.receipt?.summary.length && s.receipt?.reason}{s.receipt.reason}{/if}
+              </span>
+              {#if s.attempts > 1}<span class="shrink-0 text-xs text-amber-700">{s.attempts} attempts</span>{/if}
+            </button>
+          </li>
         {/each}
-      </div>
+        {#if lostStep}
+          <li class="flex items-baseline gap-3 px-4 py-2 sm:px-6">
+            <span class="w-5 shrink-0 text-right text-gray-500 tabular-nums">{steps.length + 1}</span>
+            <span class="w-56 shrink-0 truncate font-medium text-red-700">{lostStep}</span>
+            <span class="w-20 shrink-0 text-xs text-red-700">failed</span>
+            <span class="text-xs text-gray-500">no log: it failed before reaching a backend</span>
+          </li>
+        {/if}
+      </ol>
 
       {#if selected}
         <div class="flex flex-wrap items-center gap-x-3 gap-y-2 px-4 py-3 text-xs text-gray-500 sm:px-6">
@@ -342,28 +370,8 @@
             <PanelMessage error={logs} />
           {:else}
             {@const d = logs.data}
-            {#if receipt}
-              <div
-                class="mb-3 rounded-md px-3 py-2 text-sm ring-1 {receipt.outcome === 'completed'
-                  ? 'bg-teal-50 text-teal-900 ring-teal-200'
-                  : receipt.outcome === 'no_data'
-                    ? 'bg-gray-50 text-gray-700 ring-gray-200'
-                    : 'bg-red-50 text-red-900 ring-red-200'}"
-              >
-                <span class="font-medium">{receipt.outcome.replace('_', ' ')}</span
-                >{receipt.reason ? `: ${receipt.reason}` : ''}
-                {#if receipt.summary.length}
-                  <dl class="mt-1 flex flex-wrap gap-x-5 gap-y-1">
-                    {#each receipt.summary as f (f.label)}
-                      <div class="flex gap-1.5">
-                        <dt class="text-xs opacity-80">{f.label}</dt>
-                        <dd class="text-xs font-medium tabular-nums">{f.value}</dd>
-                      </div>
-                    {/each}
-                  </dl>
-                {/if}
-              </div>
-            {:else}
+            <!-- The receipt is on the step's row; a step without one may still have said why it ended. -->
+            {#if !receipt}
               {#each outcomes as o, i (i)}
                 <p class="mb-2 rounded-md bg-gray-50 px-3 py-2 text-sm text-gray-700 ring-1 ring-gray-200">
                   <span class="font-medium">{o.outcome.replace('_', ' ')}</span>{o.step

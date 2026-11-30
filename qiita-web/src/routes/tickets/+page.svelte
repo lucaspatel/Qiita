@@ -2,7 +2,8 @@
   import PrincipalName from '$lib/ui/PrincipalName.svelte';
   import { auth } from '$lib/auth.svelte';
   import { api, type WorkTicketSummary, type ApiResult, type WorkTicketListResponse } from '$lib/api';
-  import { actionLabel, scopeLabel, STATE_TONE, ticketSubject, when } from '$lib/tickets';
+  import { actionLabel, duration, scopeLabel, STATE_TONE, ticketSubject, when } from '$lib/tickets';
+  import TicketTarget from '$lib/ui/TicketTarget.svelte';
   import { isAdminRole } from '$lib/roles';
   import PageHeading from '$lib/ui/PageHeading.svelte';
   import Alert from '$lib/ui/Alert.svelte';
@@ -30,6 +31,9 @@
   const tickets = $derived<WorkTicketSummary[]>(res?.ok ? res.data.tickets : []);
 
   const subject = (t: WorkTicketSummary) => ticketSubject(t);
+  const LIVE = ['pending', 'queued', 'processing'];
+  const took = (t: WorkTicketSummary) =>
+    duration(t.created_at, LIVE.includes(t.state) ? new Date().toISOString() : t.updated_at);
 
   type T = WorkTicketSummary;
   const columns = $derived<Col<T>[]>([
@@ -38,8 +42,7 @@
     { name: 'target', label: 'Target', value: (t) => subject(t) ?? scopeLabel(t.scope_target), cell: targetCell },
     ...(everyone ? [{ name: 'by', label: 'Submitted by', value: (t: T) => t.originator_principal_idx, cell: byCell }] : []),
     { name: 'state', label: 'State', value: (t) => t.state, cell: stateCell },
-    { name: 'step', label: 'Current step', value: (t) => t.current_step_name, cell: stepCell },
-    { name: 'compute', label: 'Compute', value: (t) => t.compute_target, cell: computeCell },
+    { name: 'took', label: 'Took', align: 'right', value: (t) => new Date(t.updated_at).getTime() - new Date(t.created_at).getTime(), cell: tookCell },
     { name: 'updated', label: 'Updated', value: (t) => t.updated_at, cell: updatedCell }
   ]);
 
@@ -78,28 +81,23 @@
 {#snippet ticketCell(t: T)}<TextLink href="/tickets/{t.work_ticket_idx}">#{t.work_ticket_idx}</TextLink>{/snippet}
 {#snippet actionCell(t: T)}
   {actionLabel(t.action_id)}
-  <span class="block text-xs text-gray-500">{t.action_id} @{t.action_version}</span>
+  <span class="block text-xs text-gray-500">{actionLabel(t.action_id) === t.action_id ? '' : t.action_id} @{t.action_version}</span>
 {/snippet}
-{#snippet targetCell(t: T)}
-  {#if subject(t)}
-    <span class="font-medium text-gray-800">{subject(t)}</span>
-    <span class="block text-xs text-gray-500">{scopeLabel(t.scope_target)}</span>
-  {:else}{scopeLabel(t.scope_target)}{/if}
-{/snippet}
+{#snippet targetCell(t: T)}<TicketTarget target={t.scope_target} extra={subject(t)} />{/snippet}
 {#snippet byCell(t: T)}
   <span class="text-gray-500">{#if t.originator_principal_idx === me?.principal_idx}you{:else}<PrincipalName idx={t.originator_principal_idx} />{/if}</span>
 {/snippet}
 {#snippet stateCell(t: T)}
   <Badge tone={STATE_TONE[t.state]} class="capitalize">{t.state.replace('_', ' ')}</Badge>
+  {#if t.transient_reason}
+    <span class="block text-xs text-amber-700" title={t.transient_since ? `since ${when(t.transient_since)}` : undefined}>retrying · {t.transient_reason}</span>
+  {/if}
+  {#if t.retry_count}<span class="block text-xs text-gray-500">attempt {t.retry_count + 1} of {(t.max_retries ?? 0) + 1}</span>{/if}
+  {#if t.state === 'failed' && t.failure_reason}
+    <span class="block max-w-[16rem] truncate text-xs text-red-700" title={t.failure_reason}>{t.failure_reason.split('\n')[0]}</span>
+  {/if}
 {/snippet}
-{#snippet stepCell(t: T)}
-  {#if t.current_step_name}
-    {t.current_step_name} {#if t.step_state}<span class="text-gray-500">· {t.step_state}</span>{/if}
-  {:else}<span class="text-gray-500">—</span>{/if}
-{/snippet}
-{#snippet computeCell(t: T)}
-  <span class="text-gray-500">{#if t.compute_target}{t.compute_target} {#if t.slurm_job_id}<span>· {t.slurm_job_id}</span>{/if}{:else}—{/if}</span>
-{/snippet}
+{#snippet tookCell(t: T)}<span class="text-gray-500 tabular-nums">{took(t) || '—'}</span>{/snippet}
 {#snippet updatedCell(t: T)}<span class="text-gray-500">{when(t.updated_at)}</span>{/snippet}
 
 <PageHeading
