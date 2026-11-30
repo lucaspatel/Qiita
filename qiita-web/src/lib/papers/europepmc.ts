@@ -128,10 +128,10 @@ function parseItem(r: RawResult): Paper {
   };
 }
 
-function readCache(key: string): Paper[] | null {
+function readCache(key: string, anyAge = false): Paper[] | null {
   try {
     const v = JSON.parse(localStorage.getItem(key) ?? 'null') as { t: number; papers: Paper[] } | null;
-    return v && Date.now() - v.t < CACHE_TTL_MS ? v.papers : null;
+    return v && (anyAge || Date.now() - v.t < CACHE_TTL_MS) ? v.papers : null;
   } catch {
     return null;
   }
@@ -144,48 +144,84 @@ function writeCache(key: string, papers: Paper[]) {
   }
 }
 
-/** Recent metagenomics papers, newest first. Cached per day-window for an hour. `force`
- *  skips the cache (the Refresh button). */
-export async function fetchRecentPapers(days: number, force = false): Promise<Paper[]> {
-  const to = new Date();
-  const from = new Date(Date.now() - days * 24 * 60 * 60 * 1000);
-  const query = `${FOCUS} AND (FIRST_IDATE:[${iso(from)} TO ${iso(to)}])`;
-  const key = scopedKey(`qiita-web:papers:v5:${days}:${iso(to)}`);
-  if (!force) {
-    const cached = readCache(key);
-    if (cached) return cached;
-  }
+// Europe PMC's search takes anywhere from 2 to 25 s, whatever the page size. So a
+// load shows what it can as soon as it can: the last list this browser saw (however
+// old), then a first page, while the full fetch runs alongside.
+const FIRST_PAGE = 100;
+const FULL_PAGE = 1000;
+
+async function search(query: string, pageSize: number): Promise<Paper[]> {
   const params = new URLSearchParams({
     query,
     format: 'json',
     resultType: 'core',
-    // A window can hold thousands of hits; fetch Europe PMC's max page so client-side
-    // journal/data filtering has real coverage (a 30-day window is ~5k, ~400 with data).
-    pageSize: '1000',
+    pageSize: String(pageSize),
     sort: 'FIRST_PDATE_D desc'
   });
   const res = await fetch(`${SEARCH}?${params}`);
   if (!res.ok) throw new Error(`Europe PMC HTTP ${res.status}`);
   const data = (await res.json()) as { resultList?: { result?: RawResult[] } };
   const papers = (data.resultList?.result ?? []).map(parseItem).filter((p) => p.title);
-  papers.sort((a, b) => (a.date < b.date ? 1 : a.date > b.date ? -1 : 0)); // recency desc
+  return papers.sort((a, b) => (a.date < b.date ? 1 : a.date > b.date ? -1 : 0)); // recency desc
+}
+
+/** Recent metagenomics papers, newest first. Cached per day-window for an hour. `force`
+ *  skips the cache (the Refresh button). `onPartial` gets a list to show while the full
+ *  one loads: the last one seen, then the first page. */
+export async function fetchRecentPapers(days: number, force = false, onPartial?: (papers: Paper[]) => void): Promise<Paper[]> {
+  const to = new Date();
+  const from = new Date(Date.now() - days * 24 * 60 * 60 * 1000);
+  // A window can hold thousands of hits; the full fetch takes Europe PMC's max page so
+  // client-side journal/data filtering has real coverage (30 days is ~5k, ~400 with data).
+  const query = `${FOCUS} AND (FIRST_IDATE:[${iso(from)} TO ${iso(to)}])`;
+  const key = scopedKey(`qiita-web:papers:v5:${days}:${iso(to)}`);
+  const last = scopedKey(`qiita-web:papers:v5:${days}:last`);
+  if (!force) {
+    const cached = readCache(key);
+    if (cached) return cached;
+  }
+  const stale = readCache(last, true);
+  if (stale) onPartial?.(stale);
+  let done = false;
+  const full = search(query, FULL_PAGE).finally(() => (done = true));
+  if (!stale)
+    search(query, FIRST_PAGE)
+      .then((first) => !done && onPartial?.(first))
+      .catch(() => {});
+  const papers = await full;
   writeCache(key, papers);
+  writeCache(last, papers);
   return papers;
 }
 
-// --- text-mined accessions (the real "importable" signal) --------------------
-// The abstract rarely carries the PRJ/ERP; Europe PMC text-mines it from the full
-// text. That lives behind a separate annotations API, batched (≤8 article ids/call),
-// so it's fetched only for the papers actually shown. Cached per paper id for a week.
+// --- accessions beyond the abstract -------------------------------------------
+// The abstract rarely carries the PRJ/ERP. Two other sources, merged:
+// - Europe PMC's text-mined annotations (batched, ≤8 article ids/call). They lag, and
+//   capped at ten per paper they are often all DOIs mined from the reference list.
+// - The open-access full text, read for its data-availability section — where
+//   papers state their deposits. Only papers with a PMC id have one.
+// Each paper is checked when it is shown; cached per paper id for a week.
 
 const ANNOTATIONS = 'https://www.ebi.ac.uk/europepmc/annotations_api/annotationsByArticleIds';
+// The same JATS full text from two places: NCBI answers in under a second; Europe
+// PMC's copy can take half a minute, so it is only the fallback.
+const FULL_TEXT = [
+  (pmcid: string) => `https://eutils.ncbi.nlm.nih.gov/entrez/eutils/efetch.fcgi?db=pmc&id=${pmcid.replace(/^PMC/, '')}`,
+  (pmcid: string) => `https://www.ebi.ac.uk/europepmc/webservices/rest/${pmcid}/fullTextXML`
+];
 const ANNO_TTL_MS = 7 * 24 * 60 * 60 * 1000;
+// Read at most this many full texts at a time: NCBI allows a caller without an API key
+// three requests a second, and each takes about half a second.
+const FULL_TEXT_CONC = 2;
 
 type AnnArticle = { source?: string; extId?: string; annotations?: { exact?: string }[] };
+export type PaperRef = { source: string; id: string; pmcid?: string };
 
-function readAnno(id: string): string[] | null {
+const annoKey = (id: string) => scopedKey(`qiita-web:anno:v2:${id}`);
+/** A paper's accessions as last found, if that was within the week. */
+export function cachedAccessions(id: string): string[] | null {
   try {
-    const v = JSON.parse(localStorage.getItem(scopedKey(`qiita-web:anno:${id}`)) ?? 'null') as { t: number; a: string[] } | null;
+    const v = JSON.parse(localStorage.getItem(annoKey(id)) ?? 'null') as { t: number; a: string[] } | null;
     return v && Date.now() - v.t < ANNO_TTL_MS ? v.a : null;
   } catch {
     return null;
@@ -193,53 +229,108 @@ function readAnno(id: string): string[] | null {
 }
 function writeAnno(id: string, a: string[]) {
   try {
-    localStorage.setItem(scopedKey(`qiita-web:anno:${id}`), JSON.stringify({ t: Date.now(), a }));
+    localStorage.setItem(annoKey(id), JSON.stringify({ t: Date.now(), a }));
   } catch {
     // ignore
   }
 }
 
-/** ENA/BioProject study accessions text-mined from each paper's full text, keyed by
- *  paper id. Every requested id gets an entry (empty array when none), so the caller can
- *  mark it "checked". Cached; only uncached ids hit the network. */
-export async function accessionsFor(papers: { source: string; id: string }[]): Promise<Record<string, string[]>> {
-  const out: Record<string, string[]> = {};
-  const todo: { source: string; id: string }[] = [];
-  for (const p of papers) {
-    const cached = readAnno(p.id);
-    if (cached) out[p.id] = cached;
-    else todo.push(p);
+/** The study accessions a JATS full text states for its own data: those in its
+ *  data-availability sections, or, when it has none, anywhere outside its reference
+ *  list (references name other studies' deposits). */
+export function fullTextAccessions(xml: string): string[] {
+  const sections = [...xml.matchAll(/<(sec|notes|fn)\b[^>]*>[\s\S]*?<\/\1>/g)]
+    .map((m) => m[0])
+    .filter((sec) => /data[- ]availab|availability of data|accession (number|code)s?|data deposit/i.test(sec.slice(0, 600)));
+  const text = sections.length ? sections.join('\n') : xml.replace(/<ref-list\b[\s\S]*?<\/ref-list>/g, '');
+  return [...new Set(text.match(ACCESSION_RE) ?? [])];
+}
+
+// Text-mined lookups asked for in the same tick go out together, ≤8 article ids a call.
+type Asked = { p: PaperRef; done: (a: string[] | null) => void };
+let asked: Asked[] = [];
+function mined(p: PaperRef): Promise<string[] | null> {
+  return new Promise((done) => {
+    if (!asked.length) queueMicrotask(sendMined);
+    asked.push({ p, done });
+  });
+}
+function sendMined() {
+  const all = asked;
+  asked = [];
+  for (let i = 0; i < all.length; i += 8) {
+    const batch = all.slice(i, i + 8);
+    annotated(batch.map((b) => b.p)).then((byId) => {
+      for (const b of batch) b.done(byId ? (byId.get(b.p.id) ?? []) : null);
+    });
   }
-  const batches: { source: string; id: string }[][] = [];
-  for (let i = 0; i < todo.length; i += 8) batches.push(todo.slice(i, i + 8));
-  await Promise.all(
-    batches.map(async (batch) => {
-      const params = batch.map((p) => `articleIds=${p.source}:${p.id}`).join('&');
-      let data: AnnArticle[] = [];
-      // A failed ask still answers "none" for now, but is not cached: a week of
-      // "no accessions" for a paper that has some would outlive the outage.
-      let answered = false;
+}
+
+/** Text-mined accessions by paper id; null when the service didn't answer. */
+async function annotated(batch: PaperRef[]): Promise<Map<string, string[]> | null> {
+  const params = batch.map((p) => `articleIds=${p.source}:${p.id}`).join('&');
+  try {
+    const res = await fetch(`${ANNOTATIONS}?${params}&type=Accession%20Numbers&format=JSON`);
+    if (!res.ok) return null;
+    const data = (await res.json()) as AnnArticle[];
+    const byId = new Map<string, string[]>();
+    for (const art of Array.isArray(data) ? data : []) {
+      const accs = new Set<string>();
+      for (const a of art.annotations ?? []) for (const m of (a.exact ?? '').match(ACCESSION_RE) ?? []) accs.add(m);
+      if (art.extId) byId.set(String(art.extId), [...accs]);
+    }
+    return byId;
+  } catch {
+    return null;
+  }
+}
+
+let reading = 0;
+const waiting: (() => void)[] = [];
+/** A paper's full-text accessions; null when the full text couldn't be read. */
+async function fromFullText(pmcid: string): Promise<string[] | null> {
+  if (reading >= FULL_TEXT_CONC) await new Promise<void>((go) => waiting.push(go));
+  reading++;
+  try {
+    for (const url of FULL_TEXT) {
       try {
-        const res = await fetch(`${ANNOTATIONS}?${params}&type=Accession%20Numbers&format=JSON`);
-        if (res.ok) {
-          data = (await res.json()) as AnnArticle[];
-          answered = true;
-        }
+        const res = await fetch(url(pmcid));
+        const xml = res.ok ? await res.text() : '';
+        if (xml.includes('<article')) return fullTextAccessions(xml);
       } catch {
-        data = [];
+        // try the next source
       }
-      const byId = new Map<string, string[]>();
-      for (const art of Array.isArray(data) ? data : []) {
-        const accs = new Set<string>();
-        for (const a of art.annotations ?? []) for (const m of (a.exact ?? '').match(ACCESSION_RE) ?? []) accs.add(m);
-        if (art.extId) byId.set(String(art.extId), [...accs]);
-      }
-      for (const p of batch) {
-        const accs = byId.get(p.id) ?? [];
-        out[p.id] = accs;
-        if (answered) writeAnno(p.id, accs);
-      }
-    })
-  );
-  return out;
+    }
+    return null;
+  } finally {
+    reading--;
+    waiting.shift()?.();
+  }
+}
+
+const inflight = new Map<string, Promise<string[]>>();
+
+/** The ENA/BioProject study accessions found for a paper beyond its abstract: text-mined,
+ *  and read from its open-access full text. Cached for a week; an answer either source
+ *  failed to give is not cached, so the next check retries it. */
+export function checkPaper(p: PaperRef): Promise<string[]> {
+  const cached = cachedAccessions(p.id);
+  if (cached) return Promise.resolve(cached);
+  let run = inflight.get(p.id);
+  if (!run) {
+    run = Promise.all([mined(p), p.pmcid ? fromFullText(p.pmcid) : Promise.resolve([])]).then(([m, ft]) => {
+      inflight.delete(p.id);
+      const accs = [...new Set([...(m ?? []), ...(ft ?? [])])];
+      if (m && ft) writeAnno(p.id, accs);
+      return accs;
+    });
+    inflight.set(p.id, run);
+  }
+  return run;
+}
+
+/** `checkPaper` for several papers, keyed by paper id. */
+export async function accessionsFor(papers: PaperRef[]): Promise<Record<string, string[]>> {
+  const found = await Promise.all(papers.map(checkPaper));
+  return Object.fromEntries(papers.map((p, i) => [p.id, found[i]]));
 }

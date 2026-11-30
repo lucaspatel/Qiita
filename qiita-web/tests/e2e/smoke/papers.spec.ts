@@ -77,3 +77,14 @@ test('papers: no papers in the window says so', async ({ page }) => {
   await page.goto('/papers');
   await expect(page.getByText(/No metagenomics papers indexed in the last 30 days/)).toBeVisible();
 });
+
+test('papers: a paper whose study is already loaded opens it instead of importing', async ({ page, api }) => {
+  api.on('post', '/api/v1/study/lookup', (ctx) => {
+    const { key, values } = ctx.body as { key: string; values: string[] };
+    const hit: string[] = key === 'bioproject_accession' ? values.filter((v) => v === 'PRJEB12345') : [];
+    return { resolved: Object.fromEntries(hit.map((v) => [v, 'QS7'])), missing: values.filter((v) => !hit.includes(v)) };
+  });
+  await page.goto('/papers');
+  await expect(page.getByRole('link', { name: 'Open in Qiita' })).toHaveAttribute('href', '/studies/QS7');
+  await expect(page.getByRole('button', { name: 'Import → ENA' })).toHaveCount(1);
+});

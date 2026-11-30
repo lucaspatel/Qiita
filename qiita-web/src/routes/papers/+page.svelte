@@ -4,7 +4,7 @@
   // links to the publisher (read it) and, when it reports ENA/BioProject accessions,
   // imports them straight into the ENA ingestion workflow. Everything is fetched in the
   // browser and cached for an hour; nothing is stored server-side.
-  import { fetchRecentPapers, accessionsFor, JOURNAL_FILTERS, richText, type Paper } from '$lib/papers/europepmc';
+  import { fetchRecentPapers, cachedAccessions, checkPaper, JOURNAL_FILTERS, richText, type Paper } from '$lib/papers/europepmc';
   import PageHeading from '$lib/ui/PageHeading.svelte';
   import Badge from '$lib/ui/Badge.svelte';
   import Button from '$lib/ui/Button.svelte';
@@ -18,6 +18,8 @@
   import TextLink from '$lib/ui/TextLink.svelte';
   import { CHECK } from '$lib/ui/styles';
   import EnaImportModal from '$lib/ui/EnaImportModal.svelte';
+  import { api } from '$lib/api';
+  import { studyHref } from '$lib/studyRef';
 
   let days = $state(30);
   let papers = $state<Paper[]>([]);
@@ -28,8 +30,11 @@
   async function load(force = false) {
     loading = true;
     err = '';
+    const want = days;
     try {
-      papers = await fetchRecentPapers(days, force);
+      // Show what arrives early (the last list seen, a first page); the full list replaces it.
+      const full = await fetchRecentPapers(days, force, (early) => days === want && (papers = early));
+      if (days === want) papers = full;
     } catch (e) {
       err = e instanceof Error ? e.message : String(e);
       papers = [];
@@ -39,6 +44,8 @@
   // Load on first view and whenever the window changes.
   $effect(() => {
     if (days !== loadedFor) {
+      // Another window's list would mislead while this one loads.
+      if (loadedFor !== -1) papers = [];
       loadedFor = days;
       load();
     }
@@ -77,21 +84,45 @@
 
   const today = new Date().toISOString().slice(0, 10);
 
-  // Text-mined accessions, fetched (batched) for the papers actually shown and merged
-  // with the abstract-detected ones. `accsOf` is a paper's full accession set.
-  let anno = $state<Record<string, string[]>>({});
-  // eslint-disable-next-line svelte/prefer-svelte-reactivity -- bookkeeping the effect writes; reading it reactively would re-run the effect on its own writes
-  const tried = new Set<string>();
-  const accsOf = (p: Paper) => [...new Set([...p.accessions, ...(anno[p.id] ?? [])])];
-  $effect(() => {
-    // Annotate every shown paper we haven't tried yet (not just hasData — some papers
-    // carry a study accession Europe PMC didn't flag). Capped per pass: cheap on the
-    // curated feed, bounded when "Other" opens it to hundreds.
-    const todo = filtered.filter((p) => !tried.has(p.id)).slice(0, 150);
-    if (!todo.length) return;
-    todo.forEach((p) => tried.add(p.id));
-    accessionsFor(todo.map((p) => ({ source: p.source, id: p.id }))).then((m) => (anno = { ...anno, ...m }));
-  });
+  // Accessions beyond the abstract, checked per paper as its row comes into view:
+  // undefined until then, null while checking.
+  let found = $state<Record<string, string[] | null>>({});
+  const accsOf = (p: Paper) => [...new Set([...p.accessions, ...(found[p.id] ?? [])])];
+  function check(p: Paper) {
+    if (p.id in found) return;
+    const cached = cachedAccessions(p.id);
+    found[p.id] = cached;
+    if (cached) findStudies(p);
+    else
+      checkPaper(p).then((a) => {
+        found[p.id] = a;
+        findStudies(p);
+      });
+  }
+
+  // The Qiita studies already holding a paper's accessions, by handle. A study keeps
+  // an accession in either column, so both are asked; signed out, both just fail.
+  let studies = $state<Record<string, string[]>>({});
+  async function findStudies(p: Paper) {
+    const accs = accsOf(p);
+    if (!accs.length) return;
+    const keys = ['bioproject_accession', 'ena_study_accession'] as const;
+    const rs = await Promise.all(keys.map((k) => api.lookupStudies(k, accs, 'export_entity_id')));
+    studies[p.id] = [...new Set(rs.flatMap((r) => (r.ok ? Object.values(r.data.resolved).map(String) : [])))];
+  }
+  /** Check the paper when its row nears the screen. */
+  const whenShown = (p: Paper) => (node: Element) => {
+    const io = new IntersectionObserver(
+      ([e]) => {
+        if (!e.isIntersecting) return;
+        check(p);
+        io.disconnect();
+      },
+      { rootMargin: '300px' }
+    );
+    io.observe(node);
+    return () => io.disconnect();
+  };
 
   // ENA import, pre-filled from a paper's accessions.
   let enaOpen = $state(false);
@@ -104,6 +135,7 @@
 
 <PageHeading title="Papers" subtitle="Recent metagenomics papers with public data — read, and import into ENA ingestion.">
   {#snippet actions()}
+    {#if loading && papers.length}<span class="text-xs text-gray-500">Updating…</span>{/if}
     <Button onclick={() => load(true)} disabled={loading}>Refresh</Button>
   {/snippet}
 </PageHeading>
@@ -119,7 +151,7 @@
     </label>
     <label class="inline-flex cursor-pointer items-center gap-2 text-sm text-gray-700 select-none">
       <input type="checkbox" class={CHECK} bind:checked={hasDataOnly} />
-      Has deposited data{#if !loading}<span class="text-gray-500"> ({withData}/{papers.length})</span>{/if}
+      Has deposited data{#if papers.length}<span class="text-gray-500"> ({withData}/{papers.length})</span>{/if}
     </label>
     <!-- Journals: a dropdown multi-toggle (the named venues, all on by default, + Other). -->
     <Menu
@@ -152,7 +184,7 @@
 </div>
 
 <Card bodyClass="">
-  {#if loading}
+  {#if loading && !papers.length}
     <div class="flex justify-center py-12"><Spinner /></div>
   {:else if err}
     <PanelMessage tone="error" class="py-10">
@@ -172,7 +204,7 @@
     <ul role="list" class="divide-y divide-gray-100">
       {#each filtered as p (p.id)}
         {@const accs = accsOf(p)}
-        <li class="flex items-start justify-between gap-x-6 px-4 py-4 sm:px-6">
+        <li class="flex items-start justify-between gap-x-6 px-4 py-4 sm:px-6" {@attach whenShown(p)}>
           <div class="min-w-0 flex-1">
             <!-- eslint-disable-next-line svelte/no-at-html-tags -- richText escapes everything, then re-allows only bare <i>/<em>/<sup>/<sub>/<b>/<strong>/<u> -->
             <TextLink href={p.url} external class="inline text-sm/6 font-semibold text-gray-900 hover:text-teal-700 hover:no-underline">{@html richText(p.title)}</TextLink>
@@ -187,12 +219,24 @@
               {#if p.isPreprint}<Badge tone="violet">Preprint</Badge>{/if}
               {#if p.isOpenAccess}<Badge tone="green">Open access</Badge>{/if}
               {#if p.hasData || accs.length}<Badge tone="blue">Data</Badge>{/if}
+              {#if accs.length}<span class="font-mono text-gray-700">{accs.join(' · ')}</span>{/if}
             </div>
           </div>
           <!-- direct import only when an accession is actually in hand (the PRJ/ERP chip);
                the modal opens pre-filled. The server enforces auth on submit. -->
-          {#if accs.length}
+          {#if studies[p.id]?.length}
+            <div class="flex shrink-0 flex-col items-end gap-2">
+              {#each studies[p.id] as qs (qs)}
+                <Button variant="primary" href={studyHref({ export_entity_id: qs })} title="Already loaded as {qs}">Open in Qiita</Button>
+              {/each}
+            </div>
+          {:else if accs.length}
             <Button variant="primary" title="Import {accs.join(', ')} into ENA ingestion" onclick={() => importPaper(p)}>Import → ENA</Button>
+          {:else if found[p.id] === null}
+            <span class="inline-flex shrink-0 items-center gap-1.5 py-2 text-xs text-gray-500" title="Looking for accessions in the paper">
+              <svg class="size-3.5 animate-spin" viewBox="0 0 24 24" fill="none" aria-hidden="true"><circle cx="12" cy="12" r="9" stroke="currentColor" stroke-opacity="0.25" stroke-width="3" /><path d="M21 12a9 9 0 0 0-9-9" stroke="currentColor" stroke-width="3" stroke-linecap="round" /></svg>
+              Checking…
+            </span>
           {/if}
         </li>
       {/each}

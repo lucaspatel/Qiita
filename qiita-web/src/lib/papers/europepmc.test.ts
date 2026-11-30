@@ -1,5 +1,5 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
-import { accessionsFor, fetchRecentPapers, JOURNAL_FILTERS, normJournal, richText } from './europepmc';
+import { accessionsFor, fetchRecentPapers, fullTextAccessions, JOURNAL_FILTERS, normJournal, richText } from './europepmc';
 
 describe('richText', () => {
   it('keeps the inline markup titles use', () => {
@@ -196,23 +196,48 @@ describe('fetchRecentPapers', () => {
     expect((await fetchRecentPapers(7)).map((p) => p.title)).toEqual(['new', 'old']);
   });
 
+  // Each load also asks for a first page to show early; these count the full asks.
+  const fullAsks = () => fetchMock.mock.calls.filter((c) => new URL(String(c[0])).searchParams.get('pageSize') === '1000').length;
+
   it('answers from the cache within the hour, and asks again after it or when forced', async () => {
     fetchMock.mockImplementation(async () => search([{ id: '1', source: 'MED', title: 't' }]));
     await fetchRecentPapers(7);
     await fetchRecentPapers(7);
-    expect(fetchMock).toHaveBeenCalledTimes(1);
+    expect(fullAsks()).toBe(1);
     await fetchRecentPapers(7, true);
-    expect(fetchMock).toHaveBeenCalledTimes(2);
+    expect(fullAsks()).toBe(2);
     vi.setSystemTime(NOW.getTime() + 61 * 60 * 1000);
     await fetchRecentPapers(7);
-    expect(fetchMock).toHaveBeenCalledTimes(3);
+    expect(fullAsks()).toBe(3);
   });
 
   it('keys the cache by window, so a 30-day ask does not get the 7-day answer', async () => {
     fetchMock.mockImplementation(async () => search([]));
     await fetchRecentPapers(7);
     await fetchRecentPapers(30);
-    expect(fetchMock).toHaveBeenCalledTimes(2);
+    expect(fullAsks()).toBe(2);
+  });
+
+  it('shows the first page while the full list loads, and the last list seen before either', async () => {
+    let finish: (r: Response) => void = () => {};
+    fetchMock.mockImplementation((url: string) =>
+      new URL(url).searchParams.get('pageSize') === '1000'
+        ? new Promise<Response>((r) => (finish = r))
+        : Promise.resolve(search([{ id: 'f', source: 'MED', title: 'first page' }]))
+    );
+    const seen: string[][] = [];
+    const load = fetchRecentPapers(7, false, (ps) => seen.push(ps.map((p) => p.title)));
+    await vi.waitFor(() => expect(seen).toEqual([['first page']]));
+    finish(search([{ id: 'a', source: 'MED', title: 'all' }]));
+    expect((await load).map((p) => p.title)).toEqual(['all']);
+
+    // A day later the dated cache misses, but the last list shows at once.
+    vi.setSystemTime(NOW.getTime() + 25 * 60 * 60 * 1000);
+    seen.length = 0;
+    const again = fetchRecentPapers(7, false, (ps) => seen.push(ps.map((p) => p.title)));
+    expect(seen).toEqual([['all']]);
+    finish(search([]));
+    await again;
   });
 
   it('throws on an HTTP error and caches nothing', async () => {
@@ -266,5 +291,39 @@ describe('accessionsFor', () => {
     await accessionsFor([{ source: 'PPR', id: 'P1' }]);
     expect(await accessionsFor([{ source: 'PPR', id: 'P1' }])).toEqual({ P1: ['PRJNA5'] });
     expect(fetchMock).toHaveBeenCalledTimes(3);
+  });
+});
+
+describe('fullTextAccessions', () => {
+  const refs = '<ref-list><ref>Smith 2020, PRJNA999</ref></ref-list>';
+
+  it('reads the data-availability section, not the citations', () => {
+    const xml = `<body><sec><title>Methods</title><p>see PRJEB5</p></sec><sec sec-type="data-availability"><title>Data availability</title><p>Deposited under Bioproject PRJNA1356315.</p></sec></body>${refs}`;
+    expect(fullTextAccessions(xml)).toEqual(['PRJNA1356315']);
+  });
+
+  it('falls back to the text outside the reference list when there is no such section', () => {
+    expect(fullTextAccessions(`<body><p>Reads are at ERP123456.</p></body>${refs}`)).toEqual(['ERP123456']);
+  });
+});
+
+describe('accessionsFor, with a full text', () => {
+  it('merges what the full text states with what was text-mined', async () => {
+    fetchMock.mockImplementation(async (url: string) =>
+      /efetch|fullTextXML/.test(String(url))
+        ? new Response('<article><sec><title>Data availability</title><p>PRJNA7</p></sec></article>', { status: 200 })
+        : new Response(JSON.stringify([{ extId: '1', annotations: [{ exact: '10.1/doi' }, { exact: 'PRJEB3' }] }]), { status: 200 })
+    );
+    expect(await accessionsFor([{ source: 'MED', id: '1', pmcid: 'PMC1' }])).toEqual({ '1': ['PRJEB3', 'PRJNA7'] });
+  });
+
+  it('does not cache a paper whose full text could not be read', async () => {
+    fetchMock.mockImplementation(async (url: string) =>
+      /efetch|fullTextXML/.test(String(url)) ? new Response('', { status: 500 }) : new Response('[]', { status: 200 })
+    );
+    await accessionsFor([{ source: 'MED', id: '1', pmcid: 'PMC1' }]);
+    await accessionsFor([{ source: 'MED', id: '1', pmcid: 'PMC1' }]);
+    // each check asks both full-text sources
+    expect(fetchMock.mock.calls.filter((c) => /efetch|fullTextXML/.test(String(c[0])))).toHaveLength(4);
   });
 });
