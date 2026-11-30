@@ -59,10 +59,10 @@ test('shows the jobs, running first, and the shared studies in the order the ser
   void errors;
   await stub(page);
   await page.goto('/');
-  const glance = page.getByLabel('At a glance');
-  await expect(glance.getByText('Running jobs').locator('..')).toContainText('1');
-  await expect(glance.getByText('Failed this week').locator('..')).toContainText('1');
-  await expect(glance.getByText('Shared with you').locator('..')).toContainText('2');
+  const jobTiles = page.getByRole('group', { name: 'Jobs', exact: true });
+  await expect(jobTiles.getByText('Jobs running').locator('..')).toContainText('1');
+  await expect(jobTiles.getByText('Jobs failed').locator('..')).toContainText('1');
+  await expect(page.getByRole('group', { name: 'Studies and pools' }).getByText('Shared studies').locator('..')).toContainText('2');
   const jobs = page.getByRole('list', { name: 'Your jobs' }).getByRole('listitem');
   await expect(jobs.first()).toContainText('processing');
   await expect(page.getByRole('list', { name: 'Your jobs' })).toContainText('failed at align');
@@ -75,10 +75,11 @@ test('a failing read empties only its own card, and Retry reloads it', async ({ 
   void errors;
   const status = await stub(page, { tickets: 503, studies: 200 });
   await page.goto('/');
-  await expect(page.getByText("Couldn't load: HTTP 503")).toBeVisible();
+  // The jobs read feeds two cards, Activity and Your jobs: both say so.
+  await expect(page.getByText("Couldn't load: HTTP 503")).toHaveCount(2);
   await expect(page.getByRole('list', { name: 'Shared with you' })).toContainText('Newest share');
   status.tickets = 200;
-  await page.getByRole('button', { name: 'Retry' }).click();
+  await page.getByRole('button', { name: 'Retry' }).first().click();
   await expect(page.getByRole('list', { name: 'Your jobs' })).toContainText('failed at align');
 });
 

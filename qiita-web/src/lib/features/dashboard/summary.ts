@@ -51,3 +51,33 @@ export function pageOf<T>(items: T[], page: number, size: number): Page<T> {
 export function sharedWithMe(studies: StudySummary[], n: number): StudySummary[] {
   return studies.filter((s) => s.access_via === 'grant').slice(0, n);
 }
+
+/** What became of a job, as the activity chart groups it. */
+export type Outcome = 'completed' | 'failed' | 'active' | 'other';
+export const OUTCOMES: Outcome[] = ['completed', 'failed', 'active', 'other'];
+export const outcomeOf = (t: Pick<WorkTicket, 'state'>): Outcome =>
+  isActive(t) ? 'active' : t.state === 'completed' ? 'completed' : t.state === 'failed' ? 'failed' : 'other';
+
+const DAY_MS = 24 * 60 * 60 * 1000;
+/** Midnight (UTC) of the day `t` falls in. */
+const dayOf = (t: number) => Math.floor(t / DAY_MS) * DAY_MS;
+
+export type DayActivity = { day: Date } & Record<Outcome, number>;
+
+/** Jobs submitted on each of the last `days` days (today included), by what became of
+ *  them; days with none are kept, so the axis is the same whatever ran. */
+export function activityByDay(tickets: WorkTicket[], days: number, now: number): DayActivity[] {
+  const first = dayOf(now) - (days - 1) * DAY_MS;
+  const out: DayActivity[] = Array.from({ length: days }, (_, i) => ({
+    day: new Date(first + i * DAY_MS),
+    completed: 0,
+    failed: 0,
+    active: 0,
+    other: 0
+  }));
+  for (const t of tickets) {
+    const i = (dayOf(time(t.created_at)) - first) / DAY_MS;
+    if (i >= 0 && i < days) out[i][outcomeOf(t)]++;
+  }
+  return out;
+}

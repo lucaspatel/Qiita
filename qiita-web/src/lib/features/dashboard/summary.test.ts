@@ -1,7 +1,7 @@
 import { describe, expect, it } from 'vitest';
 import type { StudySummary, WorkTicket } from '$lib/api';
 import fc from 'fast-check';
-import { pageOf, recentTickets, sharedWithMe, stats } from './summary';
+import { activityByDay, pageOf, recentTickets, sharedWithMe, stats } from './summary';
 
 const NOW = Date.parse('2026-10-18T12:00:00Z');
 const daysAgo = (d: number) => new Date(NOW - d * 86_400_000).toISOString();
@@ -60,5 +60,26 @@ describe('pageOf', () => {
         expect(seen).toEqual(items);
       })
     );
+  });
+});
+
+describe('activityByDay', () => {
+  const NOW = Date.parse('2026-11-29T15:00:00Z');
+  const t = (state: WorkTicket['state'], created_at: string) => ({ state, created_at }) as WorkTicket;
+
+  it('counts each day of the window by outcome, keeping empty days', () => {
+    const days = activityByDay(
+      [t('completed', '2026-11-29T01:00:00Z'), t('failed', '2026-11-29T02:00:00Z'), t('processing', '2026-11-27T10:00:00Z'), t('cancelled', '2026-11-27T11:00:00Z')],
+      3,
+      NOW
+    );
+    expect(days.map((d) => d.day.toISOString().slice(0, 10))).toEqual(['2026-11-27', '2026-11-28', '2026-11-29']);
+    expect(days[0]).toMatchObject({ active: 1, other: 1, completed: 0, failed: 0 });
+    expect(days[1]).toMatchObject({ active: 0, other: 0, completed: 0, failed: 0 });
+    expect(days[2]).toMatchObject({ completed: 1, failed: 1 });
+  });
+
+  it('leaves out jobs from before the window', () => {
+    expect(activityByDay([t('completed', '2026-11-01T00:00:00Z')], 7, NOW).every((d) => d.completed === 0)).toBe(true);
   });
 });
