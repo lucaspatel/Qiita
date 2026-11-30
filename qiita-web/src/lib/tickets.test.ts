@@ -59,7 +59,7 @@ describe('STATE_TONE', () => {
 
 describe('actionLabel', () => {
   it('names a known action for people', () => {
-    expect(actionLabel('download-ena-study')).toBe('ENA download');
+    expect(actionLabel('download-ena-study')).toBe('Download from ENA');
   });
 
   it('falls back to the id for an action it does not know', () => {

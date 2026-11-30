@@ -10,7 +10,7 @@ const BATCH = /^\/api\/v1\/ena-import-batch$/;
 async function openImport(page: Page) {
   await page.goto('/workflows');
   await page.getByRole('button', { name: 'Import', exact: true }).click();
-  const dialog = page.getByRole('dialog', { name: 'Import from ENA (INSDC)' });
+  const dialog = page.getByRole('dialog', { name: 'Import from ENA' });
   await expect(dialog).toBeVisible();
   return dialog;
 }

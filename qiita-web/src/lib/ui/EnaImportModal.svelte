@@ -217,7 +217,7 @@
   {:else}<span class="text-gray-400">—</span>{/if}
 {/snippet}
 
-<Modal bind:open title="Import from ENA (INSDC)">
+<Modal bind:open title="Import from ENA">
   {#if mode === 'compose'}
     <div class="space-y-3">
       <p class="text-sm text-gray-600">

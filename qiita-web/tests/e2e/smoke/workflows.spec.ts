@@ -11,7 +11,7 @@ smokePage('workflows', {
   loaded: {
     ready: async (page) => {
       await expect(page.getByRole('heading', { name: 'Workflows' })).toBeVisible();
-      await expect(page.getByText('Import from ENA (INSDC)')).toBeVisible();
+      await expect(page.getByText('Import from ENA')).toBeVisible();
       await expect(page.getByRole('button', { name: 'Import' })).toBeEnabled();
     }
   }
@@ -27,7 +27,7 @@ async function openDialog(page: Page, button: string, title: string) {
 }
 
 const DIALOGS = [
-  { button: 'Import', title: 'Import from ENA (INSDC)', shows: 'Study accessions' },
+  { button: 'Import', title: 'Import from ENA', shows: 'Study accessions' },
   { button: 'Load', title: 'Load a run', shows: /pre-flight \.db/ }
 ];
 

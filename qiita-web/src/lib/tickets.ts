@@ -55,19 +55,21 @@ export function when(iso: string): string {
 
 /** An action's name for people; the id when it has none here. */
 const ACTION_LABEL: Record<string, string> = {
-  'taxonomic-profile': 'Taxonomic profile',
-  amplicon: 'Amplicon ASVs',
-  'golay-demux': 'Golay demultiplex',
-  'bcl-convert': 'BCL convert',
-  'download-ena-study': 'ENA download',
-  'fastq-to-parquet': 'FASTQ import',
-  'read-mask': 'Read mask',
-  'read-mask-block': 'Read mask (block)',
-  align: 'Align',
+  'taxonomic-profile': 'Profile taxonomy',
+  amplicon: 'Denoise ASVs',
+  'golay-demux': 'Demultiplex (Golay)',
+  'bcl-convert': 'Convert BCL',
+  'download-ena-study': 'Download from ENA',
+  'fastq-to-parquet': 'Import FASTQ',
+  'read-mask': 'Mask reads',
+  'read-mask-block': 'Mask reads (block)',
+  align: 'Align reads',
   'align-denovo': 'Align to assembly',
-  'long-read-assembly': 'Long-read assembly',
+  'long-read-assembly': 'Assemble long reads',
   'reference-add': 'Add reference',
-  'host-reference-add': 'Add host reference'
+  'host-reference-add': 'Add host reference',
+  'local-reference-add': 'Add local reference',
+  'bam-to-parquet': 'Import BAM'
 };
 export const actionLabel = (id: string) => ACTION_LABEL[id] ?? id;
 

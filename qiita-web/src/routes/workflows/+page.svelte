@@ -40,9 +40,9 @@
   // Not wired up yet: shown so the page names every processing step.
   const PROCESSING = [
     { title: 'Mask reads', text: 'Filter host reads and count spike-ins over a pool’s loaded reads.' },
-    { title: 'ASVs', text: 'Denoise an amplicon pool’s reads into ASVs.' },
-    { title: 'Long-read assembly', text: 'Assemble and bin masked long reads into genomes.' },
-    { title: 'Align', text: 'Align masked reads to a reference, or to a sample’s own assembly.' }
+    { title: 'Denoise ASVs', text: 'Denoise an amplicon pool’s reads into ASVs.' },
+    { title: 'Assemble long reads', text: 'Assemble and bin masked long reads into genomes.' },
+    { title: 'Align reads', text: 'Align masked reads to a reference, or to a sample’s own assembly.' }
   ];
 </script>
 
@@ -68,9 +68,9 @@
 
   <h2 class="mb-2 text-sm font-semibold text-gray-900">Ingestion</h2>
   <div class="mb-8 grid gap-4 sm:grid-cols-2">
-    <Card title="Import from ENA (INSDC)">
+    <Card title="Import from ENA">
       {#snippet actions()}{@render gated('Import', () => (enaOpen = true))}{/snippet}
-      <p class="text-sm text-gray-600">Pull a public study into Qiita by accession — reads plus harmonized metadata.</p>
+      <p class="text-sm text-gray-600">Pull a public INSDC study into Qiita by accession — reads plus harmonized metadata.</p>
       {@render gateNote()}
     </Card>
     <Card title="Load a run">
@@ -89,7 +89,6 @@
             <Button disabled>Run</Button>
           {/snippet}
           <p class="text-sm text-gray-600">{w.text}</p>
-          <p class="mt-1 text-xs text-gray-500">Coming soon.</p>
         </Card>
       </div>
     {/each}
