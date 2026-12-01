@@ -71,8 +71,8 @@ export const studyPool = (o: Partial<S['StudySequencedPoolSummary']> = {}): S['S
   ...o
 });
 
-const entry = (value: string): S['MetadataEntry'] => ({
-  display_name: '',
+const entry = (display_name: string, value: string): S['MetadataEntry'] => ({
+  display_name,
   description: null,
   data_type: 'text',
   value
@@ -100,9 +100,9 @@ export const studyBiosample = (
   retired_by_idx: null,
   retired_at: null,
   retire_reason: null,
-  global_metadata: Object.fromEntries(Object.entries(global).map(([k, v]) => [k, entry(v)])),
+  global_metadata: Object.fromEntries(Object.entries(global).map(([k, v]) => [k, entry(k, v)])),
   caller_system_role: 'system_admin',
-  local_metadata: Object.fromEntries(Object.entries(local).map(([k, v]) => [k, entry(v)]))
+  local_metadata: Object.fromEntries(Object.entries(local).map(([k, v]) => [k, entry(k, v)]))
 });
 
 export const idxs = (list: number[]): S['IdxsListResponse'] => ({

@@ -53,7 +53,8 @@
     loading = false,
     height = '60vh',
     lead,
-    actions
+    actions,
+    notice
   }: {
     /** The fields, each checked whether shown or not. */
     columns: Column[];
@@ -78,6 +79,8 @@
     lead?: Snippet;
     /** Actions at the toolbar's right (Save, Upload). */
     actions?: Snippet;
+    /** Under the toolbar, above the grid: what the last action left to say. */
+    notice?: Snippet;
   } = $props();
 
   const ID = '__sample';
@@ -366,6 +369,7 @@
     {/if}
   </div>
 </div>
+{@render notice?.()}
 <Grid
   bind:this={grid}
   columns={gridColumns}

@@ -129,7 +129,9 @@
     const listed = studyMetadata.load(i, { force });
     // Rendered field by field, whichever view (full, summary, public) the tier earns.
     record = (await api.studyRecord(i)) as ApiResult<Record<string, unknown>>;
-    // Access list (member+ only) loads alongside — never blocks sample loading.
+    // Access list (member+ only) loads alongside — never blocks sample loading. Reading
+    // it takes what writing the study's metadata takes, so it also decides whether the
+    // Samples tab is editable.
     api.studyAccess(i).then((r) => {
       if (seq === loadSeq) access = r;
     });
@@ -207,7 +209,7 @@
                 progress={samplesLoading && total ? samples.length / total : undefined}
               />
             {:else if samples.length}
-              <SampleGrid {samples} {columns} />
+              <SampleGrid {studyIdx} {samples} {columns} canEdit={!!access?.ok} />
             {:else}
               <PanelMessage>No samples linked to this study.</PanelMessage>
             {/if}

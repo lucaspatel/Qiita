@@ -41,6 +41,21 @@ class StudyMetadata {
     return this.#pending;
   }
 
+  /** Read `biosampleIdxs` of the loaded study again (after a write), each in its place. */
+  async refresh(studyIdx: number, biosampleIdxs: number[]): Promise<void> {
+    if (this.studyIdx !== studyIdx) return;
+    const seq = this.#seq;
+    // eslint-disable-next-line svelte/prefer-svelte-reactivity -- local to this call, never state
+    const got = new Map<number, Biosample>();
+    for (let k = 0; k < biosampleIdxs.length; k += CONC) {
+      const rs = await Promise.all(biosampleIdxs.slice(k, k + CONC).map((x) => api.studyBiosample(studyIdx, x)));
+      for (const r of rs) if (r.ok) got.set(r.data.biosample_idx, r.data);
+    }
+    if (seq !== this.#seq) return;
+    for (const b of got.values()) this.#cache.set(`${studyIdx}:${b.biosample_idx}`, b);
+    this.samples = this.samples.map((s) => got.get(s.biosample_idx) ?? s);
+  }
+
   async #load(studyIdx: number): Promise<boolean> {
     const seq = ++this.#seq;
     this.studyIdx = studyIdx;
