@@ -442,4 +442,4 @@ values ticket is scoped to the cohort; the lineage ticket is scoped to the refer
 the table's features. The CLI writes the bundle, BIOM included, with `feature-table
 build`'s writer. Narrowing the table by that lineage (`--classified-only`) happens on the
 caller's machine, from the table it downloaded: the answer is the cohort's whole table,
-and which features to keep is a choice the caller can change without asking again.
+and which features to keep is a choice that the caller can change without asking again.
