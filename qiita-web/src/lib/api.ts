@@ -156,6 +156,7 @@ export type StudySummary = Schemas['StudySummaryListResponse']['studies'][number
 export type StudySummaryList = Schemas['StudySummaryListResponse'];
 export type StudyRecord = Schemas['StudyResponse'] | Schemas['StudyRecordSummary'] | Schemas['StudyRecordPublic'];
 export type StudyLookupKey = Schemas['StudyLookupRequest']['key'];
+export type BiosampleLookupKey = Schemas['BiosampleLookupRequest']['key'];
 export type StudyAccessRow = Schemas['StudyAccessResponse'];
 export type StudyCreate = Schemas['StudyCreate'];
 export type BiosampleRow = Schemas['BiosampleImportRequest'];
@@ -241,6 +242,12 @@ export const api = {
   /** Resolve study natural keys (accessions, QS) to idxs or public handles. */
   lookupStudies: (key: StudyLookupKey, values: string[], return_key: 'idx' | 'export_entity_id' = 'idx') =>
     call(client.POST('/api/v1/study/lookup', { body: { key, values, return_key }, ...T() })),
+  /** Resolve biosample natural keys (accessions, tube ids, QB) to idxs or public handles. */
+  lookupBiosamples: (key: BiosampleLookupKey, values: string[], return_key: 'idx' | 'export_entity_id' = 'idx') =>
+    call(client.POST('/api/v1/biosample/lookup', { body: { key, values, return_key }, ...T() })),
+  /** The studies a biosample is linked to. */
+  biosampleStudies: (biosample_idx: number) =>
+    call(client.GET('/api/v1/biosample/{biosample_idx}/study/list', { params: { path: { biosample_idx } }, ...T() })),
   /** Who can see a study, at what tier. Needs member+ on the study. */
   studyAccess: async (study_idx: number) =>
     learning(

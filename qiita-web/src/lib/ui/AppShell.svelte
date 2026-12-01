@@ -9,6 +9,7 @@
   import { api, cliExchange, type Whoami } from '$lib/api';
   import { cn } from '$lib/utils';
   import { isAdminRole, isSystemAdmin } from '$lib/roles';
+  import SearchBar from './SearchBar.svelte';
   import EnvSwitcher from './EnvSwitcher.svelte';
   import LoginMenu from './LoginMenu.svelte';
   import Alert from './Alert.svelte';
@@ -156,7 +157,7 @@
 
 <div class="min-h-screen bg-gray-50 text-gray-900">
   <!-- Desktop sidebar -->
-  <div class="hidden lg:fixed lg:inset-y-0 lg:z-40 lg:flex lg:w-64 lg:flex-col">
+  <div class="hidden lg:fixed lg:inset-y-0 lg:z-40 lg:flex lg:w-56 lg:flex-col">
     <div class="flex grow flex-col gap-y-6 overflow-y-auto bg-teal-800 px-6 pb-4">
       <a href="/" class="flex h-16 shrink-0 items-center">{@render brand(true)}</a>
       <nav class="flex flex-1 flex-col">{@render navList()}</nav>
@@ -192,7 +193,7 @@
   {/if}
 
   <!-- Main column -->
-  <div class="lg:pl-64">
+  <div class="lg:pl-56">
     <header
       class="sticky top-0 z-30 flex h-16 items-center gap-x-4 border-b border-gray-200 bg-white px-4 shadow-sm sm:px-6 lg:px-8"
     >
@@ -207,6 +208,7 @@
         </svg>
       </button>
       <a href="/" class="-m-1 p-1 lg:hidden">{@render brand(false)}</a>
+      {#if auth.isSet}<SearchBar pages={nav.flat().map((i) => ({ label: i.label, href: i.href }))} />{/if}
       <div class="flex flex-1 items-center justify-end gap-x-3 text-sm">
         <EnvSwitcher />
         <span class="h-6 w-px bg-gray-200" aria-hidden="true"></span>
