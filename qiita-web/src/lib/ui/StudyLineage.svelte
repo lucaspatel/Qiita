@@ -1177,6 +1177,10 @@
                 </div>
               </div>
             {/if}
+            {#if tbl || sc}
+              <!-- The plot above, the table and its toolbar below. -->
+              <div class="mt-4 border-t border-gray-200"></div>
+            {/if}
             {#if tbl && pc?.state === 'ok'}
               <FeatureTableGrid
                 table={pc.table}
@@ -1209,7 +1213,7 @@
               </Alert>
             {/if}
             {#if failedReads || retry?.text}
-              <Alert tone={failedReads ? 'error' : retry?.ok ? 'success' : 'warn'} variant="banner" class={EDGE}>
+              <Alert tone={failedReads ? 'error' : retry?.ok ? 'success' : 'warn'} variant="banner" class={sc ? 'border-y-0' : EDGE}>
                 {#snippet actions()}
                   {#if failedReads}
                     <Button size="xs" disabled={retry?.busy} onclick={() => retryFailedReads(g, selNode)}

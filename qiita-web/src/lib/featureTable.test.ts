@@ -36,7 +36,6 @@ describe('parseFeatureTable', () => {
     expect([...t.s]).toEqual([0, 0, 1]);
     expect([...t.c]).toEqual([5, 3, 9]);
     expect(t.sequenceOf.get('QF2')).toBe('TTGA');
-    expect(t.md5Of.get('QF1')).toBe('m1');
     expect(t.taxonomy).toBeNull();
     expect(t.taxonomyOf.size).toBe(0);
   });

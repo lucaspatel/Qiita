@@ -38,8 +38,6 @@ export type FeatureTable = {
   features: string[];
   /** Feature handle -> its sequence, where it has one. */
   sequenceOf: Map<string, string>;
-  /** Feature handle -> the md5 of its stored sequence. */
-  md5Of: Map<string, string>;
   /** Feature handle -> its lineage under `taxonomy` (`d__...;s__...`), named ranks only;
    *  absent for a feature the reference does not classify. */
   taxonomyOf: Map<string, string>;
@@ -104,13 +102,11 @@ export function parseFeatureTable(bytes: ArrayBuffer | Uint8Array): FeatureTable
   const c = Float64Array.from(t.getChild('value')!.toArray() as ArrayLike<number>);
   if (samples.length !== cols.samples.length) throw new Error('the values name a sample the metadata does not');
 
-  // Each row carries its feature's sequence, md5 and, under a reference, its ranks;
+  // Each row carries its feature's sequence and, under a reference, its ranks;
   // they are read once per feature.
   const seqs = column(t, 'sequence');
-  const md5s = column(t, 'md5');
   const ranks = cols.taxonomy ? RANKS.map((r) => column(t, r)) : [];
   const sequenceOf = new Map<string, string>();
-  const md5Of = new Map<string, string>();
   const taxonomyOf = new Map<string, string>();
   const seen = new Set<string>();
   for (let i = 0; i < ids.length; i++) {
@@ -118,7 +114,6 @@ export function parseFeatureTable(bytes: ArrayBuffer | Uint8Array): FeatureTable
     if (seen.has(id)) continue;
     seen.add(id);
     if (seqs[i] != null) sequenceOf.set(id, seqs[i]!);
-    if (md5s[i] != null) md5Of.set(id, md5s[i]!);
     const named = ranks.map((col) => col[i]).filter((x): x is string => !!x);
     if (named.length) taxonomyOf.set(id, named.join(';'));
   }
@@ -132,7 +127,6 @@ export function parseFeatureTable(bytes: ArrayBuffer | Uint8Array): FeatureTable
     biosampleOf: Object.fromEntries(cols.samples.map((x) => [x.export_id, x.biosample])),
     features,
     sequenceOf,
-    md5Of,
     taxonomyOf,
     s,
     f,

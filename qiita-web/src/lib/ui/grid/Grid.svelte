@@ -84,6 +84,7 @@
     empty = 'No rows.',
     toolbar,
     toolbarPanel,
+    summary,
     count = true,
     actions,
     actionsLabel = '',
@@ -142,6 +143,9 @@
     toolbarPanel?: Snippet;
     /** The rows and columns count in the toolbar; off when the page shows it. */
     count?: boolean;
+    /** In place of the count, at the toolbar's right: the host's own summary of the rows
+     *  and its actions on them. */
+    summary?: Snippet;
     /** A trailing cell per row, stuck to the right edge. */
     actions?: Snippet<[R]>;
     actionsLabel?: string;
@@ -350,7 +354,7 @@
   // The toolbar row above the table, when anything puts something in it; the table's
   // top border is drawn only under it (see the frame note at the top).
   const hasToolbar = $derived(
-    !!(search || toolbar || count || showColumnMenu || (isEditable && editButtons) || columns.some((c) => c.filter === 'select'))
+    !!(search || toolbar || summary || count || showColumnMenu || (isEditable && editButtons) || columns.some((c) => c.filter === 'select'))
   );
 
   /** Filter to rows matching `q`, as typing in the toolbar's box would. */
@@ -1017,11 +1021,15 @@
         </div>
       {/if}
       {#if toolbar}{@render toolbar()}{/if}
-      <span class="ml-auto text-xs text-gray-500" class:invisible={!count}>
-        {#if canSelect && bounds.length && table.getSelectedCellCount() > 1}{table.getSelectedCellCount().toLocaleString()} selected · {/if}
-        {filteredCount === rows.length ? plural(rows.length, 'row') : `${filteredCount.toLocaleString()} of ${plural(rows.length, 'row')}`}
-        · {plural(leaf.length, 'column')}
-      </span>
+      {#if summary}
+        <div class="ml-auto flex items-center gap-3">{@render summary()}</div>
+      {:else}
+        <span class="ml-auto text-xs text-gray-500" class:invisible={!count}>
+          {#if canSelect && bounds.length && table.getSelectedCellCount() > 1}{table.getSelectedCellCount().toLocaleString()} selected · {/if}
+          {filteredCount === rows.length ? plural(rows.length, 'row') : `${filteredCount.toLocaleString()} of ${plural(rows.length, 'row')}`}
+          · {plural(leaf.length, 'column')}
+        </span>
+      {/if}
       {#if showColumnMenu}
         <div class="relative">
           <Button size="xs" onclick={() => (menuOpen = !menuOpen)} aria-expanded={menuOpen}>Columns</Button>
