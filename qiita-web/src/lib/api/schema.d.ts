@@ -2310,7 +2310,7 @@ export interface paths {
          *         both cases collapse to one observable surface so the route
          *         doesn't leak the kind discriminator to clients probing idxs).
          *       - asyncpg.InvalidParameterValueError (SQLSTATE 22023) → 400.
-         *         Unreachable post-Pydantic in normal flow; kept as defence in
+         *         Unreachable post-Pydantic in normal flow; kept as defense in
          *         depth, with a static detail so an unexpected SQLSTATE path
          *         cannot leak Postgres internals.
          *       - Any other asyncpg.PostgresError → 500 with a generic detail.
@@ -2425,7 +2425,7 @@ export interface paths {
          *     ServiceAccount holding `read_masked:doget`.
          *
          *     Maps repository-layer exceptions to HTTP status:
-         *       - asyncpg.ForeignKeyViolationError → 400 (unknown principal_idx; defence
+         *       - asyncpg.ForeignKeyViolationError → 400 (unknown principal_idx; defense
          *         in depth — the principal is the authenticated service account).
          *       - asyncpg.InvalidParameterValueError (SQLSTATE 22023) → 400 (a non-32-byte
          *         hash; the repository helper always passes a 32-byte digest).
@@ -2576,7 +2576,7 @@ export interface paths {
          *     under it. It changes nothing about data already masked: the mask keeps its
          *     rows, its GET keeps answering, and the per-sample runs keep whatever state they
          *     held. Withdrawing individual runs is the sample-status route below; the two are
-         *     different judgements.
+         *     different judgments.
          *
          *     Deletion is the other tool and the wrong one here: `read_masked` is a
          *     query-time macro, so dropping read_mask removes the record of the filtering
@@ -2610,12 +2610,12 @@ export interface paths {
          *
          *     A sound config can produce an untrustworthy run — the measured case being a
          *     job that OOM-escalated into a larger Arrow batch — so this is the granularity
-         *     the judgement is actually made at. An invalidated `(mask, sample)` stops being
+         *     the judgment is actually made at. An invalidated `(mask, sample)` stops being
          *     consumable immediately: every masked-read consumer proceeds only on
          *     `'completed'`, so a third state is refused by construction rather than by a
          *     check each of them had to remember.
          *
-         *     Bulk, because the judgement is made per cohort. Idempotent, and the response
+         *     Bulk, because the judgment is made per cohort. Idempotent, and the response
          *     separates what changed from what already held the state, what has no gate row
          *     under this mask, and what is still `'pending'` (left alone — the masking
          *     pipeline owns that value and would overwrite a withdrawal).
@@ -2686,7 +2686,7 @@ export interface paths {
          *       ``work_ticket.alignment_idx`` column → 422 (an alignment_definition row
          *       removed mid-flight; see ``resolve_block_read_scope``);
          *     * a block or pool with no members → 422 (a planning bug, or a pool with no
-         *       ingested reads — never a licence to read unscoped).
+         *       ingested reads — never a license to read unscoped).
          *
          *     Authorization is scope-only at this layer, matching the reference /
          *     read_masked / alignment doget routes: any service account holding
@@ -2930,7 +2930,7 @@ export interface paths {
          *
          *     **The signed cohort IS the authorization boundary.** The data plane serves
          *     exactly the prep_sample_idx list this ticket carries and knows nothing about
-         *     studies or users, so there is no second line of defence behind this
+         *     studies or users, so there is no second line of defense behind this
          *     function; every check below is the only one there is.
          *
          *     Validation is `authorize_completed_alignment_cohort`, whose docstring is the
@@ -3327,7 +3327,7 @@ export interface paths {
          * Update Assembly Sample Status Route
          * @description Withdraw (or restore) specific RUNS of one processing identity.
          *
-         *     Bulk, because the judgement is made per cohort. Idempotent, and the response
+         *     Bulk, because the judgment is made per cohort. Idempotent, and the response
          *     separates what changed from what already held the state, what has no gate row
          *     under this run, and the two states left alone; which states those are, and
          *     why, is on `repositories.processing.set_assembly_sample_states`.
@@ -3688,7 +3688,7 @@ export interface paths {
          *
          *     There is deliberately no refusal for a missing `biosample_accession`. The
          *     label this route replaced could not be composed without one; an `export_id`
-         *     always can, so an unaccessioned sample is now labellable rather than a 422.
+         *     always can, so an unaccessioned sample is now labelable rather than a 422.
          */
         post: operations["mint_exported_identifier_map_api_v1_exported_identifier_post"];
         delete?: never;
@@ -4591,7 +4591,7 @@ export interface paths {
          *
          *     Gated by system_admin PLUS admin:masked_read_export. Both identifiers are
          *     mandatory (Pydantic gt=0), so the signed filter is always non-empty; the
-         *     route re-asserts that before signing as defence in depth — the data plane's
+         *     route re-asserts that before signing as defense in depth — the data plane's
          *     empty-filter path would otherwise dump every sample's pass reads. Minted at
          *     the 3600 s max (the data plane's ceiling; expiry is checked only at DoGet
          *     initiation, so it never bounds the download).
@@ -5782,7 +5782,7 @@ export interface components {
          * @description Body for PATCH /api/v1/processing/{processing_idx}/sample-status.
          *
          *     Withdraws (or restores) specific runs of one processing identity. Bulk because
-         *     that is the unit the judgement is made in, and applying it one call per sample
+         *     that is the unit the judgment is made in, and applying it one call per sample
          *     leaves a partially-withdrawn run for someone to reason about.
          *
          *     `state` accepts only the two settable values; what happens to a row holding
@@ -7222,7 +7222,7 @@ export interface components {
          * @description One (feature, genome) pair of a reference's genome map, with the genome's
          *     provenance. Both `source` and `source_id` ship because `qiita.genome`'s
          *     uniqueness is the composite `(source, source_id)` — `source_id` alone is
-         *     unique only within a source, so a consumer relabelling `genome_idx` to a
+         *     unique only within a source, so a consumer relabeling `genome_idx` to a
          *     public id needs the pair to assert no collision.
          */
         GenomeMapEntry: {
@@ -7648,7 +7648,7 @@ export interface components {
          * @description Body for PATCH /api/v1/mask-definition/{mask_idx}/sample-status.
          *
          *     Withdraws (or restores) specific runs of one mask. Bulk because that is the
-         *     unit the judgement is made in — "these N samples of this mask ran with a
+         *     unit the judgment is made in — "these N samples of this mask ran with a
          *     defect" — and applying it one call per sample leaves a partially-withdrawn
          *     mask for someone to reason about.
          *
@@ -7915,7 +7915,7 @@ export interface components {
         };
         /**
          * MissingReasonRef
-         * @description Resolved-once shape for a metadata text value recognised as a marker
+         * @description Resolved-once shape for a metadata text value recognized as a marker
          *     for an intentionally-missing entry. Carries the qiita.missing_value_reason
          *     row's idx (the FK target on *_metadata.value_missing_reason_idx) and
          *     the matched reason name. `kind` discriminates this variant from other
@@ -8300,7 +8300,7 @@ export interface components {
          *     copied a hash it never checked would be publishing a claim it cannot support.
          *
          *     A deprecated alignment is still listed, with its `status` and the reason: the
-         *     record of what produced published data outlives the judgement that the config
+         *     record of what produced published data outlives the judgment that the config
          *     was wrong. No mint accepts it, and its cohort route refuses it.
          */
         PoolAlignmentSummary: {
@@ -8808,7 +8808,7 @@ export interface components {
          *
          *     `use_enum_values=True` so `model_dump()` returns the lowercase string
          *     (e.g. `"user"`) rather than the `SystemRole` member — preserves the
-         *     JSON-serialised contract that pre-dated the StrEnum migration.
+         *     JSON-serialized contract that pre-dated the StrEnum migration.
          */
         PrincipalSystemRoleUpdate: {
             system_role: components["schemas"]["SystemRole"];
@@ -9062,7 +9062,7 @@ export interface components {
          *     Signs a Flight DoGet ticket scoped to a single (prep_sample_idx, mask_idx)
          *     on the data plane's `read_masked` macro. Both identifiers are mandatory —
          *     they are the macro's required arguments — and the route refuses to sign a
-         *     ticket missing either, as defence in depth (the mandatory-filter invariant,
+         *     ticket missing either, as defense in depth (the mandatory-filter invariant,
          *     `routes/read_masked.py`).
          *
          *     ``columns`` optionally narrows the stream to those of the macro's columns,
