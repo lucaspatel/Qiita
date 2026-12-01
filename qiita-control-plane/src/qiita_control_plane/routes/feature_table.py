@@ -6,13 +6,13 @@ of biosamples, each by any of its identifiers; the answer is one Arrow IPC strea
 it is whole), streamed as it is written. Every refusal comes before the first byte: the
 response is built only after the reads are staged, checked and relabeled.
 
-What a feature table is, which runs answer it, and why COO, is in
+What a feature table is, which run answers it, and why COO, is in
 `stored_feature_table`. Arrow IPC keeps the same columnar rows a Flight reader gets.
 
 Access is all-or-nothing over the cohort, at the tier the other cohort reads use,
 checked before anything is read from the data plane (`_authorized_cohort`). The
-data plane serves exactly the cohort the ticket carries, so that gate is the
-authorization boundary.
+ticket carries the one run and its prep_samples, and the data plane serves no more, so
+that gate is the authorization boundary.
 """
 
 import logging
@@ -47,6 +47,7 @@ from ..stored_feature_table import (
     ReferenceTaxonomyError,
     StagedTable,
     StoredDataError,
+    fetch_reference,
     mint_feature_labels,
     open_table,
     open_taxonomy,
@@ -63,14 +64,15 @@ _log = logging.getLogger(__name__)
 async def _authorized_cohort(
     pool: asyncpg.Pool, caller: HumanUser, request: FeatureTableRequest
 ) -> Cohort:
-    # Authorize the cohort before resolving its processed samples: resolve_cohort's
-    # refusals describe it (which named biosamples no matching run processed, how many
-    # prep_samples it spans), so a caller who may not read it is refused first. A study
-    # is authorized by its tier, then its resolved prep_samples, because one may also be
-    # linked to a study the caller cannot read. Which study or biosamples a value names
-    # is answered before any of that, as the study and biosample lookups answer it, so
-    # it needs the scope those lookups need: a token without it would otherwise learn
-    # here which values exist (404) and which it may not read (403).
+    # Authorize the cohort before describing it: the refusals below name which biosamples
+    # no matching run processed, how the runs over it differ and how many prep_samples it
+    # spans, and the answer names the prep_samples it leaves out, so a caller who may not
+    # read all of it is refused first. A study is authorized by its tier, then every live
+    # prep_sample in it, because one may also be linked to a study the caller cannot
+    # read. Which study or biosamples a value names is answered before any of that, as
+    # the study and biosample lookups answer it, so it needs the scope those lookups need:
+    # a token without it would otherwise learn here which values exist (404) and which
+    # it may not read (403).
     check_scope(caller, Scope.STUDY_READ if request.study is not None else Scope.BIOSAMPLE_READ)
     try:
         source = source_of(request)
@@ -79,21 +81,12 @@ async def _authorized_cohort(
             await require_caller_has_tier_on_all_studies(
                 pool, caller=caller, study_idxs=[scope.study_idx], min_tier=COHORT_MIN_TIER
             )
-        else:
-            await authorize_prep_sample_cohort(
-                pool,
-                caller=caller,
-                prep_sample_idx=scope.prep_sample_idxs,
-                min_tier=COHORT_MIN_TIER,
-            )
-        cohort = await resolve_cohort(pool, source, request, scope)
+        await authorize_prep_sample_cohort(
+            pool, caller=caller, prep_sample_idx=scope.prep_sample_idxs, min_tier=COHORT_MIN_TIER
+        )
+        return await resolve_cohort(pool, source, request, scope)
     except CohortError as exc:
         raise HTTPException(status_code=exc.status, detail=exc.detail) from exc
-    if scope.study_idx is not None:
-        await authorize_prep_sample_cohort(
-            pool, caller=caller, prep_sample_idx=cohort.prep_sample_idxs, min_tier=COHORT_MIN_TIER
-        )
-    return cohort
 
 
 def _stage(
@@ -133,16 +126,10 @@ async def _classifying_reference(pool: asyncpg.Pool, handle: ReferenceHandle) ->
     is servable (`require_servable_reference`) and it carries a taxonomy: its kind is in
     `CLASSIFYING_REFERENCE_KINDS`, and it is not a host reference, which is used to remove
     host reads and has no taxonomy."""
-    row = await pool.fetchrow(
-        "SELECT reference_idx, status, kind, is_host FROM qiita.reference"
-        " WHERE name = $1 AND version = $2",
-        handle.name,
-        handle.version,
-    )
-    if row is None:
-        raise HTTPException(
-            status_code=404, detail=f"no reference named ({handle.name!r}, {handle.version!r})"
-        )
+    try:
+        row = await fetch_reference(pool, handle)
+    except CohortError as exc:
+        raise HTTPException(status_code=exc.status, detail=exc.detail) from exc
     require_servable_reference(row["status"])
     if row["kind"] not in CLASSIFYING_REFERENCE_KINDS or row["is_host"]:
         what = "a host reference" if row["is_host"] else f"a {row['kind']!r} reference"
@@ -184,7 +171,7 @@ async def feature_table(
         except (flight.FlightError, StreamRowCountMismatch) as exc:
             raise HTTPException(
                 status_code=502,
-                detail=f"data plane read of the {cohort.source.method} runs failed: {exc}",
+                detail=f"data plane read of the {cohort.source.method} run failed: {exc}",
             ) from exc
         except ReadSkewError as exc:
             raise HTTPException(

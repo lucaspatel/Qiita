@@ -1809,9 +1809,11 @@ def _build_parser() -> argparse.ArgumentParser:
         action="append",
         metavar="KEY=VALUE",
         help=(
-            "Draw only on runs with this setting (repeatable). The method's runs over the"
-            " cohort must agree on the settings that make features comparable; when they"
-            " do not, the refusal lists the ones found to choose from."
+            "Draw only on the run with this setting (repeatable). A table is one run's"
+            " values: when more than one run processed the cohort, the refusal lists how"
+            " their settings differ, to choose from. VALUE is read as JSON where it parses;"
+            " a reference setting takes the reference's name and version, e.g."
+            ' sortmerna_reference=\'{"name": "silva", "version": "138"}\'.'
         ),
     )
     select_cohort = p_ft_select.add_mutually_exclusive_group(required=True)

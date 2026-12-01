@@ -41,8 +41,9 @@ from .feature_table import (
 )
 
 MANIFEST_NOTE = (
-    "This file records what produced the table beside it: the method, the settings its"
-    " runs share, and the processed samples it was built over. A feature table is a selection"
+    "This file records what produced the table beside it: the method, the settings of"
+    " the one run it holds the values of, the processed samples it was built over, and"
+    " the cohort's prep_samples it holds no column for. A feature table is a selection"
     " over the lake, so the same method over a different cohort yields a different"
     " table — which is why this record is part of the bundle."
 )
@@ -219,11 +220,10 @@ def _build(args: argparse.Namespace, token: str, con) -> tuple[list[Path], dict[
             "note": MANIFEST_NOTE,
             "kind": columns.method,
             "value_kind": columns.value_kind,
-            "parameters": columns.parameters,
-            # The reference that classified the lineage beside the table, when one did:
-            # the same features classify differently under another reference, so this is
-            # what makes the lineage reproducible.
-            "taxonomy": None if columns.taxonomy is None else columns.taxonomy.model_dump(),
+            # `taxonomy` is the reference that classified the lineage beside the table,
+            # when one did: the same features classify differently under another
+            # reference, so this is what makes the lineage reproducible.
+            **columns.model_dump(mode="json", include={"parameters", "left_out", "taxonomy"}),
             # How many features --classified-only dropped, when it was asked.
             "classified_only": None if dropped is None else {"dropped_features": dropped},
             "feature_id": SOURCES[columns.method].feature_id_note,

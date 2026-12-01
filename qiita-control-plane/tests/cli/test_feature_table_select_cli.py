@@ -142,7 +142,7 @@ def test_an_amplicon_bundle_maps_each_handle_to_sequence_and_md5(monkeypatch, tm
 
 def test_parameters_are_sent_typed_and_recorded(monkeypatch, tmp_path):
     """`--parameter KEY=VALUE` reads VALUE as JSON where it parses (150, false) and as a
-    string otherwise; the manifest records the settings the table's runs share."""
+    string otherwise; the manifest records the settings of the table's run."""
     out, sent = _run(
         monkeypatch,
         tmp_path,

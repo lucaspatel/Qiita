@@ -120,6 +120,10 @@ _INSERT_FEATURE = (
     "  ORDER BY f.feature_idx" + _ON_CONFLICT
 )
 
+# `exported_feature.entity_kind` of a feature Qiita observed itself. Composed into the
+# SQL text rather than bound, so a generic plan can still match the partial index on it.
+OBSERVED_FEATURE_KIND = "observed_feature"
+
 # The observed-feature kind: a feature with no reference and no accession (an ASV),
 # so the handle is always 'QF<idx>' and there is no accession pass. Idempotent on
 # `exported_feature_live_observed_feature`. The JOIN proves the feature exists, like
@@ -129,7 +133,7 @@ _INSERT_FEATURE = (
 # on the other's row rather than each holding a row the other needs.
 _INSERT_OBSERVED = (
     "INSERT INTO qiita.exported_feature (entity_kind, feature_idx, created_by_idx)"
-    " SELECT 'observed_feature', f.feature_idx, $2"
+    f" SELECT '{OBSERVED_FEATURE_KIND}', f.feature_idx, $2"
     "   FROM unnest($1::bigint[]) AS f(feature_idx)"
     "   JOIN qiita.feature ft ON ft.feature_idx = f.feature_idx"
     "  ORDER BY f.feature_idx" + _ON_CONFLICT
@@ -140,7 +144,7 @@ _SELECT_OBSERVED = (
     "SELECT genome_idx, reference_idx, feature_idx, export_feature_id,"
     "       accession, accession_published"
     "  FROM qiita.exported_feature"
-    " WHERE NOT retired AND entity_kind = 'observed_feature'"
+    f" WHERE NOT retired AND entity_kind = '{OBSERVED_FEATURE_KIND}'"
     "   AND feature_idx = ANY($1::bigint[])"
 )
 

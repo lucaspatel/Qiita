@@ -20,6 +20,7 @@ from qiita_common.models import (
 )
 
 from ..repositories import row_lock_clause
+from ..repositories.exported_feature import OBSERVED_FEATURE_KIND
 
 # Column projection backing every ReferenceResponse. Imported by
 # routes/reference.py too, so the two callers can't drift (they previously
@@ -266,11 +267,9 @@ async def delete_reference_cascade(
     # assembly_membership rows and 50k members in the deleted reference: 158 ms scoped
     # against 844 ms reading the table whole.
     #
-    # A live observed-feature handle is the same kind of outside claim, Postgres-only for
-    # the same reason: an ASV that matches a reference sequence shares its feature_idx,
-    # its bytes live in qiita_lake.amplicon_sequence, and its published QF must keep
-    # naming a feature that exists. Scoped to `claimed` as the assembly term is, through
-    # the partial unique index on live observed features.
+    # A live observed-feature handle is an outside claim too: an ASV that matches a
+    # reference sequence shares its feature_idx, and its published QF must keep naming a
+    # feature that exists.
     orphan_features = [
         r["feature_idx"]
         for r in await conn.fetch(
@@ -288,7 +287,7 @@ async def delete_reference_cascade(
             "   WHERE am.feature_idx IN (SELECT feature_idx FROM claimed)"
             "  UNION"
             "  SELECT ef.feature_idx FROM qiita.exported_feature ef"
-            "   WHERE ef.entity_kind = 'observed_feature' AND NOT ef.retired"
+            f"   WHERE ef.entity_kind = '{OBSERVED_FEATURE_KIND}' AND NOT ef.retired"
             "     AND ef.feature_idx IN (SELECT feature_idx FROM claimed))",
             reference_idx,
         )

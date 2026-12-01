@@ -17,6 +17,7 @@ from qiita_common.models.reference import GenomeSource
 
 from qiita_control_plane.actions.reference import assert_reference_deletable
 from qiita_control_plane.backfill.wol_genome_repair import DERIVATION_METHOD
+from qiita_control_plane.repositories.exported_feature import OBSERVED_FEATURE_KIND
 from qiita_control_plane.testing.db_teardown import teardown_entity_graph
 from qiita_control_plane.testing.postgres import cancel_unfinished, until_blocked_by
 
@@ -360,9 +361,10 @@ async def test_delete_reference_keeps_a_feature_a_published_asv_names(
     )
     handle = await postgres_pool.fetchval(
         "INSERT INTO qiita.exported_feature (entity_kind, feature_idx, created_by_idx)"
-        " VALUES ('observed_feature', $1, $2) RETURNING idx",
+        " VALUES ($3, $1, $2) RETURNING idx",
         asv,
         human_admin_session["principal_idx"],
+        OBSERVED_FEATURE_KIND,
     )
     try:
         resp = await client.delete(URL_REFERENCE_BY_IDX.format(reference_idx=ref_idx))
