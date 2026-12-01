@@ -18,6 +18,7 @@
     contextSummary,
     type ResolutionPrompt
   } from '$lib/features/metadata/typeResolution';
+  import { createFields, planFields, type FieldCreate } from '$lib/features/metadata/fields';
 
   let {
     studyIdx,
@@ -154,6 +155,23 @@
   );
 
 
+  // The study fields the sheet's columns need, created on upload: a write never creates
+  // one, so a column the study lacks would refuse the whole sheet.
+  const metadataColumns = $derived(
+    headers.flatMap((name, i) => (i === idCol || i === tubeCol ? [] : [{ name, values: rows.map((cells) => cells[i] ?? '') }]))
+  );
+  // Which fields are new depends on the names alone; their types are read at upload.
+  const columnNames = $derived(metadataColumns.map((c) => c.name).join('\t'));
+  let newFields = $state<FieldCreate[] | null>(null);
+  $effect(() => {
+    const names = columnNames ? columnNames.split('\t') : [];
+    newFields = null;
+    if (!names.length) return;
+    let stale = false;
+    planFields(studyIdx, names.map((name) => ({ name, values: [] }))).then((r) => !stale && r.ok && (newFields = r.data));
+    return () => (stale = true);
+  });
+
   // --- submit ---
   let submitting = $state(false);
   let result = $state<BulkImportResult | null>(null);
@@ -184,11 +202,19 @@
       : `Loading the metadata checker, ${metameq.loadProgress}% (first time only)…`
   );
 
+  async function upsertAndImport(): Promise<ApiResult<BulkImportResult>> {
+    const planned = await planFields(studyIdx, metadataColumns);
+    if (!planned.ok) return planned;
+    const created = await createFields(studyIdx, planned.data);
+    if (!created.ok) return created;
+    return api.bulkImportBiosamples(studyIdx, samples);
+  }
+
   async function upload() {
     submitting = true;
     result = null;
     submitErr = '';
-    const r: ApiResult<BulkImportResult> = await api.bulkImportBiosamples(studyIdx, samples);
+    const r = await upsertAndImport();
     submitting = false;
     if (r.ok) {
       result = r.data;
@@ -248,6 +274,11 @@
           {:else}
             <code class="text-gray-800" title={idFields?.length ? "The study's sample id field" : 'A new field: the study has no sample id field yet'}>{idFieldName}</code>{idFields?.length ? '' : ' (new)'}
           {/if}
+          {#if newFields?.length}
+            · <span class="text-teal-700" title={newFields.map((f) => f.display_name).join(', ')}
+              >{newFields.length} new field{newFields.length === 1 ? '' : 's'}</span
+            >
+          {/if}
           · tubes {#if tubeCol >= 0}by <code class="text-gray-800">{headers[tubeCol]}</code>{:else}<span class="text-gray-400">none in sheet</span>{/if}
         {/if}
       </span>
@@ -263,7 +294,7 @@
     {#if submitErr}
       <Alert tone="error" variant="banner">
         {submitErr}
-        <span class="text-xs text-red-600/80">Nothing was created: fix the named row and upload again.</span>
+        <span class="text-xs text-red-600/80">No samples were created: fix the named row and upload again.</span>
       </Alert>
     {/if}
     {#if valErr}

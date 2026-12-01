@@ -260,6 +260,21 @@ export const api = {
   /** The study's biosample fields, global-linked and local. */
   biosampleFields: (study_idx: number) =>
     call(client.GET('/api/v1/study/{study_idx}/biosample-field', { params: { path: { study_idx } }, ...T() })),
+  /** The biosample fields every study shares. */
+  biosampleGlobalFields: () => call(client.GET('/api/v1/biosample-global-field', T())),
+  /** Create a study field: local, or a link to a global field. Member on the study. */
+  createBiosampleField: (study_idx: number, body: Schemas['BiosampleStudyFieldCreateRequest']) =>
+    call(client.POST('/api/v1/study/{study_idx}/biosample-field', { params: { path: { study_idx } }, body, ...T() })),
+  /** Upsert some of one biosample's metadata in a study, keyed by field display name.
+   *  Member on the study. */
+  patchBiosampleMetadata: (study_idx: number, biosample_idx: number, metadata: Record<string, string>) =>
+    call(
+      client.PATCH('/api/v1/study/{study_idx}/biosample/{biosample_idx}/metadata', {
+        params: { path: { study_idx, biosample_idx } },
+        body: { metadata },
+        ...T()
+      })
+    ),
   /** Bulk-import a plate's biosamples in one all-or-nothing call. Admin on the study. */
   bulkImportBiosamples: (study_idx: number, rows: BiosampleRow[]) =>
     call(

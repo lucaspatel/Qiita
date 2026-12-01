@@ -56,6 +56,20 @@ export const biosampleField = (o: Partial<S['BiosampleStudyFieldResponse']> = {}
   ...o
 });
 
+export const globalField = (o: Partial<S['BiosampleGlobalFieldResponse']> = {}): S['BiosampleGlobalFieldResponse'] => ({
+  biosample_global_field_idx: 4,
+  internal_name: 'host_common_name',
+  display_name: 'Host common name',
+  description: null,
+  data_type: 'text',
+  default_tier: 'viewer',
+  required: false,
+  terminology_idx: null,
+  created_by_idx: 1,
+  created_at: at,
+  ...o
+});
+
 export const bulkImported = (first: number, count: number): S['BiosampleBulkImportResponse'] => ({
   results: Array.from({ length: count }, (_, i) => ({
     biosample_idx: first + i,
