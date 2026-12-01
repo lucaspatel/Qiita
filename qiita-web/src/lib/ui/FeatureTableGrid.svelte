@@ -5,6 +5,7 @@
   // columns in view. A feature's header sorts samples by it (largest first); its
   // expand button widens the column to the whole sequence (one line, for reading and
   // copying), with its handle, lineage and a copy button.
+  import { downloadBiom } from '$lib/biom';
   import type { FeatureTable } from '$lib/featureTable';
   import CopyButton from './CopyButton.svelte';
   import Grid, { type Col } from './grid/Grid.svelte';
@@ -12,10 +13,13 @@
   let {
     table,
     idHeader,
+    name,
     visibleLabels = $bindable([])
   }: {
     table: FeatureTable;
     idHeader: string;
+    /** The downloaded BIOM's id and file name. */
+    name: string;
     /** Out: the samples passing the filter, for a companion plot. */
     visibleLabels?: string[];
   } = $props();
@@ -76,6 +80,7 @@
     )
   ]);
 
+  let saving = $state(false);
   let shown = $state<SampleRow[]>([]);
   $effect(() => {
     visibleLabels = shown.map((r) => r.name);
@@ -113,6 +118,19 @@
     {shown.length} sample{shown.length === 1 ? '' : 's'} × {view.order.length.toLocaleString()} features ·
     {table.s.length.toLocaleString()} observations · counts as delivered (not rarefied)
   </span>
+  <button
+    type="button"
+    class="ml-2 text-xs text-blue-600 hover:underline disabled:text-gray-400"
+    disabled={saving}
+    onclick={async () => {
+      saving = true;
+      try {
+        await downloadBiom(table, name);
+      } finally {
+        saving = false;
+      }
+    }}>{saving ? 'Writing BIOM…' : 'Download BIOM'}</button
+  >
 {/snippet}
 
 <Grid

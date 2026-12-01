@@ -1184,6 +1184,7 @@
               <FeatureTableGrid
                 table={pc.table}
                 idHeader={labelHeader(g.samples.map((s) => s.label_source))}
+                name={`${studyHandle}.${g.prep_protocol}`}
                 bind:visibleLabels={
                   () => (visible[g.prep_protocol] ?? []).map((r) => String(r.sample)),
                   (v) => untrack(() => (visible = { ...visible, [g.prep_protocol]: v.map((l) => ({ sample: l })) }))
