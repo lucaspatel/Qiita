@@ -15,18 +15,21 @@
     days.flatMap((d) => {
       let y = 0;
       return OUTCOMES.flatMap((o) => {
-        // The gap between days is a share of the day, so a narrow chart never inverts a bar.
-        const r = { start: new Date(d.day.getTime() + DAY * 0.12), end: new Date(d.day.getTime() + DAY * 0.88), outcome: o, y1: y, y2: y + d[o] };
+        // Each bar is centered on its day's tick. The gap between days is a share of the
+        // day, so a narrow chart never inverts a bar.
+        const r = { start: new Date(d.day.getTime() - DAY * 0.38), end: new Date(d.day.getTime() + DAY * 0.38), outcome: o, y1: y, y2: y + d[o] };
         y = r.y2;
         return r.y2 > r.y1 ? [r] : [];
       });
     })
   );
   const tips = $derived(
-    days.map((d) => ({ ...d, mid: new Date(d.day.getTime() + DAY / 2), total: OUTCOMES.reduce((n, o) => n + d[o], 0) }))
+    days.map((d) => ({ ...d, mid: d.day, total: OUTCOMES.reduce((n, o) => n + d[o], 0) }))
   );
   const totals = $derived(Object.fromEntries(OUTCOMES.map((o) => [o, days.reduce((n, d) => n + d[o], 0)])) as Record<Outcome, number>);
-  const domain = $derived<[Date, Date]>(days.length ? [days[0].day, new Date(days[days.length - 1].day.getTime() + DAY)] : [new Date(), new Date()]);
+  const domain = $derived<[Date, Date]>(
+    days.length ? [new Date(days[0].day.getTime() - DAY / 2), new Date(days[days.length - 1].day.getTime() + DAY / 2)] : [new Date(), new Date()]
+  );
 </script>
 
 <Plot
@@ -35,7 +38,7 @@
   marginTop={12}
   marginRight={8}
   marginBottom={28}
-  x={{ type: 'time', label: false, domain }}
+  x={{ type: 'utc', label: false, domain, tickFormat: { month: 'short', day: 'numeric', timeZone: 'UTC' }, wordWrap: false }}
   y={{ label: false, nice: true, zero: true }}
 >
   {#each OUTCOMES as o (o)}
@@ -56,8 +59,7 @@
     </HTMLTooltip>
   {/snippet}
 </Plot>
-<div class="mt-1 flex flex-wrap gap-x-4 gap-y-1 text-xs text-gray-600">
-  <span class="text-gray-500">Jobs submitted per day:</span>
+<div class="mt-3 flex flex-wrap gap-x-4 gap-y-1 text-xs text-gray-600">
   {#each OUTCOMES as o (o)}
     <span class="inline-flex items-center gap-1.5"><span class="size-2.5 rounded-sm" style="background:{COLOR[o]}"></span>{LABEL[o]} ({totals[o]})</span>
   {/each}
