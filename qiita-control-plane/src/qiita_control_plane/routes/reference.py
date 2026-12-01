@@ -51,7 +51,6 @@ from qiita_common.assembly_constants import (
 )
 from qiita_common.auth_constants import Scope
 from qiita_common.models import (
-    SERVABLE_REFERENCE_STATUSES,
     DoGetTicketRequest,
     DoGetTicketResponse,
     GenomeMapEntry,
@@ -132,6 +131,7 @@ from ._helpers import (
     GENOME_MAP_HARD_CAP,
     REFERENCE_NOT_FOUND_DETAIL,
     require_reference_exists,
+    require_servable_reference,
 )
 
 router = APIRouter(prefix=PATH_REFERENCE_PREFIX, tags=["reference"])
@@ -1060,16 +1060,7 @@ async def create_doget_ticket(
         "SELECT status FROM qiita.reference WHERE reference_idx = $1",
         reference_idx,
     )
-    if status is None:
-        raise HTTPException(status_code=404, detail=REFERENCE_NOT_FOUND_DETAIL)
-    if status not in SERVABLE_REFERENCE_STATUSES:
-        raise HTTPException(
-            status_code=409,
-            detail=(
-                f"Reference status is {status!r}, must be one of "
-                f"{[s.value for s in SERVABLE_REFERENCE_STATUSES]}"
-            ),
-        )
+    require_servable_reference(status)
 
     filter: dict[str, list[int]] = {"reference_idx": [reference_idx]}
     if body.feature_idx:
