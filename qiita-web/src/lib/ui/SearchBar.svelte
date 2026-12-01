@@ -101,7 +101,7 @@
     />
     <Icon name="search" class="pointer-events-none col-start-1 row-start-1 ml-3 size-4 self-center text-gray-400" />
     <kbd
-      class="pointer-events-none col-start-1 row-start-1 mr-2 self-center justify-self-end rounded border border-gray-200 px-1.5 font-sans text-[11px] text-gray-400"
+      class="pointer-events-none col-start-1 row-start-1 mr-2 self-center justify-self-end rounded border border-gray-200 px-1.5 font-sans text-[11px] text-gray-600"
       >{mac ? '⌘' : 'Ctrl '}K</kbd
     >
   </div>
