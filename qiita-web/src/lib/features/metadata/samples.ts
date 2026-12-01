@@ -2,6 +2,7 @@
 // the geographic point a sample contributes to the map. Used by SampleGrid and
 // the study page.
 import type { Biosample, MetaField } from '$lib/api';
+import type { Sheet } from './validate';
 
 /** `global`: a field every study shares; `local`: one of this study's own. */
 export type Column = { key: string; label: string; scope: 'global' | 'local' };
@@ -58,6 +59,25 @@ export function metadataColumns(samples: Biosample[]): Column[] {
 // the internal biosample_idx.
 export function sampleLabel(s: Biosample): string {
   return s.biosample_accession ?? s.ena_sample_accession ?? s.export_entity_id;
+}
+
+/** A metadata cell as the sheet holds it, checks it and writes it back: a term with a
+ *  bare-number id (an NCBI Taxonomy term) as that id, since metameq checks taxon fields
+ *  as integers and a write names a term by id; anything else as `cellText`. */
+export function sheetCell(s: Biosample, key: string): string {
+  const v = metadataFields(s)[key]?.value as { kind?: string; term_id?: unknown } | null | undefined;
+  if (v && typeof v === 'object' && v.kind === 'terminology_term' && /^\d+$/.test(String(v.term_id ?? ''))) return String(v.term_id);
+  return cellText(s, key);
+}
+
+/** The samples as a sheet for metameq: each named by its public label. */
+export function biosampleSheet(samples: Biosample[], columns: Column[]): Sheet {
+  const keys = columns.map((c) => c.key);
+  return {
+    names: samples.map(sampleLabel),
+    columns: keys,
+    rows: samples.map((s) => Object.fromEntries(keys.map((k) => [k, sheetCell(s, k)])))
+  };
 }
 
 /** Where a sample's public label comes from. */

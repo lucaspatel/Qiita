@@ -1,5 +1,5 @@
 import { describe, it, expect } from 'vitest';
-import { collectRepairTargets, mergeRepairs, proposedFixes, type RepairSuggestions } from './repair';
+import { collectRepairTargets, mergeRepairs, type RepairSuggestions } from './repair';
 import { parseSuggestions } from '$lib/llm/normalize';
 import type { Review, Issue } from './review';
 import type { TypeTaxonomy } from '$lib/pyodide/types';
@@ -21,8 +21,6 @@ function review(issues: Issue[]): Review {
     processed: true,
     errors: [],
     issues,
-    extension: null,
-    summary: { cells: issues.length, samples: 1, rows: 1, fixable: 0 },
     hostColumn: 'host_taxon_id',
     sampleTypeColumn: 'sample_type'
   };
@@ -35,18 +33,6 @@ describe('collectRepairTargets', () => {
     expect(targets).toHaveLength(1);
     expect(targets[0]).toMatchObject({ field: 'host_taxon_id', values: ['Gallus gallus'] });
     expect(targets[0].allowed).toEqual(TAXONOMY.hostTypes);
-  });
-
-  it('skips values a deterministic rule already fixes', () => {
-    const r = review([
-      issue({
-        field: 'host_taxon_id',
-        value: 'Mus musculus',
-        kind: 'type',
-        suggestions: [{ value: 'mouse', label: 'mouse', rule: 'host-synonym' }]
-      })
-    ]);
-    expect(collectRepairTargets(r, TAXONOMY)).toHaveLength(0);
   });
 
   it('targets uncastable scalar values with a transform instruction', () => {
@@ -69,8 +55,8 @@ describe('collectRepairTargets', () => {
   });
 });
 
-describe('mergeRepairs + proposedFixes', () => {
-  it('folds LLM proposals onto issues and collapses them per (field,value,fix)', () => {
+describe('mergeRepairs', () => {
+  it('folds LLM proposals onto each issue with that value', () => {
     const r = review([
       issue({ sample: 'a', field: 'taxon_id', value: 'metagenome', kind: 'error', message: 'must be of integer type' }),
       issue({ sample: 'b', field: 'taxon_id', value: 'metagenome', kind: 'error', message: 'must be of integer type' })
@@ -79,21 +65,7 @@ describe('mergeRepairs + proposedFixes', () => {
       ['taxon_id', new Map([['metagenome', { value: 'metagenome', suggestion: '256318', confidence: 0.9 }]])]
     ]);
     mergeRepairs(r, repairs);
-    expect(r.issues[0].suggestions[0]).toMatchObject({ value: '256318', rule: 'llm' });
-
-    const fixes = proposedFixes(r);
-    expect(fixes).toHaveLength(1);
-    expect(fixes[0]).toMatchObject({ field: 'taxon_id', suggestion: '256318', deterministic: false, samples: 2 });
-  });
-
-  it('orders deterministic fixes before LLM guesses', () => {
-    const r = review([
-      issue({ field: 'host_taxon_id', value: 'Mus musculus', kind: 'type', suggestions: [{ value: 'mouse', label: 'mouse', rule: 'host-synonym' }] }),
-      issue({ field: 'taxon_id', value: 'metagenome', kind: 'error', suggestions: [{ value: '256318', label: '256318 (LLM)', rule: 'llm' }] })
-    ]);
-    const fixes = proposedFixes(r);
-    expect(fixes[0].deterministic).toBe(true);
-    expect(fixes[1].deterministic).toBe(false);
+    expect(r.issues.map((i) => i.suggestions)).toEqual([0, 1].map(() => [{ value: '256318', label: '256318 (LLM 90%)', rule: 'llm' }]));
   });
 });
 

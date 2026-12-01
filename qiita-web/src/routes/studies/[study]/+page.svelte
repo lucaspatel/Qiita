@@ -207,7 +207,7 @@
                 progress={samplesLoading && total ? samples.length / total : undefined}
               />
             {:else if samples.length}
-              <SampleGrid {samples} {columns} {total} bare />
+              <SampleGrid {samples} {columns} />
             {:else}
               <PanelMessage>No samples linked to this study.</PanelMessage>
             {/if}

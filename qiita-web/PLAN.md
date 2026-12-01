@@ -29,10 +29,10 @@ to `Sheet` for everyone, not a second grid.
   `ui/ProblemList.svelte`, which jumps to the cell.
 - **Edits** — `features/library-prep/edits.ts` + `load.ts`: route each edit to the
   state that owns its column; drop an edit that puts back the saved value; loading a
-  file is a batch of edits, with conflicts held back and named. Metadata editing reuses
-  these, not a copy.
-- **metameq** — `metadataReview.ts` + `static/metadata_review.py` in the Pyodide
-  worker.
+  file is a batch of edits, with conflicts held back and named.
+- **metameq** — `features/metadata/MetadataSheet.svelte` (the Samples tab and Add
+  samples), `validate.ts` + `static/metadata_review.py` in the Pyodide worker. metameq
+  is the only judge; its extension's values are the fixes.
 - **Tickets** — `api.submitWorkTicket`, `api.ticket`, `api.ticketLogs`, and the
   `/tickets` pages. Every "launch a workflow" reuses them.
 - **Roles** — `roles.ts`. The server is the gate; hiding a button is courtesy.

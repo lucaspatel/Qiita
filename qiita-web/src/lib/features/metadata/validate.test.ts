@@ -3,8 +3,17 @@ import { describe, expect, it } from 'vitest';
 import type { Biosample, MetaField } from '$lib/api';
 import { parseTsv } from '$lib/table/model';
 import type { Issue, Review } from './review';
-import { metadataColumns } from './samples';
-import { metameqInput, placeReview, SAMPLE_NAME, withFixes, type Changes } from './validate';
+import { biosampleSheet, metadataColumns } from './samples';
+import {
+  columnsOf,
+  extensionFixes,
+  metameqInput as inputOf,
+  placeReview,
+  SAMPLE_NAME,
+  withEdits,
+  withFixes,
+  type Changes
+} from './validate';
 
 const field = (value: unknown): MetaField =>
   ({ display_name: '', description: null, data_type: 'text', value }) as MetaField;
@@ -31,18 +40,14 @@ const issue = (sample: string, f: string, kind: Issue['kind'] = 'error', message
   message,
   suggestions: []
 });
-const review = (issues: Issue[]): Review => ({
-  processed: true,
-  errors: [],
-  issues,
-  extension: null,
-  summary: { cells: 0, samples: 0, rows: 0, fixable: 0 }
-});
+const review = (issues: Issue[]): Review => ({ processed: true, errors: [], issues });
+const sheetOf = (samples: Biosample[]) => biosampleSheet(samples, metadataColumns(samples));
+const metameqInput = (samples: Biosample[], changes?: Changes) => inputOf(sheetOf(samples), changes);
 
 describe('metameqInput', () => {
   it('is one row per sample, in order, keyed by its public label', () => {
     const samples = [sample(1, { host: 'human' }), { ...sample(2, { host: 'mouse' }), biosample_accession: 'SAMN9' }];
-    const input = metameqInput(samples, metadataColumns(samples));
+    const input = metameqInput(samples);
     expect(input.headers).toEqual([SAMPLE_NAME, 'host']);
     expect(input.rows).toEqual([['QB1', 'human'], ['SAMN9', 'mouse']]);
   });
@@ -51,7 +56,7 @@ describe('metameqInput', () => {
     const samples = [
       sample(1, { host: { kind: 'missing_reason', name: 'not collected' }, env: { kind: 'terminology_term', label: 'soil' }, ph: null })
     ];
-    expect(metameqInput(samples, metadataColumns(samples)).rows[0]).toEqual(['QB1', 'not collected', 'soil', '']);
+    expect(metameqInput(samples).rows[0]).toEqual(['QB1', 'not collected', 'soil', '']);
   });
 
   it('keeps every value in its own cell, whatever characters it holds', () => {
@@ -59,7 +64,7 @@ describe('metameqInput', () => {
     fc.assert(
       fc.property(fc.array(fc.tuple(fc.string(), fc.string()), { minLength: 1, maxLength: 5 }), (pairs) => {
         const samples = pairs.map(([a, b], i) => sample(i + 1, { a, b }));
-        const input = metameqInput(samples, metadataColumns(samples));
+        const input = metameqInput(samples);
         const parsed = parseTsv(input.tsv);
         expect(parsed.rows).toHaveLength(samples.length);
         parsed.rows.forEach((row, i) => expect(row[SAMPLE_NAME]).toBe(`QB${i + 1}`));
@@ -70,7 +75,7 @@ describe('metameqInput', () => {
 
 describe('placeReview', () => {
   const samples = [sample(1, { host: 'x', ph: '7' }), sample(2, { host: 'y', ph: 'z' })];
-  const input = metameqInput(samples, metadataColumns(samples));
+  const input = metameqInput(samples);
 
   it('puts each finding on its sample\'s row and its field\'s column', () => {
     const { issues, problems } = placeReview(review([issue('QB2', 'ph', 'error', 'not a number')]), input, 'accession');
@@ -84,9 +89,9 @@ describe('placeReview', () => {
   });
 
   it('keeps every finding on one cell', () => {
-    const { issues, problems } = placeReview(review([issue('QB1', 'host', 'error', 'one'), issue('QB1', 'host', 'curation', 'two')]), input, 'accession');
+    const { issues, problems } = placeReview(review([issue('QB1', 'host', 'error', 'one'), issue('QB1', 'host', 'error', 'two')]), input, 'accession');
     expect(issues.get('0:host')).toBe('one; two');
-    expect(problems.map((p) => p.level)).toEqual(['error', 'warning']);
+    expect(problems.map((p) => p.message)).toEqual(['one', 'two']);
   });
 
   it('lists a finding on a field or sample not on the grid without a cell', () => {
@@ -99,14 +104,13 @@ describe('placeReview', () => {
 
 describe('fixes', () => {
   const samples = [sample(1, { host: 'Mouse', ph: '7' }), sample(2, { host: 'y', ph: 'z' })];
-  const input = metameqInput(samples, metadataColumns(samples));
+  const input = metameqInput(samples);
   const fixable = (rule: string) =>
     review([{ ...issue('QB1', 'host'), value: 'Mouse', suggestions: [{ value: 'mouse', label: 'mouse (spelling)', rule }] }]);
 
-  it('carries the top suggestion as the fix, sourced by its rule', () => {
-    expect(placeReview(fixable('spelling'), input, 'accession').problems[0].fix).toEqual({ value: 'mouse', label: 'mouse (spelling)', source: 'auto' });
-    expect(placeReview(fixable('closest'), input, 'accession').problems[0].fix?.source).toBe('suggested');
-    expect(placeReview(fixable('llm'), input, 'accession').problems[0].fix?.source).toBe('llm');
+  it("carries the top suggestion as the fix, the assistant's as its own", () => {
+    expect(placeReview(fixable('llm'), input, 'accession').problems[0].fix).toEqual({ value: 'mouse', label: 'mouse (spelling)', source: 'llm' });
+    expect(placeReview(fixable('other'), input, 'accession').problems[0].fix?.source).toBe('suggested');
   });
 
   it('never fixes the id column', () => {
@@ -115,7 +119,7 @@ describe('fixes', () => {
   });
 
   it('records a fix as a change, keeping the first old value, and drops one fixed back', () => {
-    const { problems } = placeReview(fixable('spelling'), input, 'accession');
+    const { problems } = placeReview(fixable('llm'), input, 'accession');
     const once = withFixes(new Map(), problems);
     expect(once.get('0:host')).toEqual({ from: 'Mouse', to: 'mouse', why: 'mouse (spelling)' });
     const again = withFixes(once, [{ ...problems[0], at: { ...problems[0].at!, value: 'mouse' }, fix: { value: 'MUS', label: 'MUS', source: 'llm' } }]);
@@ -126,7 +130,7 @@ describe('fixes', () => {
 
   it('validates the changed value', () => {
     const changes: Changes = new Map([['1:ph', { from: 'z', to: '8', why: '' }]]);
-    expect(metameqInput(samples, metadataColumns(samples), changes).rows[1]).toEqual(['QB2', 'y', '8']);
+    expect(metameqInput(samples, changes).rows[1]).toEqual(['QB2', 'y', '8']);
   });
 });
 
@@ -138,12 +142,54 @@ describe('metameq input terms', () => {
         env_medium: { kind: 'terminology_term', term_id: 'ENVO:00002003', label: 'fecal material' }
       })
     ];
-    expect(metameqInput(samples, metadataColumns(samples)).rows[0]).toEqual(['QB1', '10090', 'fecal material']);
+    expect(metameqInput(samples).rows[0]).toEqual(['QB1', '10090', 'fecal material']);
   });
 
   it('leaves unknown host/sample types to the type picker', () => {
     const samples = [sample(1, { host: 'x' })];
-    const input = metameqInput(samples, metadataColumns(samples));
+    const input = metameqInput(samples);
     expect(placeReview(review([issue('QB1', 'host', 'type')]), input, 'accession').problems).toEqual([]);
+  });
+});
+
+describe('extensionFixes', () => {
+  const samples = [sample(1, { host: 'human', ph: '' }), sample(2, { host: 'human', ph: '7' })];
+  const input = metameqInput(samples);
+  const extended = [
+    { sample_name: 'QB1', host: 'human', ph: 'not provided', host_taxid: 9606 },
+    { sample_name: 'QB2', host: 'human', ph: '7', host_taxid: 9606 }
+  ];
+
+  it("offers metameq's value for each empty or absent cell it fills, and nothing else", () => {
+    const fixes = extensionFixes(input, extended);
+    expect(fixes.map((p) => [p.at?.row, p.at?.column, p.fix?.value, p.fix?.source, p.message])).toEqual([
+      [0, 'ph', 'not provided', 'auto', "empty; metameq fills 'not provided'"],
+      [0, 'host_taxid', '9606', 'auto', "missing; metameq adds '9606'"],
+      [1, 'host_taxid', '9606', 'auto', "missing; metameq adds '9606'"]
+    ]);
+  });
+
+  it('writes an added column as a change the next check reads', () => {
+    const changes = withFixes(new Map(), extensionFixes(input, extended));
+    const sheet = sheetOf(samples);
+    expect(columnsOf(sheet, changes)).toEqual(['host', 'ph', 'host_taxid']);
+    expect(inputOf(sheet, changes).rows).toEqual([
+      ['QB1', 'human', 'not provided', '9606'],
+      ['QB2', 'human', '7', '9606']
+    ]);
+  });
+
+  it('offers nothing without an extension', () => {
+    expect(extensionFixes(input, null)).toEqual([]);
+  });
+});
+
+describe('withEdits', () => {
+  const sheet = sheetOf([sample(1, { host: 'human' })]);
+
+  it('records an edit against the stored value, and drops one typed back', () => {
+    const once = withEdits(sheet, new Map(), [{ row: 0, column: 'host', value: 'mouse' }]);
+    expect(once.get('0:host')).toEqual({ from: 'human', to: 'mouse', why: 'Edited' });
+    expect(withEdits(sheet, once, [{ row: 0, column: 'host', value: 'human' }]).size).toBe(0);
   });
 });

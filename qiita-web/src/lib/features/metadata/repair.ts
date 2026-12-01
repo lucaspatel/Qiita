@@ -1,12 +1,9 @@
-// Barebones repair strategy: metameq finds the problems (and offers the confident,
-// deterministic fixes); this asks the user's LLM endpoint to propose fixes ONLY for the
-// findings metameq left unresolved — unknown host/sample types, and values that don't
-// fit a field's type. Every proposal is a candidate a human still accepts; nothing here
-// validates or overrides metameq. The split is by ambiguity: a deterministic auto-fix
-// never reaches the LLM; what's left, the LLM takes a non-authoritative guess at.
+// Barebones repair strategy: metameq finds the problems; this asks the user's LLM
+// endpoint to propose fixes for the ones a value could resolve — unknown host/sample
+// types, and values that don't fit a field's type. Every proposal is a candidate a human
+// still accepts; nothing here validates or overrides metameq.
 
 import type { Review } from './review';
-import { AUTO_FIX_RULES } from './review';
 import type { TypeTaxonomy } from '$lib/pyodide/types';
 import type { LlmSettings } from '$lib/settings.svelte';
 import { normalizeValues, type Suggestion as LlmSuggestion } from '$lib/llm/normalize';
@@ -26,8 +23,7 @@ export type RepairSuggestions = Map<string, Map<string, LlmSuggestion>>;
 const SCALAR_TYPE_ERROR = /must be of (integer|number|float) type/i;
 
 /** Which findings warrant an LLM guess: unknown host/sample types, and values that fail
- *  a field's scalar type — minus anything a deterministic rule already fixes confidently.
- *  Grouped into one target per field. */
+ *  a field's scalar type. Grouped into one target per field. */
 export function collectRepairTargets(
   review: Review,
   taxonomy: TypeTaxonomy | null
@@ -44,8 +40,6 @@ export function collectRepairTargets(
 
   for (const issue of review.issues) {
     if (issue.value == null || issue.value === '') continue;
-    // A confident deterministic fix already exists — don't spend an LLM call on it.
-    if (issue.suggestions.some((s) => AUTO_FIX_RULES.has(s.rule))) continue;
 
     if (issue.kind === 'type' && taxonomy) {
       const allowed =
@@ -95,8 +89,8 @@ export async function proposeRepairs(
   return out;
 }
 
-/** Merge the LLM's proposals onto the review's issues as `llm`-rule suggestions, so they
- *  flow through the same path as metameq's deterministic ones. Mutates `review`. */
+/** Merge the LLM's proposals onto the review's issues as `llm`-rule suggestions, the
+ *  fixes the sheet offers. Mutates `review`. */
 export function mergeRepairs(review: Review, repairs: RepairSuggestions): void {
   for (const issue of review.issues) {
     if (issue.value == null) continue;
@@ -109,45 +103,4 @@ export function mergeRepairs(review: Review, repairs: RepairSuggestions): void {
       rule: 'llm'
     });
   }
-}
-
-/** One proposed fix, de-duplicated across the samples it applies to — the compact view
- *  for the "proposed fixes" list. `deterministic` separates metameq's confident fixes
- *  from the LLM's guesses. */
-export type ProposedFix = {
-  field: string;
-  value: string;
-  suggestion: string;
-  label: string;
-  rule: string;
-  deterministic: boolean;
-  samples: number;
-};
-
-/** Collapse the per-sample issue suggestions into one row per (field, value, fix),
- *  confident deterministic fixes first. */
-export function proposedFixes(review: Review): ProposedFix[] {
-  const by = new Map<string, ProposedFix>();
-  for (const issue of review.issues) {
-    const top = issue.suggestions[0];
-    if (!top || issue.value == null) continue;
-    const key = `${issue.field}\u0000${issue.value}\u0000${top.value}`;
-    const existing = by.get(key);
-    if (existing) {
-      existing.samples += 1;
-    } else {
-      by.set(key, {
-        field: issue.field,
-        value: String(issue.value),
-        suggestion: top.value,
-        label: top.label,
-        rule: top.rule,
-        deterministic: AUTO_FIX_RULES.has(top.rule),
-        samples: 1
-      });
-    }
-  }
-  return [...by.values()].sort(
-    (a, b) => Number(b.deterministic) - Number(a.deterministic) || b.samples - a.samples
-  );
 }

@@ -1,0 +1,390 @@
+<script lang="ts">
+  // A sheet of sample metadata checked by metameq: the Samples tab's stored samples and
+  // Add samples' sheet are both this. The check runs when the rows arrive and again on
+  // every type pick, fix and edit; its findings mark the grid's cells and list below it.
+  // A fix or an edit is a change, held here (bound out) until the caller writes it:
+  // tinted, its old value in its tooltip. metameq is the only judge; the fixes offered
+  // are the values its extension fills in and, on request, the metadata assistant's.
+  import type { Snippet } from 'svelte';
+  import { tick } from 'svelte';
+  import { settings } from '$lib/settings.svelte';
+  import type { Problem } from '$lib/table/model';
+  import Button from '$lib/ui/Button.svelte';
+  import TextInput from '$lib/ui/TextInput.svelte';
+  import TextLink from '$lib/ui/TextLink.svelte';
+  import ProblemList from '$lib/ui/ProblemList.svelte';
+  import Grid, { type Col } from '$lib/ui/grid/Grid.svelte';
+  import { metameq } from '$lib/pyodide/pyodide.svelte';
+  import type {
+    AxisResolution,
+    MetameqValidationResult,
+    ResolvedAxisContext,
+    TypeColumn,
+    TypeResolution,
+    TypeTaxonomy
+  } from '$lib/pyodide/types';
+  import type { Review } from './review';
+  import type { Column } from './samples';
+  import {
+    cellOf,
+    columnsOf,
+    extensionFixes,
+    metameqInput,
+    placeReview,
+    withEdits,
+    withFixes,
+    type Changes,
+    type MetameqInput,
+    type Placed,
+    type Sheet
+  } from './validate';
+  import { collectRepairTargets, proposeRepairs, mergeRepairs } from './repair';
+  import TypePicker from './TypePicker.svelte';
+
+  let {
+    columns,
+    names,
+    rows,
+    idColumn,
+    changes = $bindable(new Map()),
+    editable = false,
+    shown = () => true,
+    onreveal,
+    loading = false,
+    height = '60vh',
+    lead,
+    actions
+  }: {
+    /** The fields, each checked whether shown or not. */
+    columns: Column[];
+    /** Each row's sample name: metameq's key for it, unique. */
+    names: string[];
+    /** Each row's stored values, by column key. */
+    rows: Record<string, string>[];
+    /** The pinned first column, naming each row to a person; never checked or edited. */
+    idColumn: { label: string; values: string[] };
+    /** Out: the values changed and not yet written. */
+    changes?: Changes;
+    /** Cells can be typed into, pasted and filled. */
+    editable?: boolean;
+    /** Which columns the grid shows; the rest are still checked. */
+    shown?: (c: Column) => boolean;
+    /** A finding on a hidden column was picked: show it. */
+    onreveal?: (column: string) => void;
+    /** Rows are still arriving: hold the check. */
+    loading?: boolean;
+    height?: string;
+    /** Controls at the toolbar's left. */
+    lead?: Snippet;
+    /** Actions at the toolbar's right (Save, Upload). */
+    actions?: Snippet;
+  } = $props();
+
+  const ID = '__sample';
+  const sheet = $derived<Sheet>({ names, columns: columns.map((c) => c.key), rows });
+  // A column only a change writes (one metameq adds) shows after the sheet's own.
+  const allColumns = $derived<Column[]>([
+    ...columns,
+    ...columnsOf(sheet, changes)
+      .slice(columns.length)
+      .map((key): Column => ({ key, label: key, scope: 'local' }))
+  ]);
+  const gridColumns = $derived<Col<Record<string, string>>[]>([
+    { name: ID, label: idColumn.label, locked: 'Names the sample' },
+    ...allColumns.filter(shown).map((c) => ({ name: c.key, label: c.label, scope: c.scope }))
+  ]);
+  const gridRows = $derived(
+    names.map((_, r) => {
+      const cells: Record<string, string> = { [ID]: idColumn.values[r] ?? '' };
+      for (const c of allColumns) cells[c.key] = cellOf(sheet, changes, r, c.key);
+      return cells;
+    })
+  );
+  const reason = (label: string) => label.match(/\(([^)]*)\)\s*$/)?.[1];
+  const changeNotes = $derived(
+    new Map(
+      [...changes].map(([k, c]) => {
+        const why = c.why === 'Edited' ? undefined : reason(c.why);
+        return [k, `Was '${c.from || '(empty)'}'${why ? ` · ${why}` : ''}`];
+      })
+    )
+  );
+
+  // --- the check --------------------------------------------------------------
+  type Outcome = Placed & {
+    errors: string[];
+    reviewed: boolean;
+    /** No host or sample type to check against yet: the type picker asks. */
+    needsType?: boolean;
+  };
+  let validating = $state(false);
+  let outcome = $state<Outcome | null>(null);
+  // Cells changed since the last check, whose findings are stale until it reruns.
+  let pending = $state(new Set<string>());
+  // Kept from the last check, so "Suggest fixes" can run without checking again.
+  // `lastReview` is mutated in place by mergeRepairs.
+  let lastReview: Review | null = null;
+  let lastInput: MetameqInput | null = null;
+  let lastTaxonomy: TypeTaxonomy | null = null;
+  let lastExtension: Problem[] = [];
+  let suggesting = $state(false);
+  // What each row is checked as: the caller's picks, and the last check's account of it.
+  let resolution = $state<TypeResolution>({});
+  let types = $state<{
+    taxonomy: TypeTaxonomy;
+    columns: { host: TypeColumn[]; sample: TypeColumn[] };
+    context: { host: ResolvedAxisContext | null; sample: ResolvedAxisContext | null };
+  } | null>(null);
+  const axisLabel = (c: ResolvedAxisContext | null) => (c?.mode === 'value' ? c.value : c?.column);
+  const untypedCount = $derived(
+    (types?.context.host?.unrecognized?.length ?? 0) + (types?.context.sample?.unrecognized?.length ?? 0)
+  );
+  const unpicked = $derived(!!types && (!axisLabel(types.context.host) || !axisLabel(types.context.sample)));
+  let typesOpen = $state(false);
+  function resolve(axis: 'host' | 'sample', r: AxisResolution) {
+    resolution = { ...resolution, [axis]: r };
+    runValidate();
+  }
+
+  // Other samples start over: their changes, picks and findings mean nothing here.
+  const namesKey = $derived(names.join('\n'));
+  let checkedNames: string | null = null;
+  $effect(() => {
+    if (namesKey === checkedNames) return;
+    checkedNames = namesKey;
+    outcome = null;
+    lastReview = null;
+    changes = new Map();
+    pending = new Set();
+    resolution = {};
+    types = null;
+  });
+  // Check once the rows are in, and again whenever they are replaced (after a save).
+  let checkedRows: Record<string, string>[] | null = null;
+  $effect(() => {
+    if (loading || !rows.length || checkedRows === rows) return;
+    checkedRows = rows;
+    runValidate();
+  });
+
+  // A change made while a check runs waits for it, then checks again.
+  let recheck = false;
+  async function runValidate() {
+    if (!names.length) return;
+    if (validating) {
+      recheck = true;
+      return;
+    }
+    validating = true;
+    const checking = new Set(changes.keys());
+    try {
+      const input = metameqInput(sheet, changes);
+      const file = new File([input.tsv], 'metadata.tsv', { type: 'text/tab-separated-values' });
+      const result = (await metameq.validate(file, resolution)) as MetameqValidationResult & { review?: Review };
+      if (result.taxonomy && result.typeColumns)
+        types = {
+          taxonomy: result.taxonomy,
+          columns: result.typeColumns,
+          context: result.resolvedContext ?? { host: null, sample: null }
+        };
+      if (result.needsTypeResolution) {
+        outcome = { issues: new Map(), problems: [], errors: [], reviewed: false, needsType: true };
+        return;
+      }
+      const review = result.review;
+      const errors = (review?.errors ?? result.errors ?? []).map((e) => e.message);
+      lastReview = review ?? null;
+      lastInput = input;
+      lastTaxonomy = result.taxonomy;
+      lastExtension = extensionFixes(input, result.extendedMetadata);
+      outcome = review ? { ...placed(review, input), errors, reviewed: true } : { issues: new Map(), problems: [], errors, reviewed: false };
+      pending = new Set([...pending].filter((k) => !checking.has(k) && changes.has(k)));
+    } catch (e) {
+      outcome = { issues: new Map(), problems: [], errors: [e instanceof Error ? e.message : String(e)], reviewed: false };
+    } finally {
+      validating = false;
+      if (recheck) {
+        recheck = false;
+        runValidate();
+      }
+    }
+  }
+  // metameq's findings, then what its extension fills in (offered, never marked).
+  function placed(review: Review, input: MetameqInput): Placed {
+    const p = placeReview(review, input, ID);
+    return { issues: p.issues, problems: [...p.problems, ...lastExtension] };
+  }
+
+  // The findings as shown: none on a cell changed since the check, and a failed or
+  // skipped check as a table-level problem, so everything reads from one list.
+  const lastLine = (msg: string) => msg.trim().split('\n').filter(Boolean).at(-1) ?? msg;
+  const shownProblems = $derived<Problem[]>([
+    ...(outcome?.errors ?? []).map((e): Problem => ({ level: 'error', message: `Couldn't validate: ${lastLine(e)}` })),
+    ...(outcome?.needsType
+      ? [{ level: 'warning', message: `Not checked: pick a ${[!types?.context.host && 'host', !types?.context.sample && 'sample type'].filter(Boolean).join(' and ')} under Validator` } as Problem]
+      : []),
+    ...(['host', 'sample'] as const).flatMap((axis): Problem[] => {
+      const n = types?.context[axis]?.unrecognized?.length ?? 0;
+      return outcome?.reviewed && n
+        ? [{ level: 'warning', message: `${n} ${n === 1 ? 'row has' : 'rows have'} no ${axis === 'host' ? 'host' : 'sample'} type, so ${n === 1 ? 'it was' : 'they were'} not checked` }]
+        : [];
+    }),
+    ...(outcome?.problems ?? []).filter((p) => !p.at || !pending.has(`${p.at.row}:${p.at.column}`))
+  ]);
+  const shownIssues = $derived(
+    new Map([...(outcome?.issues ?? new Map<string, string>())].filter(([k]) => !pending.has(k)))
+  );
+  const autoFixable = $derived(shownProblems.filter((p) => p.fix?.source === 'auto'));
+
+  function change(next: Changes, touched: Iterable<string>) {
+    changes = next;
+    pending = new Set([...pending, ...touched]);
+    runValidate();
+  }
+  const applyFixes = (fixable: Problem[]) =>
+    change(withFixes(changes, fixable), fixable.flatMap((p) => (p.at ? [`${p.at.row}:${p.at.column}`] : [])));
+  function onedit(edits: { row: number; column: string; value: string }[]) {
+    const cells = edits.filter((e) => e.column !== ID);
+    if (cells.length) change(withEdits(sheet, changes, cells), cells.map((e) => `${e.row}:${e.column}`));
+  }
+  const undoAll = () => change(new Map(), changes.keys());
+
+  // Ask the user's endpoint about the values metameq's rules reject, and fold its guesses
+  // into the same findings. Advisory: a failure leaves metameq's findings untouched.
+  async function runSuggest() {
+    const review = lastReview;
+    const input = lastInput;
+    if (!review || !input || suggesting) return;
+    suggesting = true;
+    try {
+      const targets = collectRepairTargets(review, lastTaxonomy);
+      if (targets.length) mergeRepairs(review, await proposeRepairs(targets, settings.llm));
+      outcome = { ...placed(review, input), errors: outcome?.errors ?? [], reviewed: true };
+    } catch {
+      /* the assistant is advisory */
+    } finally {
+      suggesting = false;
+    }
+  }
+
+  let grid = $state<{ focusCell: (row: number, column: string) => boolean; filter: (q: string) => void } | undefined>();
+  let query = $state('');
+  async function pick(p: Problem) {
+    if (!p.at) return;
+    if (!gridColumns.some((c) => c.name === p.at!.column)) onreveal?.(p.at.column);
+    // A grid given new columns rebuilds; retry until it can take the focus.
+    for (let attempt = 0; attempt < 40; attempt++) {
+      await tick();
+      if (grid?.focusCell(p.at.row, p.at.column)) return;
+      await new Promise((r) => setTimeout(r, 50));
+    }
+  }
+</script>
+
+<div class="border-b border-gray-200 px-4 py-3 sm:px-6">
+  <div class="flex w-full flex-col gap-2">
+    <div class="flex w-full flex-wrap items-center gap-x-3 gap-y-2">
+      <span class="shrink-0 text-sm text-gray-500 tabular-nums">{gridRows.length} × {gridColumns.length}</span>
+      {@render lead?.()}
+      <!-- The check runs in the background from the start; this shows what it checks as. -->
+      <Button
+        variant="outline"
+        aria-expanded={typesOpen}
+        title={validating ? (metameq.has('validation') ? 'Checking…' : `Loading the checker, ${metameq.loadProgress}%`) : undefined}
+        onclick={() => (typesOpen = !typesOpen)}
+      >
+        {#if validating}
+          <svg class="size-3.5 animate-spin" viewBox="0 0 24 24" fill="none" aria-hidden="true">
+            <circle cx="12" cy="12" r="10" stroke="currentColor" stroke-width="3" class="opacity-25" />
+            <path d="M22 12a10 10 0 0 0-10-10" stroke="currentColor" stroke-width="3" stroke-linecap="round" />
+          </svg>
+        {/if}
+        Validator
+        {#if !validating && unpicked}<span class="font-normal text-amber-700">· pick a type</span>
+        {:else if !validating && untypedCount}<span class="font-normal text-amber-700">· {untypedCount} untyped</span>{/if}
+        <svg class="size-4 transition-transform {typesOpen ? 'rotate-180' : ''}" viewBox="0 0 20 20" fill="currentColor" aria-hidden="true"
+          ><path
+            fill-rule="evenodd"
+            d="M5.22 8.22a.75.75 0 0 1 1.06 0L10 11.94l3.72-3.72a.75.75 0 1 1 1.06 1.06l-4.25 4.25a.75.75 0 0 1-1.06 0L5.22 9.28a.75.75 0 0 1 0-1.06Z"
+            clip-rule="evenodd"
+          /></svg
+        >
+      </Button>
+      <span class="ml-auto flex flex-wrap items-center gap-2">
+        {#if changes.size}
+          <span class="text-sm text-teal-700" title="Not saved">{changes.size} changed</span>
+          <TextLink tone="muted" class="text-sm" onclick={undoAll}>Undo</TextLink>
+        {/if}
+        <!-- The metadata assistant (Settings → Metadata assistant), once there's a check. -->
+        {#if settings.llm.enabled && outcome?.reviewed}
+          <Button variant="outline" onclick={runSuggest} disabled={suggesting || validating} title="Ask your AI endpoint for the rest">
+            {suggesting ? 'Suggesting…' : 'Suggest fixes'}
+          </Button>
+        {/if}
+        {#if autoFixable.length}
+          <Button variant="outline" title="Fill in the {autoFixable.length} values metameq's standard gives" onclick={() => applyFixes(autoFixable)}
+            >Fill {autoFixable.length} defaults</Button
+          >
+        {/if}
+        <TextInput
+          type="search"
+          placeholder="Search…"
+          aria-label="Search samples"
+          bind:value={query}
+          oninput={() => grid?.filter(query)}
+          class="w-32 shrink-0"
+        />
+        {@render actions?.()}
+      </span>
+    </div>
+    {#if typesOpen}
+      {#if types}
+        {@const hostValue = types.context.host?.mode === 'value' ? types.context.host.value : undefined}
+        <div class="flex flex-wrap items-center gap-x-5 gap-y-2">
+          <TypePicker
+            label="Host"
+            columns={types.columns.host}
+            types={types.taxonomy.hostTypes}
+            context={types.context.host}
+            rows={resolution.host?.rows ?? {}}
+            onchange={(r) => resolve('host', r)}
+          />
+          <TypePicker
+            label="Sample type"
+            columns={types.columns.sample}
+            types={hostValue ? (types.taxonomy.sampleTypesByHost[hostValue] ?? []) : Object.keys(types.taxonomy.hostOfSampleType).sort()}
+            context={types.context.sample}
+            rows={resolution.sample?.rows ?? {}}
+            onchange={(r) => resolve('sample', r)}
+          />
+        </div>
+      {:else}
+        <p class="text-sm text-gray-500">
+          {metameq.has('validation') ? 'Checking…' : `Loading the checker, ${metameq.loadProgress}%…`}
+        </p>
+      {/if}
+    {/if}
+  </div>
+</div>
+<Grid
+  bind:this={grid}
+  columns={gridColumns}
+  rows={gridRows}
+  issues={shownIssues}
+  changes={changeNotes}
+  {height}
+  {editable}
+  onedit={editable ? onedit : undefined}
+  editButtons={false}
+  pinFirst
+  selectable
+  compact
+  search={false}
+  count={false}
+  columnMenu={false}
+/>
+{#if outcome}
+  <div class="border-t border-gray-200 px-4 py-3 sm:px-6">
+    <ProblemList problems={shownProblems} onpick={pick} onfix={applyFixes} />
+  </div>
+{/if}

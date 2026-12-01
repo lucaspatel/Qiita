@@ -1,75 +1,84 @@
-// metameq over a study's stored biosamples (not an upload): the samples shaped into the
-// table metameq reads, and its findings placed back on the grid's cells. The caller runs
-// metameq (the Pyodide worker) between the two; nothing here touches it, so both halves
-// are tested in node.
+// metameq over a sheet of metadata — a study's stored samples or a sheet being added:
+// the table metameq reads, its findings placed back on the sheet's cells, and the values
+// its extension would fill in offered as fixes. The caller runs metameq (the Pyodide
+// worker) between the two halves; nothing here touches it, so both are tested in node.
 
-import type { Biosample } from '$lib/api';
-import { issueIndex, type Fix, type Problem } from '$lib/table/model';
-import { AUTO_FIX_RULES, type IssueKind, type Review, type Suggestion } from './review';
-import { cellText, metadataFields, sampleLabel, type Column } from './samples';
+import type { Problem } from '$lib/table/model';
+import { issueIndex, type Fix } from '$lib/table/model';
+import type { IssueKind, Review, Suggestion } from './review';
 
 /** metameq keys every row by this column. */
 export const SAMPLE_NAME = 'sample_name';
 
-const LEVEL: Record<IssueKind, Problem['level']> = { error: 'error', type: 'warning', curation: 'warning' };
+/** What metameq checks: each row's sample name (unique, metameq's key) and its values by
+ *  column. A column a row lacks reads as empty. */
+export type Sheet = { names: string[]; columns: string[]; rows: Record<string, string>[] };
+
+/** A value changed in the browser and not saved: what the sheet holds, what it now
+ *  shows, and why. */
+export type Change = { from: string; to: string; why: string };
+/** `row:column` → its change; rows are indices into the sheet. */
+export type Changes = Map<string, Change>;
+
+/** The sheet's columns, then any that only a change writes (a column the standard adds),
+ *  in the order first written. */
+export function columnsOf(sheet: Sheet, changes: Changes): string[] {
+  const out = [...sheet.columns];
+  const seen = new Set(out);
+  for (const key of changes.keys()) {
+    const column = key.slice(key.indexOf(':') + 1);
+    if (!seen.has(column)) {
+      seen.add(column);
+      out.push(column);
+    }
+  }
+  return out;
+}
+
+/** A cell as the sheet now shows it: its change, else its stored value. */
+export const cellOf = (sheet: Sheet, changes: Changes, row: number, column: string): string =>
+  changes.get(`${row}:${column}`)?.to ?? sheet.rows[row]?.[column] ?? '';
 
 export type MetameqInput = { headers: string[]; rows: string[][]; tsv: string };
-
-/** A value changed in the browser and not saved: what the sample holds, what the grid
- *  now shows, and why. */
-export type Change = { from: string; to: string; why: string };
-/** `row:column` → its change; rows are indices into the samples. */
-export type Changes = Map<string, Change>;
 
 /** A value as one TSV cell: a tab or line break inside it would split the cell and
  *  shift every cell after it onto the wrong field. */
 const asCell = (v: string) => v.replace(/[\t\r\n]+/g, ' ');
 
-/** A value as metameq reads it: a term with a bare-number id (an NCBI Taxonomy
- *  term) as that id, since metameq checks taxon fields as integers; anything else
- *  as the grid shows it. */
-function metameqCell(s: Biosample, key: string): string {
-  const v = metadataFields(s)[key]?.value as { kind?: string; term_id?: unknown } | null | undefined;
-  if (v && typeof v === 'object' && v.kind === 'terminology_term' && /^\d+$/.test(String(v.term_id ?? ''))) return String(v.term_id);
-  return cellText(s, key);
-}
-
-/** The samples as metameq's input: `sample_name` (each sample's public label), then
- *  one column per field, one row per sample in `samples` order, so row i is grid row i.
- *  A changed cell carries its new value. */
-export function metameqInput(samples: Biosample[], columns: Column[], changes: Changes = new Map()): MetameqInput {
-  const fields = columns.map((c) => c.key).filter((k) => k !== SAMPLE_NAME);
+/** The sheet as metameq's input: `sample_name`, then every column, one row per sheet row
+ *  in order, so input row i is sheet row i. A changed cell carries its new value. */
+export function metameqInput(sheet: Sheet, changes: Changes = new Map()): MetameqInput {
+  const fields = columnsOf(sheet, changes).filter((k) => k !== SAMPLE_NAME);
   const headers = [SAMPLE_NAME, ...fields];
-  const rows = samples.map((s, r) =>
-    [sampleLabel(s), ...fields.map((k) => changes.get(`${r}:${k}`)?.to ?? metameqCell(s, k))].map(asCell)
-  );
+  const rows = sheet.names.map((name, r) => [name, ...fields.map((k) => cellOf(sheet, changes, r, k))].map(asCell));
   const tsv = [headers, ...rows].map((cells) => cells.join('\t')).join('\n');
   return { headers, rows, tsv };
 }
 
+const LEVEL: Record<IssueKind, Problem['level']> = { error: 'error', type: 'warning' };
+
 export type Placed = {
-  /** `row:column` → message, for Sheet's `issues`. */
+  /** `row:column` → message, for the grid's `issues`. */
   issues: Map<string, string>;
   /** Every finding for ProblemList: on its cell, or table-level when its sample or
-   *  field is not on the grid. */
+   *  field is not on the sheet. */
   problems: Problem[];
 };
 
+/** Only the metadata assistant proposes a value for a finding; metameq names the rule. */
 function fixOf(s: Suggestion | undefined): Fix | undefined {
-  if (!s) return undefined;
-  const source = AUTO_FIX_RULES.has(s.rule) ? 'auto' : s.rule === 'llm' ? 'llm' : 'suggested';
-  return { value: s.value, label: s.label, source };
+  return s ? { value: s.value, label: s.label, source: s.rule === 'llm' ? 'llm' : 'suggested' } : undefined;
 }
 
-/** metameq's findings on the grid. `idColumn` is the grid column holding the sample
- *  label, where a finding on `sample_name` belongs. Several findings on one cell are
- *  all kept. A finding with a suggestion carries it as its fix, except on the id
- *  column, which names the sample. Unknown host/sample types are left out: the
- *  type picker owns those rows. */
+/** metameq's findings on the sheet. `idColumn` is the grid column holding the sample
+ *  name, where a finding on `sample_name` belongs. Several findings on one cell are all
+ *  kept. A suggestion is carried as the finding's fix, except on the id column, which
+ *  names the sample. Unknown host/sample types are left out: the type picker owns those
+ *  rows. */
 export function placeReview(review: Review, input: MetameqInput, idColumn: string): Placed {
   const rowOf = new Map(input.rows.map((cells, r) => [cells[0], r]));
   const fields = new Set(input.headers);
-  // A field metameq requires that the study doesn't have: one line, with a count.
+  // A field metameq requires that the sheet doesn't have: one line, with a count.
   const absent = new Map<string, { level: Problem['level']; samples: Set<string> }>();
   const problems: Problem[] = review.issues.filter((issue) => issue.kind !== 'type').flatMap((issue): Problem[] => {
     const row = rowOf.get(issue.sample);
@@ -95,16 +104,55 @@ export function placeReview(review: Review, input: MetameqInput, idColumn: strin
   return { issues, problems };
 }
 
+/** Each empty or absent cell metameq's extension fills, as a fix of metameq's own value.
+ *  `extended` is its extended metadata, one record per sample, keyed by sample name. */
+export function extensionFixes(input: MetameqInput, extended: Record<string, unknown>[] | null | undefined): Problem[] {
+  const rowOf = new Map(input.rows.map((cells, r) => [cells[0], r]));
+  const colOf = new Map(input.headers.map((h, i) => [h, i]));
+  const out: Problem[] = [];
+  for (const record of extended ?? []) {
+    const name = String(record[SAMPLE_NAME] ?? '');
+    const row = rowOf.get(name);
+    if (row === undefined) continue;
+    for (const [column, raw] of Object.entries(record)) {
+      const value = raw == null ? '' : String(raw);
+      const c = colOf.get(column);
+      if (column === SAMPLE_NAME || !value.trim() || (c !== undefined && input.rows[row][c].trim())) continue;
+      out.push({
+        level: 'warning',
+        message: c === undefined ? `missing; metameq adds '${value}'` : `empty; metameq fills '${value}'`,
+        at: { row, column, label: name, value: '' },
+        fix: { value, label: `${value} (metameq's default)`, source: 'auto' }
+      });
+    }
+  }
+  return out;
+}
+
 /** `changes` plus each fixable problem's fix. A cell changed twice keeps its first
  *  `from`; a fix back to the stored value drops the change. */
 export function withFixes(changes: Changes, problems: Problem[]): Changes {
+  return withValues(
+    changes,
+    problems.flatMap((p) => (p.at && p.fix ? [{ row: p.at.row, column: p.at.column, value: p.fix.value, from: p.at.value ?? '', why: p.fix.label }] : []))
+  );
+}
+
+/** `changes` plus each edit typed into the sheet. */
+export function withEdits(sheet: Sheet, changes: Changes, edits: { row: number; column: string; value: string }[]): Changes {
+  return withValues(
+    changes,
+    edits.map((e) => ({ ...e, from: sheet.rows[e.row]?.[e.column] ?? '', why: 'Edited' }))
+  );
+}
+
+function withValues(changes: Changes, writes: { row: number; column: string; value: string; from: string; why: string }[]): Changes {
   const next = new Map(changes);
-  for (const p of problems) {
-    if (!p.at || !p.fix) continue;
-    const key = `${p.at.row}:${p.at.column}`;
-    const from = changes.get(key)?.from ?? p.at.value ?? '';
-    if (p.fix.value === from) next.delete(key);
-    else next.set(key, { from, to: p.fix.value, why: p.fix.label });
+  for (const w of writes) {
+    const key = `${w.row}:${w.column}`;
+    const from = changes.get(key)?.from ?? w.from;
+    if (w.value === from) next.delete(key);
+    else next.set(key, { from, to: w.value, why: w.why });
   }
   return next;
 }
