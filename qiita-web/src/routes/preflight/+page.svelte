@@ -266,8 +266,8 @@
       {/if}
       {:else}
         <!-- Interactive ER diagram: drag tables to rearrange, FK edges connect
-             them (labelled with the referencing column), pan and zoom. -->
-        <p class="text-xs text-gray-500">Drag tables to rearrange · scroll to zoom · edges are foreign keys (labelled with the referencing column).</p>
+             them (labeled with the referencing column), pan and zoom. -->
+        <p class="text-xs text-gray-500">Drag tables to rearrange · scroll to zoom · edges are foreign keys (labeled with the referencing column).</p>
         <div class="h-[75vh] w-full overflow-hidden rounded-md border border-gray-200">
           <SvelteFlow bind:nodes={flowNodes} bind:edges={flowEdges} {nodeTypes} fitView>
             <Background />

@@ -1,5 +1,5 @@
 // The Grid, driven through /demo/grid: each configuration the app uses, on fake data. A test
-// per behaviour, and one per bug found by hand, so it stays fixed.
+// per behavior, and one per bug found by hand, so it stays fixed.
 
 import type { Page } from '@playwright/test';
 import { expect, test } from './fixtures';

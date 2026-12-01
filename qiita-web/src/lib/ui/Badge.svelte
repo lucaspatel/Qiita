@@ -1,6 +1,6 @@
 <script lang="ts" module>
-  // Colours by meaning, so a status map says `failed → 'red'` and every badge in that
-  // colour looks the same.
+  // Colors by meaning, so a status map says `failed → 'red'` and every badge in that
+  // color looks the same.
   export const BADGE_TONE = {
     gray: 'bg-gray-50 text-gray-600 ring-gray-500/10',
     green: 'bg-green-50 text-green-700 ring-green-600/20',

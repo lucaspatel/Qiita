@@ -1,5 +1,5 @@
 // One study, addressed by its public handle: Overview, Details, Access, the Samples tab
-// (its behaviour is in tests/e2e/study-samples.spec.ts) and the processing lineage.
+// (its behavior is in tests/e2e/study-samples.spec.ts) and the processing lineage.
 
 import { expect, type Page } from '@playwright/test';
 import { expectAccessible, expectFitsViewport, expectTapTargets } from '../checks';

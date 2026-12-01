@@ -1,6 +1,6 @@
 <script lang="ts">
-  // Beside a plot of samples: which metadata variables colour and shape its
-  // markers, their legends, and (for an ordination) a PERMANOVA by the colour.
+  // Beside a plot of samples: which metadata variables color and shape its
+  // markers, their legends, and (for an ordination) a PERMANOVA by the color.
   import { GRADIENT_CSS, type LegendEntry, type ShapeEntry } from '$lib/colorBy';
   import type { Permanova } from '$lib/pyodide/pyodide.svelte';
   import Checkbox from './Checkbox.svelte';

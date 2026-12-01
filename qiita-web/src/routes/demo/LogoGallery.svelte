@@ -97,7 +97,7 @@
   </section>
 
   <section>
-    {@render section('One colour', 'For print, stamps, embroidery: anywhere only one ink is available.')}
+    {@render section('One color', 'For print, stamps, embroidery: anywhere only one ink is available.')}
     <div class="grid overflow-hidden rounded-lg ring-1 ring-gray-200 md:grid-cols-2">
       <div class="flex h-48 items-center justify-center gap-10 bg-teal-800">
         <Logo variant="wordmark" theme="dark" mono height={80} /><Logo variant="q" theme="dark" mono height={80} />

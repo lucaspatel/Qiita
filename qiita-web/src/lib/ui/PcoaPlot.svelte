@@ -21,7 +21,7 @@
     pcoa: Pcoa;
     visible?: Set<string> | null;
     busy?: boolean;
-    /** Sample label -> fill colour; one colour for all when absent. */
+    /** Sample label -> fill color; one color for all when absent. */
     colorOf?: Record<string, string> | null;
     /** Sample label -> marker symbol; circles when absent. */
     symbolOf?: Record<string, string> | null;
@@ -46,7 +46,7 @@
         : []
     )
   );
-  // One Dot mark per (colour, shape), each with a constant fill and symbol.
+  // One Dot mark per (color, shape), each with a constant fill and symbol.
   const byStyle = $derived.by(() => {
     // eslint-disable-next-line svelte/prefer-svelte-reactivity -- local to the derived, rebuilt on each run and never mutated after
     const m = new Map<string, { fill: string; symbol: string; pts: typeof points }>();

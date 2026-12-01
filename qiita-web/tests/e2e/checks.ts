@@ -45,7 +45,7 @@ export async function expectFitsViewport(page: Page) {
 }
 
 /** Controls a finger can hit (WCAG 2.2 target size, minimum): at least 24×24 CSS px, or,
- *  if smaller, with no other control inside the 24 px circle around its centre. Links in
+ *  if smaller, with no other control inside the 24 px circle around its center. Links in
  *  a sentence and checkboxes inside a big-enough label are exempt. */
 export async function expectTapTargets(page: Page) {
   const small = await page.evaluate(() => {
@@ -67,7 +67,7 @@ export async function expectTapTargets(page: Page) {
         const label = el.closest('label');
         if (label && label.getBoundingClientRect().height >= 24) return;
       }
-      // The spacing exception: a 24 px circle on its centre touches no other control.
+      // The spacing exception: a 24 px circle on its center touches no other control.
       const cx = r.left + r.width / 2, cy = r.top + r.height / 2;
       const crowded = rects.some((o, j) => {
         if (j === i || all[j].contains(el) || el.contains(all[j])) return false;

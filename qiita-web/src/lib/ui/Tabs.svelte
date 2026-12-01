@@ -4,7 +4,7 @@
   import { cn } from '$lib/utils';
 
   /** `count`, when set, shows as a pill after the label (Tailwind UI: tabs with badges);
-   *  `badge` is a short grey qualifier after it ("not in Qiita-miint"). */
+   *  `badge` is a short gray qualifier after it ("not in Qiita-miint"). */
   type Tab = { id: string; label: string; count?: number; badge?: string };
   let { tabs, active = $bindable(), label = 'Tabs' }: { tabs: Tab[]; active: string; label?: string } = $props();
 </script>

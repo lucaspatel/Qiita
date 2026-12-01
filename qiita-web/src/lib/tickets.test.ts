@@ -141,7 +141,7 @@ describe('classifyLog', () => {
     expect(l).toMatchObject({ kind: 'outcome', outcome: 'no_data', reason: 'empty well', step: 'mask' });
   });
 
-  it('colours error and warning lines, and leaves the rest as info', () => {
+  it('colors error and warning lines, and leaves the rest as info', () => {
     const levels = classifyLog('ERROR boom\nWARNING careful\nall fine\nTraceback (most recent call last):').map((l) =>
       l.kind === 'line' ? l.level : l.kind
     );

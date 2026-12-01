@@ -192,15 +192,15 @@
         {#if st}<p class="mb-3 text-sm text-gray-600">{st.reason}</p>{/if}
         {#if completion}
           <div class="flex h-2 w-full overflow-hidden rounded-full bg-gray-100">
-            {#each buckets as [label, n, colour] (label)}
-              {#if n > 0}<div class={colour} style="width:{share(n)}%" title="{n} {label}"></div>{/if}
+            {#each buckets as [label, n, color] (label)}
+              {#if n > 0}<div class={color} style="width:{share(n)}%" title="{n} {label}"></div>{/if}
             {/each}
           </div>
           <dl class="mt-3 grid grid-cols-2 gap-x-6 gap-y-1.5 sm:grid-cols-3">
-            {#each buckets as [label, n, colour] (label)}
+            {#each buckets as [label, n, color] (label)}
               {#if n}
                 <div class="flex items-center gap-2 text-sm">
-                  <dt class="flex items-center gap-2 text-gray-500"><span class="size-2.5 shrink-0 rounded-full {colour}"></span>{label}</dt>
+                  <dt class="flex items-center gap-2 text-gray-500"><span class="size-2.5 shrink-0 rounded-full {color}"></span>{label}</dt>
                   <dd class="ml-auto font-medium text-gray-900 tabular-nums">{n}</dd>
                 </div>
               {/if}

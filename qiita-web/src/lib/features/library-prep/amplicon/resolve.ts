@@ -82,7 +82,7 @@ export type Resolved = {
   /** Wells the tech still has to settle before the plates can be laid out. */
   needFix: number;
   /** The studies with at least one sample: Qiita studies by ID, then any sheet-only
-   *  one. A fixed order, so tabs and colours don't shuffle as tubes are settled. */
+   *  one. A fixed order, so tabs and colors don't shuffle as tubes are settled. */
   studyKeys: string[];
 };
 

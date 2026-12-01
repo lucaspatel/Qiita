@@ -27,7 +27,7 @@ describe('natural', () => {
 });
 
 describe('colorBy', () => {
-  it('gives each category its own colour, in alphanumeric order, and groups samples by it', () => {
+  it('gives each category its own color, in alphanumeric order, and groups samples by it', () => {
     const c = colorBy({ a: 'gut', b: 'skin', c: 'gut' });
     expect(c.kind).toBe('categorical');
     expect(c.legend.map((e) => [e.label, e.n])).toEqual([
@@ -58,7 +58,7 @@ describe('colorBy', () => {
     expect(c.legend.reduce((n, e) => n + e.n, 0)).toBe(30);
   });
 
-  it('puts a number on the gradient by value, ends labelled, and keeps few-valued groups testable', () => {
+  it('puts a number on the gradient by value, ends labeled, and keeps few-valued groups testable', () => {
     const c = colorBy({ a: '0', b: '5', c: '10' }, { continuous: true });
     expect(c.kind).toBe('continuous');
     expect(c.gradient).toEqual({ min: '0', max: '10' });
@@ -73,12 +73,12 @@ describe('colorBy', () => {
     expect(c.colorOf.c).toBe(MISSING_COLOR);
   });
 
-  it('colours a single value without dividing by zero', () => {
+  it('colors a single value without dividing by zero', () => {
     const c = colorBy({ a: '7', b: '7' }, { continuous: true });
     expect(c.colorOf.a).toMatch(/^rgb\(\d+,\d+,\d+\)$/);
   });
 
-  it('colours nothing but missing when every value is missing', () => {
+  it('colors nothing but missing when every value is missing', () => {
     const c = colorBy({ a: null }, { continuous: true });
     expect(c.kind).toBe('categorical');
     expect(c.legend).toEqual([{ label: 'missing', color: MISSING_COLOR, n: 1 }]);

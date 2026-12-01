@@ -347,7 +347,7 @@
   // --- 6. pre-flight: one sample sheet per study, which kl-run-preflight builds the blob from ---
   const sheetWells = $derived(model.wells);
   const barcodeIssues = $derived(model.barcodeIssues);
-  /** The 384-well plate as it will be loaded: each well in its study's colour. */
+  /** The 384-well plate as it will be loaded: each well in its study's color. */
   const plate384 = $derived(
     Object.fromEntries(
       sheetWells.map((w) => [
@@ -467,7 +467,7 @@
         run: () => (lrBuilt = true)
       },
       // The long-read run-prep file, in the standard columnar format — a backup at
-      // any step through to the end, the analogue of the short-read checkpoint.
+      // any step through to the end, the analog of the short-read checkpoint.
       checkpoint: lrCheckpointFiles,
       spec: LONGREAD_SPEC
     }
@@ -780,7 +780,7 @@
     </div>
     <p class="flex items-center gap-1.5 text-xs {sheetEditable ? 'text-amber-800' : 'text-gray-500'}">
       {#if sheetEditable}
-        Edits change the prep.{#if isAmplicon}&nbsp;Grey columns come from the steps.{/if}
+        Edits change the prep.{#if isAmplicon}&nbsp;Gray columns come from the steps.{/if}
       {:else}
         <Icon name="lock" class="size-3.5" /> Read-only.
       {/if}

@@ -1,4 +1,4 @@
-// Home's states and page checks; tests/e2e/dashboard.spec.ts covers its behaviour.
+// Home's states and page checks; tests/e2e/dashboard.spec.ts covers its behavior.
 
 import { expect, type Page } from '@playwright/test';
 import type { FakeApi } from '../api';

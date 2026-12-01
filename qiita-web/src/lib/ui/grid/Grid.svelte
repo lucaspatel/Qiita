@@ -151,7 +151,7 @@
     actionsLabel?: string;
     /** The trailing column's heading, instead of `actionsLabel`. */
     actionsHeader?: Snippet;
-    /** Classes for a cell, from the caller's own state (a finding's colour, a kept
+    /** Classes for a cell, from the caller's own state (a finding's color, a kept
      *  value); an issue's red still wins. */
     cellClass?: (row: R, column: string) => string | undefined;
     /** A click on a cell, with the event, e.g. to open a popover beside it. */

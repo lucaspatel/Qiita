@@ -43,7 +43,7 @@
   const uid = $props.id();
   const p = $derived(PALETTE[theme]);
   const leafFill = $derived(mono ? p.ink : p.leaf);
-  // A tile is square: the art's box, widened or heightened about its centre.
+  // A tile is square: the art's box, widened or heightened about its center.
   const view = $derived.by(() => {
     const [x, y, w, h] = VIEW[variant];
     if (!tile) return [x, y, w, h];

@@ -1,6 +1,6 @@
 // The open study's biosamples, metadata included, loaded once when the study
 // opens and shared by everything on the page that needs it: the Samples tab, and
-// the lineage plots that colour samples by metadata.
+// the lineage plots that color samples by metadata.
 //
 // There is no bulk metadata read, so this is one list call and one study-scoped
 // read per biosample (the study-scoped one, since only it carries the study's

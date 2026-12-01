@@ -513,7 +513,7 @@
     }
   }
 
-  // Sample metadata for colouring, by sample label, from the study's shared
+  // Sample metadata for coloring, by sample label, from the study's shared
   // metadata (loaded once when the study opens).
   type MetaState = { state: 'loading' } | { state: 'ok'; byLabel: Record<string, Record<string, MetaField>> };
   const metaFor = $derived.by(() => {
@@ -542,7 +542,7 @@
 
   // Each scatter's axis scales, once switched this visit (else the saved ones).
   let logFor = $state<Record<string, { xLog?: boolean; yLog?: boolean }>>({});
-  // The variable each group's ordination is coloured by, and whether its palette
+  // The variable each group's ordination is colored by, and whether its palette
   // is continuous.
   let colorVar = $state<Record<string, string>>({});
   let continuousFor = $state<Record<string, boolean>>({});
@@ -937,7 +937,7 @@
                   selected = { ...selected, [g.prep_protocol]: sel === p.node.id ? null : p.node.id };
                   const t = tableOf(g, p.node);
                   if (t && !pcoaFor[t.key]) loadPcoa(t.key, t.ref, g.prep_protocol, t.taxonomy);
-                  // A node with a plot (a feature table, or two counts) colours by metadata.
+                  // A node with a plot (a feature table, or two counts) colors by metadata.
                   if (t || valueChain(g, p.node).length >= 2) {
                     if (!colorVar[g.prep_protocol])
                       colorVar = { ...colorVar, [g.prep_protocol]: 'qiita_sample_type' };
@@ -1051,7 +1051,7 @@
               {@const shaping = pc?.state === 'ok' ? shapingFor(g, pc.pcoa.samples, bio) : null}
               <div class="grid grid-cols-1 gap-x-2 pt-4 lg:grid-cols-[minmax(0,2fr)_minmax(0,1fr)]">
                 <div>
-                  <!-- Held until the metadata is in too, so the restored colours and
+                  <!-- Held until the metadata is in too, so the restored colors and
                        shapes are on the first draw rather than repainted over it. -->
                   {#if pc?.state === 'ok' && meta?.state === 'ok'}
                     {#if pc.dropped.length}

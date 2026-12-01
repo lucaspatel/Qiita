@@ -1,5 +1,5 @@
 // The long-read (PacBio Revio) run-prep file — the standard columnar record of a
-// Karst et al 2021 UMI-tagged rRNA-operon prep, the long-read analogue of the
+// Karst et al 2021 UMI-tagged rRNA-operon prep, the long-read analog of the
 // amplicon pre-prep sheet in sampleSheet.ts. One row per sample, keyed on
 // `unique_sample_ID`; one PacBio barcode (LP_barcodes_ID) demultiplexes each.
 //

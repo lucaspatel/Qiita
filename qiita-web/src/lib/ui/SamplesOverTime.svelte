@@ -12,7 +12,7 @@
   let { landings }: { landings: Landing[] } = $props();
 
   const LABEL: Record<Source, string> = { inhouse: 'Sequenced in-house', ena: 'Imported from ENA' };
-  const COLOUR: Record<Source, string> = { inhouse: '#0d9488', ena: '#7c3aed' };
+  const COLOR: Record<Source, string> = { inhouse: '#0d9488', ena: '#7c3aed' };
 
   type Unit = 'day' | 'week' | 'month' | 'year';
   // A window back from now (`span` bars of `unit`), each with the bar size that suits it.
@@ -115,7 +115,7 @@
         x2="end"
         y1="y1"
         y2="y2"
-        fill={COLOUR[s]}
+        fill={COLOR[s]}
         fillOpacity={0.85}
         insetLeft={1}
         insetRight={1}
@@ -142,7 +142,7 @@
     >
     {#each ['inhouse', 'ena'] as const as s (s)}
       <span class="inline-flex items-center gap-1.5"
-        ><span class="size-2.5 rounded-sm" style="background:{COLOUR[s]}"></span>{LABEL[s]} ({totals[s].toLocaleString()})</span
+        ><span class="size-2.5 rounded-sm" style="background:{COLOR[s]}"></span>{LABEL[s]} ({totals[s].toLocaleString()})</span
       >
     {/each}
   </div>

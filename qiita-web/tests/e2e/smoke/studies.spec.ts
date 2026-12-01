@@ -41,7 +41,7 @@ test('studies: the create dialog fits and is accessible', async ({ page, api, br
   await expect(page.getByRole('dialog', { name: 'Create a study' })).toBeVisible();
   await expectFitsViewport(page);
   // In WebKit axe places the dialog's backdrop above its panel and reports the labels at
-  // 1.4:1 against grey; the dialog renders white and Chromium's axe agrees. Same markup,
+  // 1.4:1 against gray; the dialog renders white and Chromium's axe agrees. Same markup,
   // so Chromium's verdict stands for both.
   if (browserName !== 'webkit') await expectAccessible(page);
 });

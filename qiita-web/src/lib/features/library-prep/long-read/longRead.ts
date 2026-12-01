@@ -86,7 +86,7 @@ export const DEMO_RUN: RunFacts = {
   movie_context: 'm84137_260717_104358_s3'
 };
 
-/** Problems that would block authoring the pre-flight — the long-read analogues of
+/** Problems that would block authoring the pre-flight — the long-read analogs of
  *  the short-read barcode-clash check. A PacBio barcode must demultiplex exactly
  *  one sample, so a barcode on two rows is fatal; a missing barcode or identity is
  *  too. (A tube may still REPEAT as a technical replicate — that is fine, and

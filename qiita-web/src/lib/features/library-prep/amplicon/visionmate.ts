@@ -12,7 +12,7 @@ export const TUBE_DIGITS = 10;
 /** The columns every VisionMate export carries; a file missing one is not a rack scan. */
 export const VISIONMATE_COLUMNS = ['TubeCode', 'LocationCell', 'LocationColumn', 'LocationRow', 'RackID', 'Time', 'Date'];
 
-/** Parse a VisionMate export. Tube codes are normalised to Qiita's 10-digit form
+/** Parse a VisionMate export. Tube codes are normalized to Qiita's 10-digit form
  *  (spreadsheets eat leading zeroes). A rack with any problem is refused whole:
  *  a scan that can't be trusted in one well can't be trusted in the others. A tube
  *  scanned twice is not a problem here; Fix settles it with the other duplicates. */

@@ -4,7 +4,7 @@
 </script>
 
 <script lang="ts">
-  // A centred line standing in for a panel's content: nothing to show yet, or the read
+  // A centered line standing in for a panel's content: nothing to show yet, or the read
   // failed (`error`, with a Retry when `retry` is given).
   import type { Snippet } from 'svelte';
   import { cn } from '$lib/utils';

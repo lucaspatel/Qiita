@@ -65,7 +65,7 @@
   const VARIANTS = [
     { id: 'swap', title: 'Swap', note: 'No reserve: idxs, then name over idxs. Rows grow.' },
     { id: 'fade', title: 'Fade (current)', note: 'Both lines reserved; the name fades in over an empty line.' },
-    { id: 'skeleton', title: 'Skeleton', note: 'A grey bar holds the name line, then crossfades to it.' },
+    { id: 'skeleton', title: 'Skeleton', note: 'A gray bar holds the name line, then crossfades to it.' },
     { id: 'late', title: 'Late skeleton', note: `Blank for ${SKELETON_AFTER}ms, then a bar; names that beat it just appear.` },
     { id: 'crossfade', title: 'Idxs → name', note: 'The idxs hold the top line, then crossfade into the name; the idx line fades in below.' },
     { id: 'blur', title: 'Blur in', note: 'The name sharpens into place.' },

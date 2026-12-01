@@ -59,7 +59,7 @@ export type Problem = {
   fix?: Fix;
 };
 
-/** A proposed cell value. `auto` needs no judgement; `suggested` is the validator's
+/** A proposed cell value. `auto` needs no judgment; `suggested` is the validator's
  *  guess; `llm` the metadata assistant's. */
 export type Fix = { value: string; label: string; source: 'auto' | 'suggested' | 'llm' };
 

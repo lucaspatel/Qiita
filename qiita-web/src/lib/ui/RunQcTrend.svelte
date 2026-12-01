@@ -1,5 +1,5 @@
 <script lang="ts">
-  // % of reads passing QC per run, over time: one dot per run, coloured by the
+  // % of reads passing QC per run, over time: one dot per run, colored by the
   // instrument it came off, so a drift reads as the instrument's or the lab's.
   import { Plot, Dot, HTMLTooltip } from 'svelteplot';
   import ChartTooltip from './ChartTooltip.svelte';
@@ -19,8 +19,8 @@
   const inRange = $derived(days == null ? points : points.filter((p) => newest - p.date.getTime() <= days! * 864e5));
 
   const PALETTE = ['#0d9488', '#7c3aed', '#ea580c', '#2563eb', '#db2777', '#65a30d', '#ca8a04', '#475569'];
-  // Colours from every instrument, so one keeps its colour across ranges.
-  const colour = $derived(
+  // Colors from every instrument, so one keeps its color across ranges.
+  const color = $derived(
     Object.fromEntries([...new Set(points.map((p) => p.instrument))].sort().map((k, i) => [k, PALETTE[i % PALETTE.length]]))
   );
   const instruments = $derived([...new Set(inRange.map((p) => p.instrument))].sort());
@@ -41,7 +41,7 @@
     y={{ type: 'linear', label: false, nice: true }}
   >
     {#each groups as g (g.k)}
-      <Dot data={g.pts} x="date" y="pct" r={4} fill={colour[g.k]} fillOpacity={0.85} />
+      <Dot data={g.pts} x="date" y="pct" r={4} fill={color[g.k]} fillOpacity={0.85} />
     {/each}
     {#snippet overlay()}
       <HTMLTooltip data={inRange} x="date" y="pct">
@@ -62,7 +62,7 @@
     <span class="text-gray-500">% of reads passing QC, by instrument{days == null ? '' : ` (${inRange.length} of ${points.length} runs)`}:</span>
     {#each instruments as k (k)}
       <span class="inline-flex items-center gap-1.5"
-        ><span class="size-2.5 rounded-full" style="background:{colour[k]}"></span>{k}</span
+        ><span class="size-2.5 rounded-full" style="background:{color[k]}"></span>{k}</span
       >
     {/each}
   </div>

@@ -98,7 +98,7 @@ const humanKey = (k: string) => {
   return s.charAt(0).toUpperCase() + s.slice(1);
 };
 
-/** The action context as labelled fields, in the order the server sent them. */
+/** The action context as labeled fields, in the order the server sent them. */
 export function contextFields(ctx: Record<string, unknown>): ContextField[] {
   return Object.entries(ctx).map(([key, v]): ContextField => {
     const label = CONTEXT_LABEL[key] ?? humanKey(key);
@@ -119,7 +119,7 @@ export function contextFields(ctx: Record<string, unknown>): ContextField[] {
 }
 
 /** One step-log line, classified for display. A job's structured outcome line
- *  (`{"kind": "no_data", ...}`) becomes an outcome; level words colour the rest. */
+ *  (`{"kind": "no_data", ...}`) becomes an outcome; level words color the rest. */
 export type LogLine =
   | { kind: 'outcome'; text: string; outcome: string; step?: string; reason: string }
   | { kind: 'line'; text: string; level: 'error' | 'warning' | 'info' };

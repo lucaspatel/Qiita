@@ -1,4 +1,4 @@
-// The last plot settings chosen on a study's lineage — colour and shape
+// The last plot settings chosen on a study's lineage — color and shape
 // variables, the continuous palette, each plot's rarefaction depth — kept in this
 // browser so a return visit picks up where it left off.
 //

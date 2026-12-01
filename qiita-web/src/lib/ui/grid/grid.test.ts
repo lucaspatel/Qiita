@@ -160,7 +160,7 @@ describe('clipboard, for any block', () => {
   const unit = fc.constantFrom('a', ' ', '\t', '\n', '\r', '"', '=', '+', '-', '@', 'é', '😀');
   const cell = fc.string({ unit, maxLength: 6 });
   const ragged = fc.array(fc.array(cell, { minLength: 1, maxLength: 4 }), { minLength: 1, maxLength: 4 });
-  // A lone CR is a line break to a spreadsheet; reading normalises it, so it comes back as LF.
+  // A lone CR is a line break to a spreadsheet; reading normalizes it, so it comes back as LF.
   const lf = (v: string) => v.replace(/\r\n?/g, '\n');
 
   it('any block, ragged rows included, survives copy and paste', () => {

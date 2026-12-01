@@ -26,7 +26,7 @@
     xLabel: string;
     yLabel: string;
     omitted?: number;
-    /** Sample label -> fill colour; one colour for all when absent. */
+    /** Sample label -> fill color; one color for all when absent. */
     colorOf?: Record<string, string> | null;
     /** Sample label -> marker symbol; circles when absent. */
     symbolOf?: Record<string, string> | null;
@@ -78,8 +78,8 @@
   const kept = $derived(depth == null ? shown : shown.filter((p) => p.x >= depth!));
   const below = $derived(depth == null ? [] : shown.filter((p) => p.x < depth!));
 
-  // One Dot mark per (colour, shape, side of the depth), each with constants;
-  // a sample below the depth keeps its colour but fades.
+  // One Dot mark per (color, shape, side of the depth), each with constants;
+  // a sample below the depth keeps its color but fades.
   const marks = $derived.by(() => {
     // eslint-disable-next-line svelte/prefer-svelte-reactivity -- local to the derived, rebuilt on each run and never mutated after
     const m = new Map<string, { fill: string; symbol: string; opacity: number; pts: Point[] }>();

@@ -1,5 +1,5 @@
-// Colouring samples by one metadata variable, for an ordination plot: each
-// sample's value, a colour per value (or per range, for a continuous number),
+// Coloring samples by one metadata variable, for an ordination plot: each
+// sample's value, a color per value (or per range, for a continuous number),
 // a legend, and the grouping a PERMANOVA should test.
 import type { MetaField } from './api';
 
@@ -26,7 +26,7 @@ function gradientAt(t: number): string {
 }
 
 // A numeric variable with more distinct values than this is binned, not one
-// colour per value.
+// color per value.
 const MAX_CATEGORIES = 12;
 const BINS = 6;
 
@@ -56,9 +56,9 @@ export type Coloring = {
   groups: Record<string, string | null> | null;
 };
 
-/** Colour `values` (sample label -> value or null). Values run in alphanumeric
+/** Color `values` (sample label -> value or null). Values run in alphanumeric
  *  order. `continuous` puts them on a gradient: a number by its value, text by
- *  its rank. Otherwise each value gets its own colour, except a number with
+ *  its rank. Otherwise each value gets its own color, except a number with
  *  many distinct values, which is binned. The PERMANOVA grouping depends on the
  *  data, not the palette: a many-valued number has none. */
 export function colorBy(

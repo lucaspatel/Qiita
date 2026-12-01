@@ -20,11 +20,11 @@
   <p class="text-sm text-gray-500">No sample has been processed yet.</p>
 {:else}
   <div class="space-y-1.5">
-    {#each steps as [label, n, colour] (label)}
+    {#each steps as [label, n, color] (label)}
       <div class="grid grid-cols-[6.5rem_1fr_4rem_3.5rem] items-center gap-2 text-sm">
         <span class="text-gray-500">{label}</span>
         <div class="h-2 overflow-hidden rounded-full bg-gray-100">
-          <div class="h-full {colour}" style="width:{share(n) * 100}%"></div>
+          <div class="h-full {color}" style="width:{share(n) * 100}%"></div>
         </div>
         <span class="text-right text-gray-900 tabular-nums">{compact(n)}</span>
         <span class="text-right text-xs text-gray-500 tabular-nums">{(share(n) * 100).toFixed(1)}%</span>
