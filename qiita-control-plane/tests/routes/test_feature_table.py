@@ -9,26 +9,29 @@ read. The data-plane read is stubbed; its scope is pinned by the data plane's ow
 tests.
 """
 
+import contextlib
 import hashlib
+import json
 import uuid
 
 import pyarrow as pa
 import pyarrow.flight as flight
 import pytest
+from httpx import ASGITransport, AsyncClient
 from qiita_common.amplicon_constants import (
     AMPLICON_MEMBERSHIP_VISIBLE_TABLE,
     AMPLICON_SEQUENCE_TABLE,
 )
 from qiita_common.api_paths import URL_FEATURE_TABLE
+from qiita_common.auth_constants import Scope
+from qiita_common.feature_table_stream import FEATURE_TABLE_MEDIA_TYPE, read_feature_table
 from qiita_common.flight_stream import StreamRowCountMismatch
 from qiita_common.models.reference import ReferenceStatus
 from qiita_common.taxonomy import RANK_COLUMNS
 
+from qiita_control_plane.auth.token import mint_api_token
+from qiita_control_plane.repositories.exported_feature import IncompleteMintError
 from qiita_control_plane.repositories.processing import mint_processing
-from qiita_control_plane.stored_feature_table import (
-    FEATURE_TABLE_MEDIA_TYPE,
-    unpack_feature_table,
-)
 from qiita_control_plane.testing.db_seeds import (
     seed_prep_sample_to_study_link,
     seed_sequenced_prep_sample,
@@ -86,10 +89,10 @@ async def amplicon_run(role_keyed_clients, pool_alignment_seed, monkeypatch):
             }
         )
 
-    async def _labels(pool, *, source, created_by_idx, features):
+    async def _labels(pool, *, source, created_by_idx, feature_idx):
         # Stand in for the exported-feature mint (tested separately): a deterministic
         # QF per feature_idx, so the route tests assert handles, not minted idxs.
-        fids = sorted({int(f) for f in features.column("feature_idx").to_pylist()})
+        fids = sorted(feature_idx)
         return pa.table(
             {
                 "feature_idx": pa.array(fids, pa.int64()),
@@ -97,7 +100,7 @@ async def amplicon_run(role_keyed_clients, pool_alignment_seed, monkeypatch):
             }
         )
 
-    monkeypatch.setattr("qiita_control_plane.routes.feature_table.fetch_table", _fetch)
+    monkeypatch.setattr("qiita_control_plane.routes.feature_table.open_table", _opening(_fetch))
     monkeypatch.setattr("qiita_control_plane.routes.feature_table.mint_feature_labels", _labels)
     # The public handles a caller names the cohort by: each prep_sample's biosample's QB,
     # and each study's QS.
@@ -105,12 +108,16 @@ async def amplicon_run(role_keyed_clients, pool_alignment_seed, monkeypatch):
     qs = {seed[s]: await _qs(db, seed[s]) for s in ("study_1", "study_2")}
     yield {
         "processing_idx": processing_idx,
+        "fetch": _fetch,
         "runs": runs,
         "fetched": fetched,
         "qb": qb,
         "qs": qs,
         **seed,
     }
+    # Outside the entity sweep: a run is a fleet-wide qiita.processing identity, not part
+    # of any entity's graph, so this fixture deletes the runs it minted, and their QMs
+    # first, which reference them. The seed's own sweep then finds no QM left to clear.
     await db.execute(
         "DELETE FROM qiita.exported_identifier WHERE processing_idx = ANY($1::bigint[])", runs
     )
@@ -154,18 +161,36 @@ def _sequences() -> pa.Table:
     return pa.table(
         {
             "feature_idx": pa.array([77], pa.int64()),
-            "sequence_hash": pa.array([hashlib.md5(ASV.encode()).hexdigest()], pa.string()),
             "sequence_length_bp": pa.array([len(ASV)], pa.int64()),
             "sequence": pa.array([ASV], pa.string()),
         }
     )
 
 
+def _opening(fetch):
+    """A stub `open_table` over `fetch`, a stub that returns the read as a table."""
+
+    @contextlib.contextmanager
+    def _open(**kwargs):
+        table = fetch(**kwargs)
+        yield pa.RecordBatchReader.from_batches(table.schema, table.to_batches())
+
+    return _open
+
+
 def _answer(resp):
-    """The body's columns (as JSON), values and features."""
+    """The stream's columns (as JSON), its values, and its distinct features."""
     assert resp.headers["content-type"] == FEATURE_TABLE_MEDIA_TYPE
-    answer = unpack_feature_table(resp.content)
-    return answer.samples.model_dump(), answer.values, answer.features
+    samples, rows = read_feature_table(resp.content)
+    features = pa.Table.from_pylist(
+        list(
+            {
+                r["feature"]: r
+                for r in rows.select(["feature", "sequence", "length", "md5"]).to_pylist()
+            }.values()
+        )
+    )
+    return samples.model_dump(), rows.select(["sample", "feature", "value"]), features
 
 
 def _body(*, study=None, biosamples=None, key=None, method="amplicon", **parameters):
@@ -263,6 +288,43 @@ async def test_one_prep_sample_in_two_matching_runs_is_two_columns(
     }
 
 
+async def test_values_outside_the_cohorts_run_and_prep_sample_pairs_are_dropped(
+    role_keyed_clients, amplicon_run, monkeypatch
+):
+    """The data plane filters runs and prep_samples as two independent lists, so it also
+    returns a pair the cohort does not hold: here the second run's rows for ps_c, which
+    landed without a QM. Those rows are dropped before the relabel, not refused."""
+    run, db = amplicon_run, role_keyed_clients["pool"]
+    second = await _mint_run(db, run["owner_idx"], [run["ps_a"]])
+    run["runs"].append(second)
+
+    def _cross_product(*, data_plane_url, signing_key, cohort, table):
+        if table == AMPLICON_SEQUENCE_TABLE:
+            return _sequences()
+        pairs = [(r, p) for r in cohort.runs for p in cohort.prep_sample_idxs]
+        return pa.table(
+            {
+                "prep_sample_idx": pa.array([p for _, p in pairs], pa.int64()),
+                "processing_idx": pa.array([r for r, _ in pairs], pa.int64()),
+                "feature_idx": pa.array([77] * len(pairs), pa.int64()),
+                "count": pa.array([1] * len(pairs), pa.int64()),
+            }
+        )
+
+    monkeypatch.setattr(
+        "qiita_control_plane.routes.feature_table.open_table", _opening(_cross_product)
+    )
+    resp = await _post(role_keyed_clients["wet"], _body(biosamples=_qbs(run, "ps_a", "ps_c")))
+    assert resp.status_code == 200, resp.text
+    assert sorted(_answer(resp)[1].column("sample").to_pylist()) == sorted(
+        [
+            await _qm(db, run["processing_idx"], run["ps_a"]),
+            await _qm(db, run["processing_idx"], run["ps_c"]),
+            await _qm(db, second, run["ps_a"]),
+        ]
+    )
+
+
 async def test_runs_that_disagree_are_refused_naming_what_to_choose(
     role_keyed_clients, amplicon_run
 ):
@@ -313,17 +375,6 @@ async def test_a_deprecated_run_is_not_selected(role_keyed_clients, amplicon_run
     }
 
 
-async def test_more_matching_runs_than_one_table_merges_413s(
-    role_keyed_clients, amplicon_run, monkeypatch
-):
-    monkeypatch.setattr("qiita_control_plane.stored_feature_table.MAX_FEATURE_TABLE_RUNS", 1)
-    run, db = amplicon_run, role_keyed_clients["pool"]
-    run["runs"].append(await _mint_run(db, run["owner_idx"], [run["ps_a"]]))
-    resp = await _post(role_keyed_clients["wet"], _body(biosamples=_qbs(run, "ps_a")))
-    assert resp.status_code == 413, resp.text
-    assert run["fetched"] == []
-
-
 @pytest.mark.parametrize(
     ("body", "fragment"),
     [
@@ -356,6 +407,24 @@ async def test_a_named_biosample_no_matching_run_processed_404s(role_keyed_clien
     assert run["fetched"] == []
 
 
+async def test_a_named_biosample_withdrawn_at_ena_404s_saying_so(role_keyed_clients, amplicon_run):
+    """ps_c was processed, but ENA no longer makes its sequencing data available: the
+    refusal names it as that, apart from a biosample that no run processed (ps_e)."""
+    run, db = amplicon_run, role_keyed_clients["pool"]
+    await db.execute(
+        "UPDATE qiita.sequenced_sample SET ena_status = 'suppressed' WHERE prep_sample_idx = $1",
+        run["ps_c"],
+    )
+    resp = await _post(
+        role_keyed_clients["wet"], _body(biosamples=_qbs(run, "ps_a", "ps_c", "ps_e"))
+    )
+    assert resp.status_code == 404, resp.text
+    detail = resp.json()["detail"]
+    assert f"ENA no longer makes available: ['{run['qb'][run['ps_c']]}']" in detail
+    assert f"processed: ['{run['qb'][run['ps_e']]}']" in detail
+    assert run["fetched"] == []
+
+
 async def test_refuses_a_partially_readable_cohort_whole(role_keyed_clients, amplicon_run):
     """The reader sees study_1 only; ps_b is study_2's. Nothing is fetched."""
     run = amplicon_run
@@ -371,6 +440,63 @@ async def test_a_study_names_its_processed_samples(role_keyed_clients, amplicon_
     assert [c["export_id"] for c in _answer(resp)[0]["samples"]] == [
         await _qm(db, run["processing_idx"], p) for p in sorted([run["ps_a"], run["ps_c"]])
     ]
+
+
+@pytest.mark.parametrize("table", ["prep_sample", "biosample"])
+async def test_a_study_cohort_leaves_out_a_retired_prep_sample_or_biosample(
+    role_keyed_clients, amplicon_run, table
+):
+    """A study cohort reads the rows a roster read includes, as a biosample cohort does:
+    retiring ps_c, or its biosample, drops its QM from study_1's table."""
+    run, db = amplicon_run, role_keyed_clients["pool"]
+    where = (
+        "idx = $2"
+        if table == "prep_sample"
+        else "idx = (SELECT biosample_idx FROM qiita.prep_sample WHERE idx = $2)"
+    )
+    await db.execute(
+        f"UPDATE qiita.{table} SET retired = true, retired_at = now(), retired_by_idx = $1"
+        f" WHERE {where}",
+        run["owner_idx"],
+        run["ps_c"],
+    )
+    resp = await _post(role_keyed_clients["user"], _body(study=run["qs"][run["study_1"]]))
+    assert resp.status_code == 200, resp.text
+    assert [c["export_id"] for c in _answer(resp)[0]["samples"]] == [
+        await _qm(db, run["processing_idx"], run["ps_a"])
+    ]
+
+
+@pytest.mark.parametrize(
+    ("cohort", "scope"),
+    [("study", Scope.STUDY_READ), ("biosample", Scope.BIOSAMPLE_READ)],
+)
+async def test_a_token_without_the_lookup_scope_is_refused_before_names_resolve(
+    role_keyed_clients, amplicon_run, cohort, scope
+):
+    """A token may carry a subset of its role's scopes. One holding prep_sample:read but
+    not the lookup's scope is refused 403 naming that scope, so it never learns which
+    values exist: the value here names nothing, which would otherwise be a 404."""
+    from qiita_control_plane.main import app
+
+    plaintext, _ = await mint_api_token(
+        role_keyed_clients["pool"],
+        principal_idx=role_keyed_clients["wet_session"]["principal_idx"],
+        label="prep-sample-read-only",
+        scopes=[Scope.PREP_SAMPLE_READ],
+    )
+    body = (
+        _body(study="QS999999999999") if cohort == "study" else _body(biosamples=["QB999999999999"])
+    )
+    async with AsyncClient(
+        transport=ASGITransport(app=app),
+        base_url="http://test",
+        headers={"Authorization": f"Bearer {plaintext}"},
+    ) as narrow:
+        resp = await _post(narrow, body)
+    assert resp.status_code == 403, resp.text
+    assert str(scope) in resp.json()["detail"]
+    assert amplicon_run["fetched"] == []
 
 
 async def test_a_value_that_names_no_study_404s(role_keyed_clients, amplicon_run):
@@ -479,6 +605,8 @@ async def test_each_processed_prep_sample_of_a_biosample_is_a_column(
             await _qm(db, rerun, second),
         }
     finally:
+        # The rerun's QM for the seed's ps_a is outside `second`'s sweep, and it must go
+        # before the fixture deletes the rerun (`runs`), which it references.
         await db.execute("DELETE FROM qiita.exported_identifier WHERE processing_idx = $1", rerun)
         await teardown_entity_graph(db, study_idxs=[], biosample_idxs=[], prep_sample_idxs=[second])
 
@@ -526,6 +654,8 @@ async def test_a_study_named_by_an_accession(role_keyed_clients, amplicon_run):
         {"method": "amplicon", "study": {"value": "QS1"}, "biosample": {"values": ["QB1"]}},
         {"study": {"value": "QS1"}},
         {"method": "amplicon", "study": {"value": "QS1"}, "parameters": {"trim": [150]}},
+        {"method": "amplicon", "study": {"value": "QS1"}, "parameters": {"trim": float("nan")}},
+        {"method": "amplicon", "study": {"value": "QS1"}, "parameters": {"trim": float("inf")}},
         {"method": "amplicon", "study": {"value": "QS1"}, "processing_idx": [1]},
         {"method": "amplicon", "study_idx": 1},
         {"method": "amplicon", "study": {"key": "idx", "value": "1"}},
@@ -538,6 +668,8 @@ async def test_a_study_named_by_an_accession(role_keyed_clients, amplicon_run):
         "both cohorts",
         "no method",
         "non-scalar parameter",
+        "NaN parameter",
+        "infinite parameter",
         "runs named",
         "study by internal idx",
         "study key not a study identifier",
@@ -547,7 +679,13 @@ async def test_a_study_named_by_an_accession(role_keyed_clients, amplicon_run):
     ],
 )
 async def test_rejects_a_malformed_request(role_keyed_clients, amplicon_run, body):
-    resp = await _post(role_keyed_clients["wet"], body)
+    # Encoded here rather than by httpx, which refuses NaN; a client that sends it is
+    # what the non-finite cases test.
+    resp = await role_keyed_clients["wet"].post(
+        URL_FEATURE_TABLE,
+        content=json.dumps(body),
+        headers={"content-type": "application/json"},
+    )
     assert resp.status_code == 422, resp.text
 
 
@@ -565,9 +703,96 @@ async def test_a_data_plane_failure_is_a_502(
     def _fail(**_):
         raise failure
 
-    monkeypatch.setattr("qiita_control_plane.routes.feature_table.fetch_table", _fail)
+    monkeypatch.setattr("qiita_control_plane.routes.feature_table.open_table", _opening(_fail))
     resp = await _post(role_keyed_clients["wet"], _body(biosamples=_qbs(amplicon_run, "ps_a")))
     assert resp.status_code == 502, resp.text
+
+
+async def test_values_and_sequences_read_at_different_times_502_to_retry(
+    role_keyed_clients, amplicon_run, monkeypatch
+):
+    """The values and their sequences are two reads; a value whose feature the sequences
+    read did not return means the lake changed between them, so the caller retries."""
+    fetch = amplicon_run["fetch"]
+
+    def _skewed(**kwargs):
+        table = fetch(**kwargs)
+        return table.slice(0, 0) if kwargs["table"] == AMPLICON_SEQUENCE_TABLE else table
+
+    monkeypatch.setattr("qiita_control_plane.routes.feature_table.open_table", _opening(_skewed))
+    run = amplicon_run
+    resp = await _post(role_keyed_clients["user"], _body(study=run["qs"][run["study_1"]]))
+    assert resp.status_code == 502, resp.text
+    assert "retry" in resp.json()["detail"]
+
+
+async def test_a_refused_table_mints_nothing(role_keyed_clients, amplicon_run, monkeypatch):
+    """A stored-data fault is refused before the mint, so no permanent handle is left for
+    a table that was never published: a repeated sequence row is a 500 saying so."""
+    fetch, minted = amplicon_run["fetch"], []
+
+    def _repeated(**kwargs):
+        table = fetch(**kwargs)
+        return (
+            pa.concat_tables([table, table])
+            if kwargs["table"] == AMPLICON_SEQUENCE_TABLE
+            else table
+        )
+
+    async def _mint(*_, **kwargs):
+        minted.append(kwargs["feature_idx"])
+
+    monkeypatch.setattr("qiita_control_plane.routes.feature_table.open_table", _opening(_repeated))
+    monkeypatch.setattr("qiita_control_plane.routes.feature_table.mint_feature_labels", _mint)
+    run = amplicon_run
+    resp = await _post(role_keyed_clients["user"], _body(study=run["qs"][run["study_1"]]))
+    assert resp.status_code == 500, resp.text
+    assert "more than one sequence row" in resp.json()["detail"]
+    assert minted == []
+
+
+async def test_the_table_is_staged_and_relabeled_off_the_event_loop(
+    role_keyed_clients, amplicon_run, monkeypatch
+):
+    import threading
+
+    from qiita_control_plane.stored_feature_table import StagedTable
+
+    loop_thread, threads = threading.get_ident(), []
+    read, relabel = StagedTable.read, StagedTable.relabel
+
+    def _read(self, *args):
+        threads.append(threading.get_ident())
+        return read(self, *args)
+
+    def _relabel(self, *args):
+        threads.append(threading.get_ident())
+        return relabel(self, *args)
+
+    monkeypatch.setattr(StagedTable, "read", _read)
+    monkeypatch.setattr(StagedTable, "relabel", _relabel)
+    run = amplicon_run
+    resp = await _post(role_keyed_clients["user"], _body(study=run["qs"][run["study_1"]]))
+    assert resp.status_code == 200, resp.text
+    assert len(threads) == 2
+    assert loop_thread not in threads
+
+
+async def test_a_value_whose_feature_cannot_be_named_is_a_500_without_its_idx(
+    role_keyed_clients, amplicon_run, monkeypatch
+):
+    """A stored value naming a feature with no feature row is a server fault: a 500 that
+    says so, without the internal feature_idx, which the caller never sent."""
+
+    async def _incomplete(*_, **__):
+        raise IncompleteMintError(genome_idx=[], feature_idx=[77])
+
+    monkeypatch.setattr("qiita_control_plane.routes.feature_table.mint_feature_labels", _incomplete)
+    run = amplicon_run
+    resp = await _post(role_keyed_clients["user"], _body(study=run["qs"][run["study_1"]]))
+    assert resp.status_code == 500, resp.text
+    assert "no feature record" in resp.json()["detail"]
+    assert "77" not in resp.text
 
 
 async def test_requires_auth(role_keyed_clients, amplicon_run):
@@ -586,7 +811,8 @@ async def test_requires_auth(role_keyed_clients, amplicon_run):
 @pytest.fixture
 async def taxonomy_reference(role_keyed_clients, pool_alignment_seed):
     """A reference the request names by its public (name, version) handle; the route
-    resolves it to the internal reference_idx, which stays server-side."""
+    resolves it to the internal reference_idx, which stays server-side. A taxonomy
+    authority, one of the two kinds that classify."""
     db, seed = role_keyed_clients["pool"], pool_alignment_seed
     name, version = f"reference-{uuid.uuid4().hex[:8]}", "1.0"
     reference_idx = await db.fetchval(
@@ -619,22 +845,24 @@ def _classified(run, name, version):
 def _stub_taxonomy(monkeypatch, answer):
     seen = []
 
-    def _fetch_taxonomy(*, data_plane_url, signing_key, reference_idx, feature_idxs):
-        seen.append((reference_idx, list(feature_idxs)))
-        return answer
+    @contextlib.contextmanager
+    def _open(*, data_plane_url, signing_key, reference_idx, feature_idxs):
+        seen.append((reference_idx, sorted(feature_idxs)))
+        yield pa.RecordBatchReader.from_batches(answer.schema, answer.to_batches())
 
-    monkeypatch.setattr("qiita_control_plane.routes.feature_table.fetch_taxonomy", _fetch_taxonomy)
+    monkeypatch.setattr("qiita_control_plane.routes.feature_table.open_taxonomy", _open)
     return seen
 
 
 async def test_the_table_carries_no_taxonomy_unless_asked(
     role_keyed_clients, amplicon_run, monkeypatch
 ):
-    seen = _stub_taxonomy(monkeypatch, None)
+    seen = _stub_taxonomy(monkeypatch, _taxonomy_table([]))
     resp = await _post(role_keyed_clients["wet"], _body(biosamples=_qbs(amplicon_run, "ps_a")))
     assert resp.status_code == 200, resp.text
-    answer = unpack_feature_table(resp.content)
-    assert answer.taxonomy is None and answer.samples.taxonomy is None
+    samples, rows = read_feature_table(resp.content)
+    assert samples.taxonomy is None
+    assert not set(RANK_COLUMNS) & set(rows.column_names)
     assert seen == []
 
 
@@ -653,12 +881,9 @@ async def test_a_named_reference_classifies_each_feature(
     # The public (name, version) resolved to the internal idx, which scopes the ticket
     # alongside the table's own features.
     assert seen == [(ref["reference_idx"], [77])]
-    answer = unpack_feature_table(resp.content)
-    assert answer.samples.taxonomy.model_dump() == {
-        "name": ref["name"],
-        "version": ref["version"],
-    }
-    table = answer.taxonomy.to_pydict()
+    samples, rows = read_feature_table(resp.content)
+    assert samples.taxonomy.model_dump() == {"name": ref["name"], "version": ref["version"]}
+    table = rows.to_pydict()
     assert table["feature"] == ["QF77"]
     # Ranks come back with their source prefixes restored; an unresolved rank is NULL.
     assert table["domain"] == ["d__Bacteria"]
@@ -675,9 +900,29 @@ async def test_a_feature_the_reference_does_not_classify_keeps_null_ranks(
         role_keyed_clients["wet"], _classified(amplicon_run, ref["name"], ref["version"])
     )
     assert resp.status_code == 200, resp.text
-    table = unpack_feature_table(resp.content).taxonomy.to_pydict()
+    table = read_feature_table(resp.content)[1].to_pydict()
     assert table["feature"] == ["QF77"]
     assert table["domain"] == [None]
+
+
+async def test_a_reference_with_two_rows_for_a_feature_mints_nothing(
+    role_keyed_clients, amplicon_run, taxonomy_reference, monkeypatch
+):
+    """A malformed reference is a stored-data fault, refused before the mint."""
+    ref, minted = taxonomy_reference, []
+    row = (77, "Bacteria", None, None, None, None, None, None, None)
+    _stub_taxonomy(monkeypatch, _taxonomy_table([row, row]))
+
+    async def _mint(*_, **kwargs):
+        minted.append(kwargs["feature_idx"])
+
+    monkeypatch.setattr("qiita_control_plane.routes.feature_table.mint_feature_labels", _mint)
+    resp = await _post(
+        role_keyed_clients["wet"], _classified(amplicon_run, ref["name"], ref["version"])
+    )
+    assert resp.status_code == 500, resp.text
+    assert "more than one row" in resp.json()["detail"]
+    assert minted == []
 
 
 @pytest.mark.parametrize(
@@ -688,11 +933,11 @@ async def test_a_feature_the_reference_does_not_classify_keeps_null_ranks(
 async def test_a_reference_that_cannot_classify_is_refused_before_any_read(
     role_keyed_clients, amplicon_run, taxonomy_reference, monkeypatch, version, status
 ):
-    """A (name, version) no reference carries is a 404, matched on both halves; a
+    """A (name, version) that no reference carries is a 404, matched on both halves; a
     reference that exists but is not active or indexing is a 409. Either is refused
     before the data plane is read."""
     ref, db = taxonomy_reference, role_keyed_clients["pool"]
-    seen = _stub_taxonomy(monkeypatch, None)
+    seen = _stub_taxonomy(monkeypatch, _taxonomy_table([]))
     if status is not None:
         await db.execute(
             "UPDATE qiita.reference SET status = $1 WHERE reference_idx = $2",
@@ -707,30 +952,24 @@ async def test_a_reference_that_cannot_classify_is_refused_before_any_read(
     assert amplicon_run["fetched"] == [] and seen == []
 
 
-async def test_a_table_with_no_features_has_an_empty_taxonomy(
+async def test_a_table_with_no_features_keeps_its_rank_columns_without_a_read(
     role_keyed_clients, amplicon_run, taxonomy_reference, monkeypatch
 ):
-    """The data plane refuses a ticket with an empty feature list, so an empty table's
-    taxonomy is answered empty without a read."""
-    ref = taxonomy_reference
-    seen = _stub_taxonomy(monkeypatch, None)
-    empty = pa.table(
-        {
-            "prep_sample_idx": pa.array([], pa.int64()),
-            "processing_idx": pa.array([], pa.int64()),
-            "feature_idx": pa.array([], pa.int64()),
-            "count": pa.array([], pa.int64()),
-            "sequence": pa.array([], pa.string()),
-        }
+    """The data plane refuses a ticket with an empty feature list, so an empty table is
+    answered with its rank columns and no taxonomy read."""
+    ref, fetch = taxonomy_reference, amplicon_run["fetch"]
+    seen = _stub_taxonomy(monkeypatch, _taxonomy_table([]))
+    monkeypatch.setattr(
+        "qiita_control_plane.routes.feature_table.open_table",
+        _opening(lambda **kwargs: fetch(**kwargs).slice(0, 0)),
     )
-    monkeypatch.setattr("qiita_control_plane.routes.feature_table.fetch_table", lambda **_: empty)
     resp = await _post(
         role_keyed_clients["wet"], _classified(amplicon_run, ref["name"], ref["version"])
     )
     assert resp.status_code == 200, resp.text
-    taxonomy = unpack_feature_table(resp.content).taxonomy
-    assert taxonomy.num_rows == 0
-    assert taxonomy.column_names == ["feature", *RANK_COLUMNS]
+    _, rows = read_feature_table(resp.content)
+    assert rows.num_rows == 0
+    assert set(RANK_COLUMNS) <= set(rows.column_names)
     assert seen == []
 
 
@@ -744,3 +983,58 @@ async def test_a_malformed_reference_is_422(role_keyed_clients, amplicon_run, ta
     body["taxonomy"] = taxonomy
     resp = await _post(role_keyed_clients["wet"], body)
     assert resp.status_code == 422, resp.text
+
+
+@pytest.mark.parametrize(
+    ("kind", "is_host"),
+    [("artifact_sequence_set", False), ("sequence_reference", True)],
+    ids=["artifact set", "host reference"],
+)
+async def test_a_reference_that_classifies_nothing_is_refused_before_any_read(
+    role_keyed_clients, amplicon_run, taxonomy_reference, monkeypatch, kind, is_host
+):
+    """A reference that carries no taxonomy would answer every rank NULL, which reads as
+    a table of unclassified features; it is refused (409) instead."""
+    ref, db = taxonomy_reference, role_keyed_clients["pool"]
+    seen = _stub_taxonomy(monkeypatch, _taxonomy_table([]))
+    await db.execute(
+        "UPDATE qiita.reference SET kind = $1, is_host = $2 WHERE reference_idx = $3",
+        kind,
+        is_host,
+        ref["reference_idx"],
+    )
+    resp = await _post(
+        role_keyed_clients["wet"], _classified(amplicon_run, ref["name"], ref["version"])
+    )
+    assert resp.status_code == 409, resp.text
+    assert "classifies nothing" in resp.json()["detail"]
+    assert amplicon_run["fetched"] == [] and seen == []
+
+
+async def test_the_lineage_is_read_in_chunks_within_the_feature_cap(
+    role_keyed_clients, amplicon_run, taxonomy_reference, monkeypatch
+):
+    """Each taxonomy ticket names at most the cap every feature-scoped ticket takes, so a
+    cohort with more features is read in several."""
+    ref, fetch = taxonomy_reference, amplicon_run["fetch"]
+    monkeypatch.setattr("qiita_control_plane.routes.feature_table.MAX_DOGET_FEATURE_IDX", 1)
+
+    def _two_features(**kwargs):
+        table = fetch(**kwargs)
+        if kwargs["table"] == AMPLICON_SEQUENCE_TABLE:
+            return pa.concat_tables(
+                [table, table.set_column(0, "feature_idx", pa.array([78], pa.int64()))]
+            )
+        return pa.concat_tables(
+            [table, table.set_column(2, "feature_idx", pa.array([78] * table.num_rows))]
+        )
+
+    monkeypatch.setattr(
+        "qiita_control_plane.routes.feature_table.open_table", _opening(_two_features)
+    )
+    seen = _stub_taxonomy(monkeypatch, _taxonomy_table([]))
+    resp = await _post(
+        role_keyed_clients["wet"], _classified(amplicon_run, ref["name"], ref["version"])
+    )
+    assert resp.status_code == 200, resp.text
+    assert sorted(f for _, f in seen) == [[77], [78]]

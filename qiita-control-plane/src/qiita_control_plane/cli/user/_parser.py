@@ -1797,15 +1797,16 @@ def _build_parser() -> argparse.ArgumentParser:
     select_cohort.add_argument(
         "--study",
         metavar="VALUE",
-        help="Every prep_sample of this study a matching run processed, the study named by --key.",
+        help="Every prep_sample of this study that a matching run processed; --key names the kind.",
     )
     select_cohort.add_argument(
         "--biosample",
         metavar="VALUE",
         nargs="+",
         help=(
-            "Every prep_sample of these biosamples a matching run processed, each named by"
-            " --key; a biosample with no prep_sample a matching run processed is refused."
+            "Every prep_sample of these biosamples that a matching run processed, each named"
+            " by --key; a biosample with no prep_sample that a matching run processed is"
+            " refused."
         ),
     )
     p_ft_select.add_argument(
@@ -1822,7 +1823,7 @@ def _build_parser() -> argparse.ArgumentParser:
         "--classified-only",
         action="store_true",
         help=(
-            "Keep only the features the --taxonomy reference classifies at one rank or"
+            "Keep only the features that the --taxonomy reference classifies at one rank or"
             " more, in the table, its sequences and its lineage. Done on this machine, on"
             " the table it downloaded; the identifier map still names every column, and"
             " the manifest records how many features were dropped."

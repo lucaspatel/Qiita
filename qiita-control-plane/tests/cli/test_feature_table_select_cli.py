@@ -10,21 +10,12 @@ import pyarrow as pa
 import pytest
 from qiita_common.api_paths import PATH_FEATURE_TABLE_PREFIX, PATH_FEATURE_TABLE_ROOT
 from qiita_common.auth_constants import STALE_TOKEN_SCOPE_HEADER
-from qiita_common.models.feature_table import FeatureTableSample
+from qiita_common.feature_table_stream import FEATURE_TABLE_MEDIA_TYPE, ipc_chunks, stream_schema
+from qiita_common.models.feature_table import FeatureTableSamples
 from qiita_common.models.reference import ReferenceHandle
 from qiita_common.taxonomy import RANK_COLUMNS
 
 from qiita_control_plane.cli.user.stored_feature_table import MAP_NOTE
-from qiita_control_plane.stored_feature_table import (
-    FEATURE_TABLE_MEDIA_TYPE,
-    FEATURES_SCHEMA,
-    SOURCES,
-    TAXONOMY_SCHEMA,
-    VALUES_SCHEMA,
-    Cohort,
-    ProcessedSample,
-    pack_feature_table,
-)
 
 _SAMPLES = [
     {"export_id": "QM1", "biosample": "QB1"},
@@ -34,16 +25,31 @@ _PARAMETERS = {"trim": 150, "orient_primer": False}
 
 
 def _body(values, features, taxonomy=None):
-    cohort = Cohort(
-        source=SOURCES["amplicon"],
-        runs=[7],
+    """The answer's stream; `taxonomy` is `(reference, {feature: {rank: lineage}})`."""
+    samples = FeatureTableSamples(
+        method="amplicon",
+        value_kind="count",
         parameters=_PARAMETERS,
-        samples=[
-            ProcessedSample(processing_idx=7, prep_sample_idx=i, column=FeatureTableSample(**s))
-            for i, s in enumerate(_SAMPLES, start=1)
-        ],
+        samples=_SAMPLES,
+        taxonomy=None if taxonomy is None else taxonomy[0],
     )
-    return pack_feature_table(cohort, values, features, taxonomy=taxonomy)
+    # The stream's rows: each value with its feature's sequence, length and md5.
+    by_feature = {f["feature"]: f for f in features.to_pylist()}
+    lineage = {} if taxonomy is None else taxonomy[1]
+    rows = [
+        {
+            **v,
+            **{k: by_feature.get(v["feature"], {}).get(k) for k in ("sequence", "length", "md5")},
+            **lineage.get(v["feature"], {}),
+        }
+        for v in values.to_pylist()
+    ]
+    schema = stream_schema(samples, len(rows))
+    plain = pa.schema(
+        [f.with_type(f.type.value_type) if pa.types.is_dictionary(f.type) else f for f in schema]
+    )
+    batch = pa.RecordBatch.from_pylist(rows, schema=plain).cast(schema)
+    return b"".join(ipc_chunks(schema, iter([batch])))
 
 
 def _run(
@@ -100,7 +106,7 @@ def _values(rows):
             "feature": [r[1] for r in rows],
             "value": pa.array([r[2] for r in rows], pa.float64()),
         }
-    ).cast(VALUES_SCHEMA)
+    )
 
 
 def _features(rows):
@@ -114,7 +120,7 @@ def _features(rows):
             "length": pa.array([len(r[1]) if r[1] else None for r in rows], pa.int32()),
             "md5": pa.array([_md5(r[1]) for r in rows], pa.string()),
         }
-    ).cast(FEATURES_SCHEMA)
+    )
 
 
 def test_an_amplicon_bundle_maps_each_handle_to_sequence_and_md5(monkeypatch, tmp_path):
@@ -204,6 +210,61 @@ def test_a_parameter_without_a_value_is_refused_before_anything_is_read(
     assert "KEY=VALUE" in capsys.readouterr().err
 
 
+@pytest.mark.parametrize(
+    ("content_type", "rc"),
+    [
+        ("Application/Vnd.Apache.Arrow.Stream; charset=binary", 0),
+        ("application/vnd.apache.arrow.streamx", 1),
+        ("application/zip", 1),
+    ],
+)
+def test_the_answer_is_read_by_its_bare_media_type(monkeypatch, tmp_path, content_type, rc):
+    body = _body(_values([("QM1", "QF1", 5.0)]), _features([("QF1", "ACGT")]))
+    _run(
+        monkeypatch,
+        tmp_path,
+        None,
+        None,
+        fetch_binary=lambda *_, **__: (body, content_type),
+        rc=rc,
+    )
+
+
+def test_a_repeated_parameter_is_refused_before_anything_is_read(monkeypatch, tmp_path, capsys):
+    def fetch_binary(*_, **__):
+        raise AssertionError("nothing should be read for a repeated parameter")
+
+    _run(
+        monkeypatch,
+        tmp_path,
+        None,
+        None,
+        ["--parameter", "trim=100", "--parameter", "trim=150"],
+        fetch_binary=fetch_binary,
+        rc=1,
+    )
+    assert "names trim more than once" in capsys.readouterr().err
+
+
+@pytest.mark.parametrize("value", ["NaN", "Infinity", "-Infinity"])
+def test_a_non_finite_parameter_is_refused_before_anything_is_read(
+    monkeypatch, tmp_path, capsys, value
+):
+    def fetch_binary(*_, **__):
+        raise AssertionError("nothing should be read for a non-finite parameter")
+
+    _run(
+        monkeypatch,
+        tmp_path,
+        None,
+        None,
+        ["--parameter", f"trim={value}"],
+        fetch_binary=fetch_binary,
+        rc=1,
+    )
+    assert "finite" in capsys.readouterr().err
+
+
 def test_the_identifier_map_says_what_it_carries(monkeypatch, tmp_path):
     """The map holds each column's QM and biosample name, no internal idx, so its note
     describes those rather than warning of one."""
@@ -242,31 +303,47 @@ def test_an_occupied_sequences_file_is_refused_before_anything_is_read(
     assert "table.sequences.parquet" in capsys.readouterr().err
 
 
+def _lineage(rows):
+    """Each feature's lineage from (feature, domain[, genus]) rows, every other rank NULL."""
+    out = {}
+    for r in rows:
+        genus = r[2] if len(r) > 2 else None
+        out[r[0]] = {
+            rank: (
+                r[1] and f"d__{r[1]}"
+                if rank == "domain"
+                else genus and f"g__{genus}"
+                if rank == "genus"
+                else None
+            )
+            for rank in RANK_COLUMNS
+        }
+    return out
+
+
+def _read(path, columns):
+    with duckdb.connect() as con:
+        return con.execute(
+            f"SELECT {columns} FROM read_parquet(?) ORDER BY 1", [str(path)]
+        ).fetchall()
+
+
+_SILVA = ReferenceHandle(name="silva", version="2024.09")
+
+
 def test_a_named_reference_writes_each_features_lineage_beside_the_table(monkeypatch, tmp_path):
     """`--taxonomy NAME VERSION` asks the one request to classify the features, writes
     the lineage as `<stem>.taxonomy.parquet`, and records the reference in the manifest."""
-    reference = ReferenceHandle(name="silva", version="2024.09")
-    lineage = pa.table(
-        {
-            "feature": ["QF1"],
-            **{r: pa.array([None], pa.string()) for r in TAXONOMY_SCHEMA.names[1:]},
-        }
-    ).cast(TAXONOMY_SCHEMA)
     out, sent = _run(
         monkeypatch,
         tmp_path,
         _values([("QM1", "QF1", 5.0)]),
         _features([("QF1", "ACGT")]),
         ["--taxonomy", "silva", "2024.09"],
-        taxonomy=(reference, lineage),
+        taxonomy=(_SILVA, _lineage([("QF1", None)])),
     )
     assert sent[0]["taxonomy"] == {"name": "silva", "version": "2024.09"}
-    with duckdb.connect() as con:
-        rows = con.execute(
-            "SELECT feature_id, domain FROM read_parquet(?)",
-            [str(out.with_name("table.taxonomy.parquet"))],
-        ).fetchall()
-    assert rows == [("QF1", None)]
+    assert _read(out.with_name("table.taxonomy.parquet"), "feature_id, domain") == [("QF1", None)]
     # The same columns `feature-table build --taxonomy` writes.
     with duckdb.connect() as con:
         described = con.execute(
@@ -297,37 +374,6 @@ def test_an_occupied_taxonomy_file_is_refused_before_anything_is_read(
         rc=1,
     )
     assert "table.taxonomy.parquet" in capsys.readouterr().err
-
-
-def _lineage(rows):
-    """A taxonomy part from (feature, domain[, genus]) rows, every other rank NULL."""
-    genus = [r[2] if len(r) > 2 else None for r in rows]
-    return pa.table(
-        {
-            "feature": [r[0] for r in rows],
-            **{
-                rank: pa.array(
-                    [r[1] and f"d__{r[1]}" for r in rows]
-                    if rank == "domain"
-                    else [g and f"g__{g}" for g in genus]
-                    if rank == "genus"
-                    else [None] * len(rows),
-                    pa.string(),
-                )
-                for rank in TAXONOMY_SCHEMA.names[1:]
-            },
-        }
-    ).cast(TAXONOMY_SCHEMA)
-
-
-def _read(path, columns):
-    with duckdb.connect() as con:
-        return con.execute(
-            f"SELECT {columns} FROM read_parquet(?) ORDER BY 1", [str(path)]
-        ).fetchall()
-
-
-_SILVA = ReferenceHandle(name="silva", version="2024.09")
 
 
 def test_classified_only_keeps_the_features_the_reference_classifies(monkeypatch, tmp_path):
@@ -370,27 +416,6 @@ def test_classified_only_without_a_reference_is_refused_before_anything_is_read(
     assert "--taxonomy" in capsys.readouterr().err
 
 
-@pytest.mark.parametrize(
-    "rows",
-    [[], [("QF1", "Bacteria"), ("QF1", "Archaea")], [("QF9", "Bacteria")]],
-    ids=["short", "repeated", "another feature"],
-)
-def test_a_lineage_not_one_row_per_feature_is_refused(monkeypatch, tmp_path, capsys, rows):
-    """A short lineage would read as unclassified features, and a repeated one as two
-    lineages for one feature; either is refused and nothing is written."""
-    out, _ = _run(
-        monkeypatch,
-        tmp_path,
-        _values([("QM1", "QF1", 5.0)]),
-        _features([("QF1", "ACGT")]),
-        ["--taxonomy", "silva", "2024.09"],
-        taxonomy=(_SILVA, _lineage(rows)),
-        rc=1,
-    )
-    assert "error:" in capsys.readouterr().err
-    assert not out.exists()
-
-
 def test_a_table_feature_with_no_sequence_is_refused(monkeypatch, tmp_path, capsys):
     """Whether or not a reference is named, a feature the table counts but the answer
     gives no sequence for is refused, not dropped."""
@@ -417,5 +442,23 @@ def test_classified_only_refuses_a_reference_that_classifies_nothing(monkeypatch
         taxonomy=(_SILVA, _lineage([("QF1", None)])),
         rc=1,
     )
-    assert "is its taxonomy loaded" in capsys.readouterr().err
+    assert "classifies none of this table's 1 feature(s)" in capsys.readouterr().err
+    assert not out.exists()
+
+
+def test_an_unsequenced_feature_is_refused_even_where_classified_only_would_drop_it(
+    monkeypatch, tmp_path, capsys
+):
+    """QF2 has no sequence and no lineage: --classified-only would drop it, but the
+    sequence check runs first, so the answer is refused rather than quietly narrowed."""
+    out, _ = _run(
+        monkeypatch,
+        tmp_path,
+        _values([("QM1", "QF1", 5.0), ("QM1", "QF2", 1.0)]),
+        _features([("QF1", "ACGT")]),
+        ["--taxonomy", "silva", "2024.09", "--classified-only"],
+        taxonomy=(_SILVA, _lineage([("QF1", "Bacteria"), ("QF2", None)])),
+        rc=1,
+    )
+    assert "no sequence row" in capsys.readouterr().err
     assert not out.exists()

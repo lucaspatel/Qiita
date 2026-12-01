@@ -1,13 +1,14 @@
 """The stored-value feature table's COO: public names only, nothing densified. The
 fixture runs are amplicon."""
 
+import contextlib
+import dataclasses
 import hashlib
-import io
-import zipfile
 
 import pyarrow as pa
 import pytest
 from qiita_common.auth_constants import MAX_NAME_LENGTH, MAX_VERSION_LENGTH
+from qiita_common.feature_table_stream import read_feature_table
 from qiita_common.models.feature_table import FeatureTableSample
 from qiita_common.models.reference import ReferenceHandle
 from qiita_common.taxonomy import RANK_COLUMNS
@@ -16,16 +17,45 @@ from qiita_control_plane.stored_feature_table import (
     SOURCES,
     Cohort,
     ProcessedSample,
-    build_features,
-    build_taxonomy,
-    build_values,
-    pack_feature_table,
-    unpack_feature_table,
+    ReadSkewError,
+    StagedTable,
+    StoredDataError,
 )
 
 
+def _reader(table: pa.Table) -> pa.RecordBatchReader:
+    return pa.RecordBatchReader.from_batches(table.schema, table.to_batches())
+
+
+def stream(cohort, values, sequences, labels) -> bytes:
+    """The answer's bytes, as the route streams them."""
+    staged = StagedTable(cohort)
+    try:
+        staged.read(_reader(values), _reader(sequences))
+        staged.relabel(labels)
+    except BaseException:
+        staged.close()
+        raise
+    return b"".join(staged.chunks())
+
+
 def build_coo(cohort, values, sequences, labels):
-    return build_values(cohort, values, labels), build_features(cohort, sequences, labels)
+    """The stream's values `(sample, feature, value)` and its distinct features."""
+    _, rows = read_feature_table(stream(cohort, values, sequences, labels))
+    features = rows.select(["feature", "sequence", "length", "md5"]).cast(
+        pa.schema(
+            [
+                ("feature", pa.string()),
+                ("sequence", pa.string()),
+                ("length", pa.int32()),
+                ("md5", pa.string()),
+            ]
+        )
+    )
+    distinct = {tuple(r.values()): r for r in features.to_pylist()}.values()
+    return rows.select(["sample", "feature", "value"]), pa.Table.from_pylist(
+        list(distinct), schema=features.schema
+    )
 
 
 def _cohort(*names):
@@ -61,7 +91,6 @@ def _sequences(rows):
     return pa.table(
         {
             "feature_idx": pa.array([r[0] for r in rows], pa.int64()),
-            "sequence_hash": pa.array([md5(r[1]) for r in rows], pa.string()),
             "sequence_length_bp": pa.array([len(r[1]) for r in rows], pa.int64()),
             "sequence": pa.array([r[1] for r in rows], pa.string()),
         }
@@ -108,19 +137,42 @@ def test_no_internal_identifier_reaches_the_output():
         _sequences([(10, "ACGT")]),
         _labels([(10, "QF10")]),
     )
-    assert table.column_names == ["sample", "feature", "value"]
-    assert features.column_names == ["feature", "sequence", "length", "md5"]
-    # Names travel once, as dictionaries; rows carry codes.
-    assert all(pa.types.is_dictionary(table.schema.field(c).type) for c in ("sample", "feature"))
+    _, rows = read_feature_table(
+        stream(
+            _cohort("QM1"),
+            _membership([(1, 10, 5)]),
+            _sequences([(10, "ACGT")]),
+            _labels([(10, "QF10")]),
+        )
+    )
+    assert rows.schema.names == ["sample", "feature", "value", "sequence", "length", "md5"]
+    # Names, sequences and md5s travel as dictionaries; rows carry codes.
+    assert all(
+        pa.types.is_dictionary(rows.schema.field(c).type)
+        for c in ("sample", "feature", "sequence", "md5")
+    )
 
 
-def test_a_value_of_an_unnamed_sample_is_refused():
-    # The shared relabel refuses it: the value's sample has no label, so it would carry a
-    # NULL sample_id — the same check the OGU table runs, not a second one.
-    with pytest.raises(ValueError, match="processed sample with no public handle"):
+def test_a_value_of_a_prep_sample_outside_the_cohort_is_dropped():
+    # The data plane filters runs and prep_samples as independent lists, so a row for a
+    # pair the cohort does not hold can arrive; it is dropped before the relabel, and the
+    # cohort's own values are kept.
+    values, _ = build_coo(
+        _cohort("QM1"),
+        _membership([(1, 10, 3), (2, 10, 5)]),
+        _sequences([(10, "ACGT")]),
+        _labels([(10, "QF10")]),
+    )
+    assert values.column("sample").to_pylist() == ["QM1"]
+    assert values.column("value").to_pylist() == [3.0]
+
+
+def test_a_repeated_value_is_refused_not_summed():
+    # One value per (processed sample, feature): a repeat would double a count silently.
+    with pytest.raises(ValueError, match="repeat a processed sample and feature"):
         build_coo(
             _cohort("QM1"),
-            _membership([(2, 10, 5)]),
+            _membership([(1, 10, 3), (1, 10, 3)]),
             _sequences([(10, "ACGT")]),
             _labels([(10, "QF10")]),
         )
@@ -138,101 +190,64 @@ def test_a_feature_without_a_handle_is_refused():
         )
 
 
-def test_the_table_round_trips_through_one_body():
-    cohort = _cohort("QM1")
-    values, features = build_coo(
-        cohort,
-        _membership([(1, 10, 5)]),
-        _sequences([(10, "ACGT")]),
-        _labels([(10, "QF10")]),
-    )
-    answer = unpack_feature_table(pack_feature_table(cohort, values, features))
-    assert answer.samples.method == "amplicon"
-    assert answer.samples.parameters == {"trim": 150, "orient_primer": False}
-    assert [s.export_id for s in answer.samples.samples] == ["QM1"]
-    assert answer.values.equals(values)
-    assert answer.features.equals(features)
-    # No taxonomy was asked for, so the answer carries none and names no reference.
-    assert answer.taxonomy is None
-    assert answer.samples.taxonomy is None
-
-
-def test_a_taxonomy_travels_with_the_reference_that_classified_it():
-    cohort = _cohort("QM1")
-    values, features = build_coo(
-        cohort,
-        _membership([(1, 10, 5)]),
-        _sequences([(10, "ACGT")]),
-        _labels([(10, "QF10")]),
-    )
-    taxonomy = build_taxonomy(
-        _labels([(10, "QF10")]),
-        _taxonomy([(10, "Bacteria", None, None, None, None, None, None, None)]),
-    )
-    reference = ReferenceHandle(name="a-reference", version="1.0")
-    answer = unpack_feature_table(
-        pack_feature_table(cohort, values, features, taxonomy=(reference, taxonomy))
-    )
-    assert answer.samples.taxonomy == reference
-    assert answer.taxonomy.equals(taxonomy)
-
-
-def test_a_body_without_every_part_is_refused():
-    sink = io.BytesIO()
-    with zipfile.ZipFile(sink, "w") as zf:
-        zf.writestr("samples.json", "{}")
-    with pytest.raises(ValueError, match="values.arrows"):
-        unpack_feature_table(sink.getvalue())
-
-
-def _taxonomy(rows):
-    """A reference_taxonomy answer: (feature_idx, <unprefixed ranks>)."""
-    cols = {"feature_idx": pa.array([r[0] for r in rows], pa.int64())}
-    for i, rank in enumerate(RANK_COLUMNS, start=1):
-        cols[rank] = pa.array([r[i] for r in rows], pa.string())
-    return pa.table(cols)
-
-
-def test_taxonomy_keys_each_feature_by_handle_and_restores_rank_prefixes():
-    table = build_taxonomy(
-        _labels([(10, "QF10")]),
-        _taxonomy([(10, "Bacteria", "Bacillota", None, None, None, None, None, None)]),
-    )
-    assert table.column_names == ["feature", *RANK_COLUMNS]
-    row = table.to_pylist()[0]
-    assert row["feature"] == "QF10"
-    # Prefixes restored; an unresolved rank stays NULL, not a bare "c__".
-    assert row["domain"] == "d__Bacteria"
-    assert row["phylum"] == "p__Bacillota"
-    assert row["class"] is None
-
-
-def test_taxonomy_keeps_a_feature_the_reference_does_not_classify():
-    # A feature (20) with no taxonomy row survives with all-NULL ranks: the query is a
-    # lookup, not a filter.
-    table = build_taxonomy(
-        _labels([(10, "QF10"), (20, "QF20")]),
-        _taxonomy([(10, "Bacteria", None, None, None, None, None, None, None)]),
-    )
-    rows = {r["feature"]: r for r in table.to_pylist()}
-    assert rows["QF20"]["domain"] is None
-    assert rows["QF10"]["domain"] == "d__Bacteria"
-
-
-def test_a_reference_with_two_rows_for_one_feature_is_refused():
-    # With no representative reduction on this axis, a duplicate row would fan the
-    # feature into two answer rows with disagreeing lineages, so it fails loud as the
-    # genome axis does.
-    with pytest.raises(ValueError, match="more than one row"):
-        build_taxonomy(
+def test_the_columns_ride_in_the_schema_metadata():
+    """The table's columns arrive before the first row, and a processed sample with no
+    values (QM2) is still a column."""
+    samples, rows = read_feature_table(
+        stream(
+            _cohort("QM1", "QM2"),
+            _membership([(1, 10, 5)]),
+            _sequences([(10, "ACGT")]),
             _labels([(10, "QF10")]),
-            _taxonomy(
-                [
-                    (10, "Bacteria", None, None, None, None, None, None, None),
-                    (10, "Archaea", None, None, None, None, None, None, None),
-                ]
-            ),
         )
+    )
+    assert samples.method == "amplicon"
+    assert samples.parameters == {"trim": 150, "orient_primer": False}
+    assert [s.export_id for s in samples.samples] == ["QM1", "QM2"]
+    assert rows.column("sample").to_pylist() == ["QM1"]
+
+
+def test_a_value_whose_feature_the_sequences_read_missed_is_a_read_skew():
+    # The values and sequences are two reads; a feature in one and not the other means
+    # the lake changed between them, which a retry reads again.
+    with pytest.raises(ReadSkewError, match="no sequence row"):
+        stream(
+            _cohort("QM1"),
+            _membership([(1, 10, 5)]),
+            _sequences([]),
+            _labels([(10, "QF10")]),
+        )
+
+
+def test_a_feature_with_two_sequence_rows_is_a_stored_data_fault_not_a_read_skew():
+    # A retry would fail the same way, so it is not answered as one.
+    with pytest.raises(StoredDataError, match="more than one sequence row"):
+        stream(
+            _cohort("QM1"),
+            _membership([(1, 10, 5)]),
+            _sequences([(10, "ACGT"), (10, "ACGT")]),
+            _labels([(10, "QF10")]),
+        )
+
+
+def test_only_the_tables_features_are_named_and_carried():
+    """The sequences read is scoped by runs and prep_samples as independent lists, so it
+    can return a feature no cohort value names (20, held by a pair outside the cohort).
+    That feature is neither minted nor carried in the stream's dictionaries."""
+    staged = StagedTable(_cohort("QM1"))
+    try:
+        to_name = staged.read(
+            _reader(_membership([(1, 10, 5), (2, 20, 7)])),
+            _reader(_sequences([(10, "ACGT"), (20, "TTTT")])),
+        )
+        assert to_name == [10]
+        staged.relabel(_labels([(10, "QF10")]))
+        body = b"".join(staged.chunks())
+    except BaseException:
+        staged.close()
+        raise
+    _, rows = read_feature_table(body)
+    assert rows.column("sequence").chunk(0).dictionary.to_pylist() == ["ACGT"]
 
 
 async def test_features_are_named_by_the_methods_own_mint():
@@ -249,14 +264,89 @@ async def test_features_are_named_by_the_methods_own_mint():
         return {f: f"QF{f}" for f in feature_idx}
 
     source = dataclasses.replace(SOURCES["amplicon"], mint=mint)
-    labels = await mint_feature_labels(
-        None, source=source, created_by_idx=5, features=pa.table({"feature_idx": [9, 3, 9]})
-    )
+    labels = await mint_feature_labels(None, source=source, created_by_idx=5, feature_idx=[3, 9])
     assert asked == [([3, 9], 5)]
     assert labels.to_pylist() == [
         {"feature_idx": 3, "export_feature_id": "QF3"},
         {"feature_idx": 9, "export_feature_id": "QF9"},
     ]
+
+
+def _taxonomy(rows):
+    """A reference_taxonomy answer: (feature_idx, <unprefixed ranks>)."""
+    cols = {"feature_idx": pa.array([r[0] for r in rows], pa.int64())}
+    for i, rank in enumerate(RANK_COLUMNS, start=1):
+        cols[rank] = pa.array([r[i] for r in rows], pa.string())
+    return pa.table(cols)
+
+
+def classified(membership, sequences, labels, taxonomy, *names):
+    """The stream for a cohort named `names`, under a reference whose lineage is
+    `taxonomy` (a table, or a list of them read as successive chunks), as the route
+    streams it."""
+    taxonomy = taxonomy if isinstance(taxonomy, list) else [taxonomy]
+    cohort = dataclasses.replace(
+        _cohort(*names), taxonomy=ReferenceHandle(name="a-reference", version="1.0")
+    )
+    staged = StagedTable(cohort)
+    try:
+        staged.read(_reader(membership), _reader(sequences))
+        staged.read_taxonomy(contextlib.nullcontext(_reader(t)) for t in taxonomy)
+        staged.relabel(labels)
+    except BaseException:
+        staged.close()
+        raise
+    return read_feature_table(b"".join(staged.chunks()))
+
+
+def test_each_row_carries_its_features_lineage_with_rank_prefixes_restored():
+    samples, rows = classified(
+        _membership([(1, 10, 5)]),
+        _sequences([(10, "ACGT")]),
+        _labels([(10, "QF10")]),
+        _taxonomy([(10, "Bacteria", "Bacillota", None, None, None, None, None, None)]),
+        "QM1",
+    )
+    assert samples.taxonomy == ReferenceHandle(name="a-reference", version="1.0")
+    row = rows.to_pylist()[0]
+    assert row["feature"] == "QF10"
+    # Prefixes restored; an unresolved rank stays NULL, not a bare "c__".
+    assert row["domain"] == "d__Bacteria"
+    assert row["phylum"] == "p__Bacillota"
+    assert row["class"] is None
+
+
+def test_a_feature_the_reference_does_not_classify_keeps_its_rows():
+    # A feature (20) with no taxonomy row survives with all-NULL ranks: the lineage is
+    # joined to the table's features, never used to filter them.
+    _, rows = classified(
+        _membership([(1, 10, 5), (1, 20, 2)]),
+        _sequences([(10, "ACGT"), (20, "TTTT")]),
+        _labels([(10, "QF10"), (20, "QF20")]),
+        _taxonomy([(10, "Bacteria", None, None, None, None, None, None, None)]),
+        "QM1",
+    )
+    by_feature = {r["feature"]: r for r in rows.to_pylist()}
+    assert by_feature["QF20"]["domain"] is None
+    assert by_feature["QF10"]["domain"] == "d__Bacteria"
+
+
+def test_a_reference_with_two_rows_for_one_feature_is_a_stored_data_fault():
+    # Two rows would fan the feature into disagreeing lineages, so it fails loud, as the
+    # genome axis does, and before anything is minted.
+    with pytest.raises(StoredDataError, match="more than one row"):
+        classified(
+            _membership([(1, 10, 5)]),
+            _sequences([(10, "ACGT")]),
+            _labels([(10, "QF10")]),
+            _taxonomy(
+                [
+                    (10, "Bacteria", None, None, None, None, None, None, None),
+                    (10, "Archaea", None, None, None, None, None, None, None),
+                ]
+            ),
+            "QM1",
+        )
 
 
 @pytest.mark.parametrize(
@@ -269,3 +359,32 @@ def test_a_reference_handle_is_bounded_like_the_reference_it_names(field, cap):
     assert getattr(ReferenceHandle(**{**handle, field: "x" * cap}), field) == "x" * cap
     with pytest.raises(ValidationError):
         ReferenceHandle(**{**handle, field: "x" * (cap + 1)})
+
+
+def test_a_lineage_read_in_chunks_is_one_lineage():
+    _, rows = classified(
+        _membership([(1, 10, 5), (1, 20, 2)]),
+        _sequences([(10, "ACGT"), (20, "TTTT")]),
+        _labels([(10, "QF10"), (20, "QF20")]),
+        [
+            _taxonomy([(10, "Bacteria", None, None, None, None, None, None, None)]),
+            _taxonomy([(20, "Archaea", None, None, None, None, None, None, None)]),
+        ],
+        "QM1",
+    )
+    assert {r["feature"]: r["domain"] for r in rows.to_pylist()} == {
+        "QF10": "d__Bacteria",
+        "QF20": "d__Archaea",
+    }
+
+
+def test_a_feature_repeated_across_chunks_is_refused():
+    row = (10, "Bacteria", None, None, None, None, None, None, None)
+    with pytest.raises(StoredDataError, match="more than one row"):
+        classified(
+            _membership([(1, 10, 5)]),
+            _sequences([(10, "ACGT")]),
+            _labels([(10, "QF10")]),
+            [_taxonomy([row]), _taxonomy([row])],
+            "QM1",
+        )

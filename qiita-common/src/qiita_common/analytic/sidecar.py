@@ -87,13 +87,20 @@ def taxonomy_table_sql(source: str) -> str:
     """Materialize the streamed per-feature taxonomy into `TAXONOMY_TABLE`.
 
     `source` is the caller's stream relation. Projected to `feature_idx` plus the eight
-    ranks: the stream also carries `reference_idx` and `ncbi_taxon_id`, and holding a
-    whole reference's worth of columns nothing reads is the kind of cost that grows with
-    one row per feature of the reference.
+    ranks: the stream also carries `reference_idx` and `ncbi_taxon_id`, which nothing
+    reads, and holding them costs a column per row the read returns.
     """
-    return (
-        f"CREATE TABLE {TAXONOMY_TABLE} AS SELECT feature_idx, {rank_columns_sql()} FROM {source}"
-    )
+    return f"CREATE TABLE {TAXONOMY_TABLE} AS {_taxonomy_projection(source)}"
+
+
+def taxonomy_append_sql(source: str) -> str:
+    """Add a further read of the taxonomy to `TAXONOMY_TABLE` (`taxonomy_table_sql`
+    created it), projected the same way."""
+    return f"INSERT INTO {TAXONOMY_TABLE} {_taxonomy_projection(source)}"
+
+
+def _taxonomy_projection(source: str) -> str:
+    return f"SELECT feature_idx, {rank_columns_sql()} FROM {source}"
 
 
 def taxonomy_sidecar_sql() -> str:
@@ -116,7 +123,7 @@ def taxonomy_sidecar_sql() -> str:
 
 
 def feature_taxonomy_sidecar_sql() -> str:
-    """The feature-axis twin of `taxonomy_sidecar_sql`: one row per labelled feature,
+    """The feature-axis twin of `taxonomy_sidecar_sql`: one row per labeled feature,
     carrying its own ranks.
 
     No genome-representative reduction: on this axis the feature is the taxonomic unit, so
@@ -145,12 +152,16 @@ class TaxonomyClearance:
     rows: int
 
 
-def taxonomy_diagnostics_sql() -> str:
+def taxonomy_diagnostics_sql(
+    published: str = GENOME_LABEL_TABLE, repeated: str | None = None
+) -> str:
     """One row for `check_taxonomy_diagnostics`, over the sidecar and the label set it
-    must match."""
+    must match: `published`, one row per published feature (the genome labels by
+    default), and `repeated`, a query counting the taxonomy's rows beyond one per
+    feature (`repeated_features_sql` by default)."""
     return (
-        f"SELECT (SELECT count(*) FROM {GENOME_LABEL_TABLE}) AS published_rows, "
-        f"({repeated_features_sql()}) AS repeated_features, "
+        f"SELECT (SELECT count(*) FROM {published}) AS published_rows, "
+        f"({repeated or repeated_features_sql()}) AS repeated_features, "
         f"count(*) AS taxonomy_rows, "
         f"count(DISTINCT feature_id) AS taxonomy_feature_ids, "
         f"count(*) FILTER (WHERE feature_id IS NULL) AS unnamed_rows "
@@ -159,14 +170,13 @@ def taxonomy_diagnostics_sql() -> str:
 
 
 def repeated_features_sql() -> str:
-    """How many rows `TAXONOMY_TABLE` holds beyond one per feature, for
-    `refuse_repeated_features`."""
+    """How many rows `TAXONOMY_TABLE` holds beyond one per feature."""
     return f"SELECT count(*) - count(DISTINCT feature_idx) FROM {TAXONOMY_TABLE}"
 
 
 def refuse_repeated_features(repeated_features: int) -> None:
     """Refuse a taxonomy that holds more than one row for some feature: a malformed
-    reference, on either axis."""
+    reference."""
     if repeated_features:
         raise ValueError(
             f"this reference's taxonomy holds more than one row for {repeated_features} "
@@ -226,11 +236,11 @@ def phylogeny_table_sql(source: str) -> str:
 
     **A tip's own name is dropped on the way in.** Nothing downstream reads it — the
     shear renames every tip from the mint, and an unpublished one is left nameless — and
-    on a large reference the tip labels are most of the tree: in a tree of about 660k
-    nodes they are half the nodes and the bulk of 407 MB of Newick, held for the length
-    of the run for nothing. It also
-    makes the promise that no reference-internal FASTA header can reach a published file
-    structural rather than a property of one CASE expression downstream.
+    on a large reference the tip labels are most of the tree: in the Greengenes2 backbone
+    (about 660k nodes, measured) they are half the nodes and the bulk of 407 MB of Newick,
+    held for the length of the run for nothing. It also makes the promise that no
+    reference-internal FASTA header can reach a published file structural rather than a
+    property of one CASE expression downstream.
     """
     projection = ", ".join(
         "CASE WHEN is_tip THEN NULL ELSE name END AS name" if column == "name" else column
@@ -460,17 +470,24 @@ class SequencesClearance:
     rows: int
 
 
-def sequences_diagnostics_sql() -> str:
-    """One row for `check_sequences_diagnostics`, over the published table and
-    `FEATURE_SEQUENCE_TABLE`."""
+def sequences_diagnostics_sql(
+    table: str = LABELLED_RELATION,
+    table_key: str = "feature_id",
+    sequences: str = FEATURE_SEQUENCE_TABLE,
+    sequences_key: str = "feature",
+) -> str:
+    """One row for `check_sequences_diagnostics`, over a table's features (`table_key` in
+    `table`) and their sequence rows (`sequences_key` in `sequences`): the published
+    table and `FEATURE_SEQUENCE_TABLE` by default, or the same pair under internal keys
+    before the table is relabeled."""
     return (
-        f"SELECT (SELECT count(DISTINCT feature_id) FROM {LABELLED_RELATION}) AS features, "
-        f"(SELECT count(DISTINCT feature_id) FROM {LABELLED_RELATION} l "
-        f"  ANTI JOIN {FEATURE_SEQUENCE_TABLE} s ON s.feature = l.feature_id) "
+        f"SELECT (SELECT count(DISTINCT {table_key}) FROM {table}) AS features, "
+        f"(SELECT count(DISTINCT t.{table_key}) FROM {table} t "
+        f"  ANTI JOIN {sequences} s ON s.{sequences_key} = t.{table_key}) "
         f"  AS unsequenced_features, "
-        f"(SELECT count(*) FROM (SELECT s.feature FROM {FEATURE_SEQUENCE_TABLE} s "
-        f"  SEMI JOIN {LABELLED_RELATION} l ON l.feature_id = s.feature "
-        f"  GROUP BY s.feature HAVING count(*) > 1)) AS repeated_features"
+        f"(SELECT count(*) FROM (SELECT s.{sequences_key} FROM {sequences} s "
+        f"  SEMI JOIN {table} t ON t.{table_key} = s.{sequences_key} "
+        f"  GROUP BY s.{sequences_key} HAVING count(*) > 1)) AS repeated_features"
     )
 
 

@@ -41,7 +41,10 @@ re-run by the runner when a workflow `action:` entry made it, or answered with a
 502 when a REST route did, and a refused
 upload reaches a person — both DoPut clients are the user-facing CLIs
 (`qiita reference load`, `qiita submit-reads`), which classify nothing and print
-the message. The
+the message. When the runner re-runs a step or an `action:` entry the data plane
+refused as busy, it waits between attempts without spending the ticket's retries
+(`_DATA_PLANE_BUSY_RETRY_WINDOW_SECONDS` in
+[`runner/_workflow.py`](../../qiita-control-plane/src/qiita_control_plane/runner/_workflow.py)). The
 same classification covers the data plane's other recoverable failures — it
 could not open a connection, a catalog write lost a serialization race, a signing
 token aged out — from one shared module
@@ -430,11 +433,13 @@ is one. The request names a method, its parameters and a cohort, never a run; th
 control plane chooses the method's matching runs. Because nothing has to be computed
 over the cohort, it reads the values over Flight, relabels them in its own DuckDB
 through the same `qiita_common.analytic` relabel the client-side table uses
-(`ft.FEATURE_AXIS` here, `ft.GENOME_AXIS` there), and answers one zip of the columns
-(JSON) and the values and features (Arrow IPC), with each feature's lineage when the
-request names a reference. Authorization and the identifier mints are the ones described
-above, and the values ticket is scoped to the cohort; the lineage ticket is scoped to the
-reference and the table's features. The CLI writes the bundle with `feature-table
+(`ft.FEATURE_AXIS` here, `ft.GENOME_AXIS` there), and answers one Arrow IPC stream: a
+row per value carrying its feature's sequence and md5 and, when the request names a
+reference, its lineage under it, with the columns (JSON) and the row count in the
+schema's metadata (`qiita_common.feature_table_stream` says how a reader knows it is
+whole). Authorization and the identifier mints are the ones described above, and the
+values ticket is scoped to the cohort; the lineage ticket is scoped to the reference and
+the table's features. The CLI writes the bundle, BIOM included, with `feature-table
 build`'s writer. Narrowing the table by that lineage (`--classified-only`) happens on the
-caller's machine, from the table it downloaded, so the server never computes a filtered
-table.
+caller's machine, from the table it downloaded: the answer is the cohort's whole table,
+and which features to keep is a choice that the caller can change without asking again.

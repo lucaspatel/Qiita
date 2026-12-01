@@ -1,16 +1,10 @@
 """A feature table of stored values over REST: `POST /feature-table`.
 
 The body (`FeatureTableRequest`) names a method, its parameters, and a study or a list
-of biosamples, each by any of its identifiers; the answer is one zip (`pack_feature_table`) of:
-
-  * the table's columns as JSON: each processed sample's QM (its column name) and its
-    biosample's public name (to join to metadata); with the method, what its values
-    are, and the settings its runs share;
-  * the values, sparse COO `(sample, feature, value)`, as an Arrow IPC stream;
-  * the features, `(feature, sequence, length, md5)` for every feature the values
-    name, as an Arrow IPC stream;
-  * when the request names a reference (`taxonomy`), each of those features' lineage
-    under it, `(feature, <ranks>)`, as an Arrow IPC stream.
+of biosamples, each by any of its identifiers; the answer is one Arrow IPC stream
+(`qiita_common.feature_table_stream`, which says what it carries and how a reader knows
+it is whole), streamed as it is written. Every refusal comes before the first byte: the
+response is built only after the reads are staged, checked and relabeled.
 
 What a feature table is, which runs answer it, and why COO, is in
 `stored_feature_table`. Arrow IPC keeps the same columnar rows a Flight reader gets.
@@ -21,46 +15,48 @@ data plane serves exactly the cohort the ticket carries, so that gate is the
 authorization boundary.
 """
 
-import asyncio
+import logging
 
 import asyncpg
-import pyarrow as pa
 import pyarrow.flight as flight
 from fastapi import APIRouter, Depends, HTTPException
-from fastapi.responses import Response
+from fastapi.responses import StreamingResponse
 from qiita_common.api_paths import PATH_FEATURE_TABLE_PREFIX, PATH_FEATURE_TABLE_ROOT
 from qiita_common.auth_constants import Scope
+from qiita_common.feature_table_stream import FEATURE_TABLE_MEDIA_TYPE
 from qiita_common.flight_stream import StreamRowCountMismatch
 from qiita_common.models.feature_table import FeatureTableRequest
+from qiita_common.models.reference import ReferenceHandle
+from qiita_common.models.step import MAX_DOGET_FEATURE_IDX
 
 from ..auth.guards import (
     COHORT_MIN_TIER,
+    check_scope,
     require_caller_has_tier_on_all_studies,
     require_complete_profile,
     require_scope,
 )
 from ..auth.principal import HumanUser, Principal
 from ..deps import get_data_plane_url, get_db_pool, get_flight_signing_key
+from ..miint import run_on_connection
+from ..repositories.exported_feature import IncompleteMintError
 from ..stored_feature_table import (
-    FEATURE_TABLE_MEDIA_TYPE,
-    TAXONOMY_SCHEMA,
     Cohort,
     CohortError,
-    build_features,
-    build_taxonomy,
-    build_values,
-    fetch_table,
-    fetch_taxonomy,
+    ReadSkewError,
+    StagedTable,
+    StoredDataError,
     mint_feature_labels,
-    pack_feature_table,
+    open_table,
+    open_taxonomy,
     resolve_cohort,
-    resolve_reference,
     resolve_scope,
     source_of,
 )
-from ._helpers import authorize_prep_sample_cohort
+from ._helpers import authorize_prep_sample_cohort, require_servable_reference
 
 router = APIRouter(prefix=PATH_FEATURE_TABLE_PREFIX, tags=["feature-table"])
+_log = logging.getLogger(__name__)
 
 
 async def _authorized_cohort(
@@ -71,7 +67,10 @@ async def _authorized_cohort(
     # prep_samples it spans), so a caller who may not read it is refused first. A study
     # is authorized by its tier, then its resolved prep_samples, because one may also be
     # linked to a study the caller cannot read. Which study or biosamples a value names
-    # is answered before any of that, as the study and biosample lookups answer it.
+    # is answered before any of that, as the study and biosample lookups answer it, so
+    # it needs the scope those lookups need: a token without it would otherwise learn
+    # here which values exist (404) and which it may not read (403).
+    check_scope(caller, Scope.STUDY_READ if request.study is not None else Scope.BIOSAMPLE_READ)
     try:
         source = source_of(request)
         scope = await resolve_scope(pool, request)
@@ -96,24 +95,76 @@ async def _authorized_cohort(
     return cohort
 
 
-async def _read(cohort: Cohort, table: str, data_plane_url: str, signing_key: bytes) -> pa.Table:
-    try:
-        return await asyncio.to_thread(
-            lambda: fetch_table(
+def _stage(
+    staged: StagedTable, reference_idx: int | None, data_plane_url: str, signing_key: bytes
+) -> list[int]:
+    """Read the cohort's values and sequences into `staged`, and the named reference's
+    lineage for their features; return the features that the mint must name."""
+    cohort = staged.cohort
+
+    def opened(table: str):
+        return open_table(
+            data_plane_url=data_plane_url, signing_key=signing_key, cohort=cohort, table=table
+        )
+
+    with (
+        opened(cohort.source.values_table) as values,
+        opened(cohort.source.sequences_table) as sequences,
+    ):
+        features = staged.read(values, sequences)
+    # One read per chunk of features, each within the cap every feature-scoped ticket
+    # takes; a table with no features reads none, since a ticket cannot name no features.
+    if reference_idx is not None:
+        staged.read_taxonomy(
+            open_taxonomy(
                 data_plane_url=data_plane_url,
                 signing_key=signing_key,
-                cohort=cohort,
-                table=table,
+                reference_idx=reference_idx,
+                feature_idxs=features[i : i + MAX_DOGET_FEATURE_IDX],
             )
+            for i in range(0, len(features), MAX_DOGET_FEATURE_IDX)
         )
-    except (flight.FlightError, StreamRowCountMismatch) as exc:
+    return features
+
+
+# The reference kinds that carry a taxonomy keyed by feature: a sequence reference's own,
+# and a taxonomy authority's (NCBI, GTDB, …). An allowlist, so a kind added later is
+# refused until someone says it classifies.
+_CLASSIFYING_KINDS = ("sequence_reference", "taxonomy_authority")
+
+
+async def _classifying_reference(pool: asyncpg.Pool, handle: ReferenceHandle) -> int:
+    """The `reference_idx` of the reference that `handle` names, refused unless its data
+    is servable (`require_servable_reference`) and it carries a taxonomy: its kind is in
+    `_CLASSIFYING_KINDS`, and it is not a host reference, which is used to remove host
+    reads and has no taxonomy. A sharded reference that is still `indexing` is served:
+    its taxonomy was loaded before its shard indexes started building."""
+    row = await pool.fetchrow(
+        "SELECT reference_idx, status, kind, is_host FROM qiita.reference"
+        " WHERE name = $1 AND version = $2",
+        handle.name,
+        handle.version,
+    )
+    if row is None:
         raise HTTPException(
-            status_code=502,
-            detail=f"data plane read of the {cohort.source.method} runs failed: {exc}",
-        ) from exc
+            status_code=404, detail=f"no reference named ({handle.name!r}, {handle.version!r})"
+        )
+    require_servable_reference(row["status"])
+    if row["kind"] not in _CLASSIFYING_KINDS or row["is_host"]:
+        what = "a host reference" if row["is_host"] else f"a {row['kind']!r} reference"
+        raise HTTPException(
+            status_code=409,
+            detail=f"reference ({handle.name!r}, {handle.version!r}) is {what}, which"
+            " classifies nothing",
+        )
+    return row["reference_idx"]
 
 
-@router.post(PATH_FEATURE_TABLE_ROOT, response_class=Response)
+@router.post(
+    PATH_FEATURE_TABLE_ROOT,
+    response_class=StreamingResponse,
+    responses={200: {"content": {FEATURE_TABLE_MEDIA_TYPE: {}}}},
+)
 async def feature_table(
     request: FeatureTableRequest,
     pool: asyncpg.Pool = Depends(get_db_pool),
@@ -121,66 +172,57 @@ async def feature_table(
     data_plane_url: str = Depends(get_data_plane_url),
     caller: HumanUser = Depends(require_complete_profile),
     _scope: Principal = Depends(require_scope(Scope.PREP_SAMPLE_READ)),
-) -> Response:
+) -> StreamingResponse:
     """The cohort's feature table: its columns, values and features, and each feature's
-    lineage when the request names a reference, in one answer."""
+    lineage when the request names a reference, as one stream."""
     cohort = await _authorized_cohort(pool, caller, request)
     reference_idx = None
     if request.taxonomy is not None:
-        # Before any read: a reference that cannot classify refuses the whole request.
-        try:
-            reference_idx = await resolve_reference(pool, request.taxonomy)
-        except CohortError as exc:
-            raise HTTPException(status_code=exc.status, detail=exc.detail) from exc
-    values, sequences = await asyncio.gather(
-        _read(cohort, cohort.source.values_table, data_plane_url, signing_key),
-        _read(cohort, cohort.source.sequences_table, data_plane_url, signing_key),
-    )
-    labels = await mint_feature_labels(
-        pool, source=cohort.source, created_by_idx=caller.principal_idx, features=values
-    )
-    reference_taxonomy = None
-    # A table with no features has an empty taxonomy, unread: the data plane refuses a
-    # ticket with an empty feature list.
-    if request.taxonomy is not None and labels.num_rows:
-        reference_taxonomy = await _read_taxonomy(
-            labels, reference_idx, data_plane_url, signing_key
-        )
-
-    def build() -> bytes:
-        taxonomy = None
-        if request.taxonomy is not None:
-            lineage = (
-                TAXONOMY_SCHEMA.empty_table()
-                if reference_taxonomy is None
-                else build_taxonomy(labels, reference_taxonomy)
-            )
-            taxonomy = (request.taxonomy, lineage)
-        return pack_feature_table(
-            cohort,
-            build_values(cohort, values, labels),
-            build_features(cohort, sequences, labels),
-            taxonomy=taxonomy,
-        )
-
-    body = await asyncio.to_thread(build)
-    return Response(body, media_type=FEATURE_TABLE_MEDIA_TYPE)
-
-
-async def _read_taxonomy(
-    labels: pa.Table, reference_idx: int, data_plane_url: str, signing_key: bytes
-) -> pa.Table:
-    """The reference's taxonomy rows for each labelled feature (`fetch_taxonomy`)."""
+        # Before any read: an unknown, unservable or unclassifying reference refuses the
+        # whole request.
+        reference_idx = await _classifying_reference(pool, request.taxonomy)
+    staged = StagedTable(cohort)
     try:
-        return await asyncio.to_thread(
-            lambda: fetch_taxonomy(
-                data_plane_url=data_plane_url,
-                signing_key=signing_key,
-                reference_idx=reference_idx,
-                feature_idxs=labels.column("feature_idx").to_pylist(),
+        try:
+            feature_idx = await run_on_connection(
+                staged.con, _stage, staged, reference_idx, data_plane_url, signing_key
             )
-        )
-    except (flight.FlightError, StreamRowCountMismatch) as exc:
+        except (flight.FlightError, StreamRowCountMismatch) as exc:
+            raise HTTPException(
+                status_code=502,
+                detail=f"data plane read of the {cohort.source.method} runs failed: {exc}",
+            ) from exc
+        except ReadSkewError as exc:
+            raise HTTPException(
+                status_code=502,
+                detail=f"the values and their sequences were read at different times ({exc});"
+                " retry the request, and report it if it persists.",
+            ) from exc
+        try:
+            labels = await mint_feature_labels(
+                pool,
+                source=cohort.source,
+                created_by_idx=caller.principal_idx,
+                feature_idx=feature_idx,
+            )
+        except IncompleteMintError as exc:
+            # A stored value names a feature with no qiita.feature row: the lake and the
+            # registry disagree, a server fault. The idxs go to the log, not the caller.
+            _log.error("feature table: no feature row for feature_idx %s", exc.feature_idx)
+            raise HTTPException(
+                status_code=500,
+                detail=f"{len(exc.feature_idx)} of the table's features have no feature"
+                " record to name them, so the table cannot be published; the server log"
+                " names them.",
+            ) from exc
+        await run_on_connection(staged.con, staged.relabel, labels)
+    except StoredDataError as exc:
+        staged.close()
         raise HTTPException(
-            status_code=502, detail=f"data plane read of the reference taxonomy failed: {exc}"
+            status_code=500,
+            detail=f"the stored {cohort.source.method} rows cannot make a table: {exc}",
         ) from exc
+    except BaseException:
+        staged.close()
+        raise
+    return StreamingResponse(staged.chunks(), media_type=FEATURE_TABLE_MEDIA_TYPE)
