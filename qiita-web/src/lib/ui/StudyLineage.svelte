@@ -827,9 +827,6 @@
         and {inputs.unreadable === 1 ? 'is' : 'are'} left out. Reload to try again.
       </Alert>
     {/if}
-    {#if !names}
-      <p class="px-4 py-3 text-xs text-gray-500 sm:px-6">Sample names appear once the study's samples have loaded.</p>
-    {/if}
     {#each groups as g (g.prep_protocol)}
       {@const L = layout(g)}
       {@const sel = selected[g.prep_protocol] ?? null}

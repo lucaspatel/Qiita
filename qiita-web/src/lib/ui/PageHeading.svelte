@@ -14,7 +14,7 @@
   }: { title: string; subtitle?: string; badge?: string; badgeTone?: BadgeTone; actions?: Snippet; children?: Snippet } = $props();
 </script>
 
-<div class="mb-6 flex items-end justify-between gap-3">
+<div class="mb-6 flex items-start justify-between gap-3">
   <div class="min-w-0 flex-1">
     <div class="flex items-center gap-3">
       <h1 class="text-2xl font-semibold tracking-tight break-words text-gray-900">{title}</h1>

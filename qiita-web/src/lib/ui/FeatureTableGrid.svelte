@@ -7,6 +7,7 @@
   // copying), with its handle, lineage and a copy button.
   import { downloadBiom } from '$lib/miint/biom';
   import type { FeatureTable } from '$lib/featureTable';
+  import Button from './Button.svelte';
   import CopyButton from './CopyButton.svelte';
   import Grid, { type Col } from './grid/Grid.svelte';
 
@@ -119,10 +120,9 @@
     {shown.length} sample{shown.length === 1 ? '' : 's'} × {view.order.length.toLocaleString()} features ·
     {table.s.length.toLocaleString()} observations · counts as delivered (not rarefied)
   </span>
-  <button
-    type="button"
-    class="ml-2 text-xs text-blue-600 hover:underline disabled:text-gray-400"
-    disabled={saving}
+  <Button
+    size="xs"
+    loading={saving}
     title={failed ?? undefined}
     onclick={async () => {
       saving = true;
@@ -134,7 +134,7 @@
       } finally {
         saving = false;
       }
-    }}>{saving ? 'Writing BIOM…' : failed ? 'BIOM failed (hover)' : 'Download BIOM'}</button
+    }}>{failed ? 'BIOM failed' : 'Download BIOM'}</Button
   >
 {/snippet}
 
