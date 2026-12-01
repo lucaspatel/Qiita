@@ -1,55 +1,34 @@
-import { tableFromArrays, tableToIPC } from 'apache-arrow';
-import { strToU8, zipSync } from 'fflate';
 import { describe, expect, it } from 'vitest';
 import { dropEmptySamples, keepFeatures, parseFeatureTable, richness } from './featureTable';
+import { featureTableAnswer } from './featureTable.fixture';
 
-const ipc = (cols: Parameters<typeof tableFromArrays>[0]) => tableToIPC(tableFromArrays(cols), 'stream');
+const SAMPLES = [
+  { export_id: 'QM1', biosample: 'SAMEA1' },
+  { export_id: 'QM2', biosample: 'QB7' },
+  { export_id: 'QM3', biosample: 'QB8' }
+];
+const GG2 = { name: 'gg2', version: '2024.09' };
 
-// An answer as `pack_feature_table` writes it: QM3 has no observation.
-function answer({ taxonomy = false } = {}) {
-  const parts: Record<string, Uint8Array> = {
-    'samples.json': strToU8(
-      JSON.stringify({
-        method: 'amplicon',
-        value_kind: 'count',
-        parameters: { trim: 150 },
-        taxonomy: taxonomy ? { name: 'gg2', version: '2024.09' } : null,
-        samples: [
-          { export_id: 'QM1', biosample: 'SAMEA1' },
-          { export_id: 'QM2', biosample: 'QB7' },
-          { export_id: 'QM3', biosample: 'QB8' }
-        ]
-      })
-    ),
-    'values.arrows': ipc({
-      sample: ['QM1', 'QM1', 'QM2'],
-      feature: ['QF1', 'QF2', 'QF2'],
-      value: Float64Array.from([5, 3, 9])
-    }),
-    'features.arrows': ipc({
-      feature: ['QF1', 'QF2'],
-      sequence: ['ACGT', 'TTGA'],
-      length: Int32Array.from([4, 4]),
-      md5: ['m1', 'm2']
-    })
-  };
-  if (taxonomy)
-    parts['taxonomy.arrows'] = ipc({
-      feature: ['QF1', 'QF2'],
-      domain: ['d__Bacteria', null],
-      phylum: ['p__Firmicutes', null],
-      class: [null, null],
-      order: [null, null],
-      family: [null, null],
-      genus: [null, null],
-      species: [null, null],
-      strain: [null, null]
-    });
-  return zipSync(parts);
+// An answer as the control plane streams it: QM3 has no observation.
+function answer({ taxonomy = false, stated }: { taxonomy?: boolean; stated?: number } = {}) {
+  const ranks = { QF1: { domain: 'd__Bacteria', phylum: 'p__Firmicutes' }, QF2: {} };
+  const row = (sample: string, feature: 'QF1' | 'QF2', value: number) => ({
+    sample,
+    feature,
+    value,
+    sequence: feature === 'QF1' ? 'ACGT' : 'TTGA',
+    md5: feature === 'QF1' ? 'm1' : 'm2',
+    ranks: ranks[feature]
+  });
+  return featureTableAnswer(
+    { parameters: { trim: 150 }, taxonomy: taxonomy ? GG2 : null, samples: SAMPLES },
+    [row('QM1', 'QF1', 5), row('QM1', 'QF2', 3), row('QM2', 'QF2', 9)],
+    stated
+  );
 }
 
 describe('parseFeatureTable', () => {
-  it('reads columns in sidecar order, keeping a column with no observation', () => {
+  it('reads columns in the metadata order, keeping a column with no observation', () => {
     const t = parseFeatureTable(answer());
     expect(t.samples).toEqual(['QM1', 'QM2', 'QM3']);
     expect(t.biosampleOf).toEqual({ QM1: 'SAMEA1', QM2: 'QB7', QM3: 'QB8' });
@@ -69,8 +48,12 @@ describe('parseFeatureTable', () => {
     expect(t.taxonomyOf.has('QF2')).toBe(false);
   });
 
-  it('refuses an answer missing a part', () => {
-    expect(() => parseFeatureTable(zipSync({ 'samples.json': strToU8('{}') }))).toThrow(/values\.arrows/);
+  it('refuses an answer without its columns', () => {
+    expect(() => parseFeatureTable(new Uint8Array([1, 2, 3]))).toThrow();
+  });
+
+  it('refuses an answer holding fewer rows than it states, as a cut stream does', () => {
+    expect(() => parseFeatureTable(answer({ stated: 4 }))).toThrow(/holds 3 rows but states 4/);
   });
 });
 

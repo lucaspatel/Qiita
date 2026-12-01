@@ -1,5 +1,4 @@
-import { tableFromArrays, tableToIPC } from 'apache-arrow';
-import { strToU8, zipSync } from 'fflate';
+import { featureTableAnswer } from '$lib/featureTable.fixture';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 import type { ApiResult } from '$lib/api';
 import type { FeatureTable } from '$lib/featureTable';
@@ -251,24 +250,13 @@ describe('studyTable', () => {
   const ref = { method: 'amplicon', parameters: { trim: 150 } };
   const featureTableKey = (study: string) =>
     `featureTable ${JSON.stringify({ method: 'amplicon', parameters: { trim: 150 }, study: { key: 'export_entity_id', value: study }, taxonomy: null })}`;
-  const ipc = (cols: Parameters<typeof tableFromArrays>[0]) => tableToIPC(tableFromArrays(cols), 'stream');
-  const zip = () =>
-    zipSync({
-      'samples.json': strToU8(
-        JSON.stringify({
-          method: 'amplicon',
-          value_kind: 'count',
-          parameters: { trim: 150 },
-          taxonomy: null,
-          samples: [{ export_id: 'QM1', biosample: 'SAMEA1' }]
-        })
-      ),
-      'values.arrows': ipc({ sample: ['QM1'], feature: ['QF1'], value: Float64Array.from([5]) }),
-      'features.arrows': ipc({ feature: ['QF1'], sequence: ['ACGT'], length: Int32Array.from([4]), md5: ['m1'] })
-    }).buffer;
+  const stream = () =>
+    featureTableAnswer({ parameters: { trim: 150 }, samples: [{ export_id: 'QM1', biosample: 'SAMEA1' }] }, [
+      { sample: 'QM1', feature: 'QF1', value: 5, sequence: 'ACGT', md5: 'm1' }
+    ]).buffer;
 
   it('asks for the table over the study by its public handle, once per page load', async () => {
-    set(featureTableKey('QS1'), zip());
+    set(featureTableKey('QS1'), stream());
     const a = await studyTable('QS1', ref);
     const b = await studyTable('QS1', ref);
     expect(a.ok && a.data.samples).toEqual(['QM1']);

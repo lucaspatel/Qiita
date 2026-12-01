@@ -1,9 +1,8 @@
-// A feature table in the browser: one `POST /feature-table` answer (a zip of the
-// columns as JSON and the values, features and, on request, taxonomy as Arrow IPC),
-// held as integer codes over the sparse COO. Nothing here densifies; views (the
-// grid's visible window, the PCoA's matrix) do that for what they show.
+// A feature table in the browser: one `POST /feature-table` answer (one Arrow IPC
+// stream, `qiita_common.feature_table_stream`), held as integer codes over the sparse
+// COO. Nothing here densifies; views (the grid's visible window, the PCoA's matrix) do
+// that for what they show.
 import { tableFromIPC, type Table } from 'apache-arrow';
-import { strFromU8, unzipSync } from 'fflate';
 import { api, type ApiResult, type FeatureTableRequest, type Schemas } from './api';
 
 export type ReferenceHandle = Schemas['ReferenceHandle'];
@@ -11,8 +10,9 @@ export type ReferenceHandle = Schemas['ReferenceHandle'];
 export type FeatureTableValueKind = 'count';
 type Parameter = string | number | boolean;
 
-/** The zip's `samples.json` (`FeatureTableSamples`). The answer is a zip, so the
- *  OpenAPI spec does not carry this model; it is mirrored here. */
+/** The table's columns, carried as JSON in the stream's schema metadata
+ *  (`FeatureTableSamples`). The answer is a stream, so the OpenAPI spec does not carry
+ *  this model; it is mirrored here. */
 type SamplesPart = {
   method: string;
   value_kind: FeatureTableValueKind;
@@ -49,13 +49,12 @@ export type FeatureTable = {
   c: Float64Array;
 };
 
-// The zip's parts (`stored_feature_table.pack_feature_table`).
-const SAMPLES = 'samples.json';
-const VALUES = 'values.arrows';
-const FEATURES = 'features.arrows';
-const TAXONOMY = 'taxonomy.arrows';
+// The stream's schema metadata keys (`qiita_common.feature_table_stream`).
+const SAMPLES_KEY = 'qiita:feature-table';
+const ROWS_KEY = 'qiita:rows';
 
-/** The taxonomy part's rank columns, coarsest first (`qiita_common.taxonomy.RANK_COLUMNS`). */
+/** The rank columns, coarsest first (`qiita_common.taxonomy.RANK_COLUMNS`); a row carries
+ *  them when the request named a reference. */
 const RANKS = ['domain', 'phylum', 'class', 'order', 'family', 'genus', 'species', 'strain'];
 
 function codes(values: ArrayLike<string>, names: string[], index: Map<string, number>): Int32Array {
@@ -73,51 +72,55 @@ function codes(values: ArrayLike<string>, names: string[], index: Map<string, nu
   return out;
 }
 
-const strings = (t: Table, column: string): (string | null)[] => {
-  const col = t.getChild(column);
-  if (!col) throw new Error(`feature table part has no ${column} column`);
-  return col.toArray() as (string | null)[];
+/** A column's values, dictionary entries decoded. */
+const column = (t: Table, name: string): (string | null)[] => {
+  const col = t.getChild(name);
+  if (!col) throw new Error(`feature table stream has no ${name} column`);
+  return Array.from(col) as (string | null)[];
 };
 
-/** Assemble a table from the answer's zip. Throws on a malformed answer. */
-export function parseFeatureTable(zip: ArrayBuffer | Uint8Array): FeatureTable {
-  const parts = unzipSync(zip instanceof Uint8Array ? zip : new Uint8Array(zip));
-  for (const name of [SAMPLES, VALUES, FEATURES])
-    if (!parts[name]) throw new Error(`feature table answer has no ${name}`);
-  const cols = JSON.parse(strFromU8(parts[SAMPLES])) as SamplesPart;
+/** Assemble a table from the answer's stream. Throws on a malformed answer, and on one
+ *  that holds a different number of rows than it states: a stream cut between batches
+ *  still parses, as a shorter table. */
+export function parseFeatureTable(bytes: ArrayBuffer | Uint8Array): FeatureTable {
+  const t = tableFromIPC(bytes instanceof Uint8Array ? bytes : new Uint8Array(bytes));
+  const meta = t.schema.metadata;
+  const json = meta.get(SAMPLES_KEY);
+  const stated = meta.get(ROWS_KEY);
+  if (json === undefined || stated === undefined) throw new Error('the answer carries no feature-table columns');
+  if (t.numRows !== Number(stated))
+    throw new Error(`the answer holds ${t.numRows} rows but states ${stated}; it was cut short, so request it again`);
+  const cols = JSON.parse(json) as SamplesPart;
 
-  // Columns in the sidecar's order, so a column with no observation still exists.
+  // Columns in the metadata's order, so a column with no observation still exists.
   const samples = cols.samples.map((x) => x.export_id);
   const sampleIndex = new Map(samples.map((n, i) => [n, i]));
   const features: string[] = [];
   const featureIndex = new Map<string, number>();
 
-  const coo = tableFromIPC(parts[VALUES]);
-  const s = codes(strings(coo, 'sample') as string[], samples, sampleIndex);
-  const f = codes(strings(coo, 'feature') as string[], features, featureIndex);
-  const c = Float64Array.from(coo.getChild('value')!.toArray() as ArrayLike<number>);
-  if (samples.length !== cols.samples.length) throw new Error('the values name a sample the sidecar does not');
+  const ids = column(t, 'feature') as string[];
+  const s = codes(column(t, 'sample') as string[], samples, sampleIndex);
+  const f = codes(ids, features, featureIndex);
+  const c = Float64Array.from(t.getChild('value')!.toArray() as ArrayLike<number>);
+  if (samples.length !== cols.samples.length) throw new Error('the values name a sample the metadata does not');
 
-  const ft = tableFromIPC(parts[FEATURES]);
-  const ids = strings(ft, 'feature') as string[];
-  const seqs = strings(ft, 'sequence');
-  const md5s = strings(ft, 'md5');
+  // Each row carries its feature's sequence, md5 and, under a reference, its ranks;
+  // they are read once per feature.
+  const seqs = column(t, 'sequence');
+  const md5s = column(t, 'md5');
+  const ranks = cols.taxonomy ? RANKS.map((r) => column(t, r)) : [];
   const sequenceOf = new Map<string, string>();
   const md5Of = new Map<string, string>();
-  for (let i = 0; i < ids.length; i++) {
-    if (seqs[i] != null) sequenceOf.set(ids[i], seqs[i]!);
-    if (md5s[i] != null) md5Of.set(ids[i], md5s[i]!);
-  }
-
   const taxonomyOf = new Map<string, string>();
-  if (parts[TAXONOMY]) {
-    const tx = tableFromIPC(parts[TAXONOMY]);
-    const txIds = strings(tx, 'feature') as string[];
-    const ranks = RANKS.map((r) => strings(tx, r));
-    for (let i = 0; i < txIds.length; i++) {
-      const named = ranks.map((col) => col[i]).filter((x): x is string => !!x);
-      if (named.length) taxonomyOf.set(txIds[i], named.join(';'));
-    }
+  const seen = new Set<string>();
+  for (let i = 0; i < ids.length; i++) {
+    const id = ids[i];
+    if (seen.has(id)) continue;
+    seen.add(id);
+    if (seqs[i] != null) sequenceOf.set(id, seqs[i]!);
+    if (md5s[i] != null) md5Of.set(id, md5s[i]!);
+    const named = ranks.map((col) => col[i]).filter((x): x is string => !!x);
+    if (named.length) taxonomyOf.set(id, named.join(';'));
   }
 
   return {

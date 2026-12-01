@@ -33,6 +33,30 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/api/v1/reference/{reference_idx}/index/{reference_index_idx}/remove": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * Remove Reference Krepp Build
+         * @description Mark a registered or retired krepp build `removed` (`reference:delete`,
+         *     system_admin). 404 when the row is not a krepp build of this reference; 409 when
+         *     it is the active build or a ticket may still read it
+         *     (`repositories.reference_index.remove_krepp_build`). The master is deleted by the
+         *     operator afterwards; tickets fixed to the build keep it, and `/run` refuses them.
+         */
+        post: operations["remove_reference_krepp_build_api_v1_reference__reference_idx__index__reference_index_idx__remove_post"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/api/v1/reference/{reference_idx}/index": {
         parameters: {
             query?: never;
@@ -55,6 +79,9 @@ export interface paths {
          *     visibility / admin). Scoped to reference:read — unlike the anonymous-OK
          *     reference metadata GETs — because fs_path exposes internal filesystem
          *     layout; reference:read is held by every human role and service account.
+         *
+         *     A krepp build's `fs_path` is relative to the orchestrator's PATH_DERIVED
+         *     (NODE_CACHED_INDEX_TYPES).
          */
         get: operations["get_reference_index_api_v1_reference__reference_idx__index_get"];
         put?: never;
@@ -3911,7 +3938,7 @@ export interface paths {
         /**
          * Feature Table
          * @description The cohort's feature table: its columns, values and features, and each feature's
-         *     lineage when the request names a reference, in one answer.
+         *     lineage when the request names a reference, as one stream.
          */
         post: operations["feature_table_api_v1_feature_table_post"];
         delete?: never;
@@ -4889,6 +4916,36 @@ export interface paths {
         options?: never;
         head?: never;
         patch?: never;
+        trace?: never;
+    };
+    "/api/v1/work-ticket/dispatch-cap": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * Get Dispatch Cap
+         * @description The process-wide dispatch cap: the cap in force, its boot default, any runtime
+         *     override, and how many dispatches hold a slot or wait for one.
+         */
+        get: operations["get_dispatch_cap_api_v1_work_ticket_dispatch_cap_get"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        /**
+         * Set Dispatch Cap
+         * @description Set the dispatch cap's runtime override, or clear it with `max_inflight: null`.
+         *
+         *     Raising it starts queued dispatches at once. Lowering it cancels nothing: running
+         *     dispatches keep their slots and queued ones start as the excess finishes. The
+         *     override is in-memory, so a restart reverts to DISPATCH_MAX_INFLIGHT. 422 for a
+         *     value above `max_settable`, the ceiling fixed at boot.
+         */
+        patch: operations["set_dispatch_cap_api_v1_work_ticket_dispatch_cap_patch"];
         trace?: never;
     };
     "/api/v1/work-ticket/{work_ticket_idx}": {
@@ -6640,6 +6697,46 @@ export interface components {
             /** Deprecation Reason */
             deprecation_reason?: string | null;
         };
+        /**
+         * DispatchCapOverrideRequest
+         * @description Body for PATCH /api/v1/work-ticket/dispatch-cap.
+         *
+         *     `max_inflight` null clears the override, reverting to DISPATCH_MAX_INFLIGHT. The
+         *     field is required, so clearing is an explicit null rather than an omitted key.
+         */
+        DispatchCapOverrideRequest: {
+            /** Max Inflight */
+            max_inflight: number | null;
+        };
+        /**
+         * DispatchCapStatus
+         * @description The dispatch cap's state, returned by GET and PATCH
+         *     /api/v1/work-ticket/dispatch-cap.
+         *
+         *     `max_inflight` is the cap in force: `override` when an operator set one, else
+         *     `default`, the boot-time DISPATCH_MAX_INFLIGHT a restart reverts to. `running` can
+         *     exceed `max_inflight` after a lowering, until the excess finishes. `max_settable`
+         *     is the largest override this process accepts: DISPATCH_MAX_INFLIGHT_CEILING, or when
+         *     that is unset the most a connection pool sized from DISPATCH_MAX_INFLIGHT carries.
+         *     Above it, DISPATCH_MAX_INFLIGHT_CEILING has to be raised and the control plane
+         *     restarted.
+         */
+        DispatchCapStatus: {
+            /** Default */
+            default: number;
+            /** Override */
+            override: number | null;
+            /** Max Inflight */
+            max_inflight: number;
+            /** Running */
+            running: number;
+            /** Waiting */
+            waiting: number;
+            /** Max Settable */
+            max_settable: number;
+            /** Choices */
+            choices: number[];
+        };
         /** DoGetTicketRequest */
         DoGetTicketRequest: {
             /** Table */
@@ -7052,7 +7149,7 @@ export interface components {
         };
         /**
          * FeatureTableBiosamples
-         * @description Biosamples, named by values of the identifier kind `key` names, as a biosample
+         * @description Biosamples, named by values of the identifier kind that `key` names, as a biosample
          *     lookup takes them. No value may repeat.
          */
         FeatureTableBiosamples: {
@@ -7086,7 +7183,7 @@ export interface components {
         };
         /**
          * FeatureTableStudy
-         * @description A study, named by one value of the identifier kind `key` names, as a study
+         * @description A study, named by one value of the identifier kind that `key` names, as a study
          *     lookup takes it.
          */
         FeatureTableStudy: {
@@ -9194,7 +9291,22 @@ export interface components {
             created_at: string;
             /** Shard Id */
             shard_id?: number | null;
+            /** @default active */
+            state?: components["schemas"]["ReferenceIndexState"];
         };
+        /**
+         * ReferenceIndexState
+         * @description `qiita.reference_index.state` (TEXT + CHECK, no Postgres ENUM).
+         *
+         *     Every index type but krepp is written `active` and stays there. A krepp build is
+         *     written `registered`, becomes `active` when it is activated (retiring the
+         *     reference's previous active build in the same transaction), and is marked `removed`
+         *     by an admin, which is refused while a ticket fixed to it may still read it. A
+         *     retired build stays usable by the tickets already fixed to it
+         *     (work_ticket.reference_index_idx); a removed one is refused to them.
+         * @enum {string}
+         */
+        ReferenceIndexState: "registered" | "active" | "retired" | "removed";
         /**
          * ReferencePhylogenyEdgeIdMintResponse
          * @description Result of POST /reference/{idx}/phylogeny/mint-edge-id.
@@ -12015,6 +12127,38 @@ export interface operations {
                 };
                 content: {
                     "application/json": components["schemas"]["ReferenceResponse"];
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    remove_reference_krepp_build_api_v1_reference__reference_idx__index__reference_index_idx__remove_post: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                reference_idx: number;
+                reference_index_idx: number;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ReferenceIndex"];
                 };
             };
             /** @description Validation Error */
@@ -16159,7 +16303,9 @@ export interface operations {
                 headers: {
                     [name: string]: unknown;
                 };
-                content?: never;
+                content: {
+                    "application/vnd.apache.arrow.stream": unknown;
+                };
             };
             /** @description Validation Error */
             422: {
@@ -17311,6 +17457,59 @@ export interface operations {
                 };
                 content: {
                     "application/json": components["schemas"]["FanoutPumpResponse"];
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    get_dispatch_cap_api_v1_work_ticket_dispatch_cap_get: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["DispatchCapStatus"];
+                };
+            };
+        };
+    };
+    set_dispatch_cap_api_v1_work_ticket_dispatch_cap_patch: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["DispatchCapOverrideRequest"];
+            };
+        };
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["DispatchCapStatus"];
                 };
             };
             /** @description Validation Error */
