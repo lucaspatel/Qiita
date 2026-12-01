@@ -231,6 +231,19 @@ def test_a_feature_with_two_sequence_rows_is_a_stored_data_fault_not_a_read_skew
         )
 
 
+def test_a_feature_whose_stored_row_has_no_sequence_is_a_stored_data_fault():
+    # A lake older than the inline sequence column holds such rows; a retry reads the
+    # same row, so it is not answered as a read skew.
+    sequences = _sequences([(10, "ACGT")]).set_column(2, "sequence", pa.array([None], pa.string()))
+    with pytest.raises(StoredDataError, match="with no sequence"):
+        stream(
+            _cohort("QM1"),
+            _membership([(1, 10, 5)]),
+            sequences,
+            _labels([(10, "QF10")]),
+        )
+
+
 def test_only_the_tables_features_are_named_and_carried():
     """The sequences read is scoped by runs and prep_samples as independent lists, so it
     can return a feature no cohort value names (20, held by a pair outside the cohort).
