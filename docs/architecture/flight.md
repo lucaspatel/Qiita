@@ -441,5 +441,5 @@ whole). Authorization and the identifier mints are the ones described above, and
 values ticket is scoped to the cohort; the lineage ticket is scoped to the reference and
 the table's features. The CLI writes the bundle, BIOM included, with `feature-table
 build`'s writer. Narrowing the table by that lineage (`--classified-only`) happens on the
-caller's machine, from the table it downloaded, so the server never computes a filtered
-table.
+caller's machine, from the table it downloaded: the answer is the cohort's whole table,
+and which features to keep is a choice the caller can change without asking again.
