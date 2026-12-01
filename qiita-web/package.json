@@ -50,11 +50,11 @@
     "vitest": "^2.1.9"
   },
   "dependencies": {
+    "@duckdb/duckdb-wasm": "1.33.1-dev118.0",
     "@tanstack/svelte-table": "9.3.1",
     "@tanstack/virtual-core": "3.19.11",
     "@xyflow/svelte": "^1.7.0",
     "apache-arrow": "^21.2.0",
-    "h5wasm": "0.10.3",
     "leaflet": "^1.9.4",
     "openapi-fetch": "^0.13.0",
     "sql.js": "^1.15.0",

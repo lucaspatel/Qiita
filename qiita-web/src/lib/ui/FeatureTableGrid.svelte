@@ -5,7 +5,7 @@
   // columns in view. A feature's header sorts samples by it (largest first); its
   // expand button widens the column to the whole sequence (one line, for reading and
   // copying), with its handle, lineage and a copy button.
-  import { downloadBiom } from '$lib/biom';
+  import { downloadBiom } from '$lib/miint/biom';
   import type { FeatureTable } from '$lib/featureTable';
   import CopyButton from './CopyButton.svelte';
   import Grid, { type Col } from './grid/Grid.svelte';
@@ -81,6 +81,7 @@
   ]);
 
   let saving = $state(false);
+  let failed = $state<string | null>(null);
   let shown = $state<SampleRow[]>([]);
   $effect(() => {
     visibleLabels = shown.map((r) => r.name);
@@ -122,14 +123,18 @@
     type="button"
     class="ml-2 text-xs text-blue-600 hover:underline disabled:text-gray-400"
     disabled={saving}
+    title={failed ?? undefined}
     onclick={async () => {
       saving = true;
+      failed = null;
       try {
         await downloadBiom(table, name);
+      } catch (e) {
+        failed = e instanceof Error ? e.message : String(e);
       } finally {
         saving = false;
       }
-    }}>{saving ? 'Writing BIOM…' : 'Download BIOM'}</button
+    }}>{saving ? 'Writing BIOM…' : failed ? 'BIOM failed (hover)' : 'Download BIOM'}</button
   >
 {/snippet}
 

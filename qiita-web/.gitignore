@@ -11,3 +11,6 @@ node_modules/
 /playwright-report/
 coverage/
 tests/.cache/
+
+# a locally built miint extension (VITE_MIINT_EXTENSION_URL=/miint-local/miint.duckdb_extension.wasm)
+/static/miint-local/
