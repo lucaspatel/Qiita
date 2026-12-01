@@ -45,7 +45,7 @@ from .local_container import IMAGES_ENV, DockerRuntime
 class LocalBackend(ComputeBackend):
     """Runs native-module steps in-process. Dev/test only.
 
-    The production analogue is `SlurmBackend` (apptainer under SLURM for
+    The production analog is `SlurmBackend` (apptainer under SLURM for
     `container:` steps). Here a container step runs only when a
     `DockerRuntime` is configured (`LOCAL_CONTAINER_IMAGES`, see
     `backends/local_container.py`); without one it is refused loudly rather

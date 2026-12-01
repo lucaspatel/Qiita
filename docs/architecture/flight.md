@@ -72,7 +72,7 @@ the same `max_connections`.
 
 A DoGet client may ask for a zstd-compressed Arrow IPC body by sending the
 `qiita-ipc-compression: zstd` gRPC metadata header. **The default is
-uncompressed**, and an unrecognised value is rejected rather than ignored —
+uncompressed**, and an unrecognized value is rejected rather than ignored —
 a client that asked for compression and silently did not get it would draw the
 wrong conclusion about its own transfer. `zstd` is the only codec offered; LZ4
 measured at roughly half its ratio on every production shape.
@@ -182,7 +182,7 @@ can happen: **the signed cohort is the authorization boundary.** The data plane
 verifies the signature and serves exactly the identifiers the ticket names — it
 holds no notion of studies, users, or tiers, by the same design that makes it
 Intentionally "dumb" in the component map above. There is no second line of
-defence behind the mint, so a control-plane bug that signs an unauthorized
+defense behind the mint, so a control-plane bug that signs an unauthorized
 `prep_sample_idx` is a data leak, not a caught error.
 
 Two consequences worth stating, because both look like over-engineering until
@@ -372,7 +372,7 @@ explained at exactly one place:
 |---|---|
 | the coverage survivor set joins **before** woltka, not after its output | `ogu_input_table_sql` |
 | a CIGAR gate filters the coverage calculation as well as the counts | `gated_alignment_table_sql` |
-| the relabel precedes the write and is what makes BIOM writable at all | `LABELLED_SCHEMA`, `labelled_relation_sql` |
+| the relabel precedes the write and is what makes BIOM writable at all | `LABELED_SCHEMA`, `labeled_relation_sql` |
 | the coverage scope rides the *relation name*, so a scope mismatch is a bind error | `_SURVIVOR_TABLES` |
 | a genome speaks through its lowest **classified** member, not its lowest | `genome_representative_taxonomy_select_sql` |
 | the tree's **tips are renamed before the shear**, not its output after | `shear_input_statements` |
@@ -434,12 +434,11 @@ control plane chooses the method's matching runs. Because nothing has to be comp
 over the cohort, it reads the values over Flight, relabels them in its own DuckDB
 through the same `qiita_common.analytic` relabel the client-side table uses
 (`ft.FEATURE_AXIS` here, `ft.GENOME_AXIS` there), and answers one Arrow IPC stream: a
-row per value carrying its feature's sequence and md5 and, when the request names a
-reference, its lineage under it, with the columns (JSON) and the row count in the
-schema's metadata (`qiita_common.feature_table_stream` says how a reader knows it is
-whole). Authorization and the identifier mints are the ones described above, and the
-values ticket is scoped to the cohort; the lineage ticket is scoped to the reference and
-the table's features. The CLI writes the bundle, BIOM included, with `feature-table
-build`'s writer. Narrowing the table by that lineage (`--classified-only`) happens on the
-caller's machine, from the table it downloaded: the answer is the cohort's whole table,
-and which features to keep is a choice that the caller can change without asking again.
+row per value carrying its feature's sequence and md5, with the columns (JSON) and the
+row count in the schema's metadata (`qiita_common.feature_table_stream` says how a
+reader knows it is whole). Authorization and the identifier mints are the ones
+described above. The ticket is not one alignment run: it names the cohort's runs and
+prep_samples as two lists (`amplicon_cohort_where` in `query.rs`), which the data plane
+applies independently, so the control plane keeps only the cohort's own
+(run, prep_sample) pairs (`stage_cohort_values`). The CLI writes the bundle, BIOM
+included, with `feature-table build`'s writer.

@@ -9,7 +9,7 @@ or CTEs — hence every staging statement in this package creates a regular non-
 TABLE. **Some relations are exceptions, read only on the caller's own connection and
 VIEWs for the same reason** — materializing would duplicate a large relation
 in RAM for one reader: `COVERAGE_ALIGNMENTS_VIEW` (read by the coverage
-macros), its de novo twin, and `LABELLED_RELATION` (read by the companions' checks and the COPYs).
+macros), its de novo twin, and `LABELED_RELATION` (read by the companions' checks and the COPYs).
 
 The releases at the bottom are the other half of the same subject: which relations
 are dead at which point, and what a caller runs to let go of them. On a client
@@ -93,8 +93,7 @@ SAMPLE_LABEL_TABLE = "sample_label"
 # `feature_idx -> feature_id`, the feature-keyed counterpart of `GENOME_LABEL_TABLE`.
 FEATURE_LABEL_TABLE = "feature_label"
 # Each feature's sequence, keyed by its published handle: at least `(feature, sequence,
-# length, md5)`, the columns the sequences sidecar writes. The md5 is what
-# sequence-keyed tools (QIIME 2) match on.
+# length, md5)`, the columns the sequences sidecar writes.
 FEATURE_SEQUENCE_TABLE = "feature_sequence"
 
 # The published shape — a VIEW, not a table, and the second exception to the
@@ -103,7 +102,7 @@ FEATURE_SEQUENCE_TABLE = "feature_sequence"
 # Materializing would hold a second full copy of the output — two VARCHARs and a
 # DOUBLE per row, tens of millions of rows at cohort scale — alive at exactly the
 # moment the BIOM writer is building its sparse matrix.
-LABELLED_RELATION = "feature_table_labelled"
+LABELED_RELATION = "feature_table_labeled"
 
 # The reference's per-feature taxonomy, as streamed from the data plane's
 # exclusion-aware view. A real TABLE: the reduction reads it twice (once to pick
@@ -111,7 +110,7 @@ LABELLED_RELATION = "feature_table_labelled"
 # cannot be scanned twice.
 TAXONOMY_TABLE = "reference_taxonomy"
 
-# The published sidecar — a VIEW, for the reason `LABELLED_RELATION` is one: nothing
+# The published sidecar — a VIEW, for the reason `LABELED_RELATION` is one: nothing
 # reads it except the checks and the COPY, and materializing would hold a second copy of
 # the reduction's output for that. It IS evaluated twice, once per reader, which is the
 # price of not holding it; the reduction runs over one row per published genome, so that

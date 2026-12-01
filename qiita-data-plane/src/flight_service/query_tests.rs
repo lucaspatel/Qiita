@@ -560,7 +560,7 @@ fn build_query_read_masked_requires_its_full_scope() {
     );
 
     // Extra columns are refused rather than silently appended as an outer
-    // filter: on this surface an unrecognised scope column is a CP bug.
+    // filter: on this surface an unrecognized scope column is a CP bug.
     let extra = filter_of(&[
         ("mask_idx", vec![serde_json::json!(7)]),
         ("prep_sample_idx", vec![serde_json::json!(11)]),
@@ -1102,18 +1102,20 @@ fn build_query_amplicon_sequence_resolves_the_cohort_through_the_visible_view() 
     assert_eq!(
         sql,
         "SELECT feature_idx, sequence, sequence_length_bp FROM qiita_lake.amplicon_sequence \
-         WHERE feature_idx IN (\
+         SEMI JOIN (\
          SELECT feature_idx FROM qiita_lake.amplicon_membership_visible \
-         WHERE processing_idx IN (7,8) AND prep_sample_idx IN (42,43))",
+         WHERE processing_idx IN (7,8) AND prep_sample_idx IN (42,43)\
+         ) USING (feature_idx)",
         "got: {sql}"
     );
 }
 
 #[test]
-fn build_query_amplicon_sequence_rejects_a_direct_feature_or_extra_column() {
-    let empty = auth::TicketFilter::new();
+fn build_query_amplicon_surfaces_reject_a_cohort_that_is_not_both_lists_alone() {
+    // A non-empty but under-scoped filter must not reach the generic WHERE path:
+    // `feature_idx` alone would name an ASV's counts across every study holding it.
     let cases = [
-        ("empty", empty.clone()),
+        ("empty", auth::TicketFilter::new()),
         (
             "processing alone",
             filter_of(&[("processing_idx", vec![serde_json::json!(7)])]),
@@ -1132,19 +1134,18 @@ fn build_query_amplicon_sequence_rejects_a_direct_feature_or_extra_column() {
         ),
         ("a feature roster alone", feature_scope(&[11, 22, 33])),
     ];
-    for (label, filter) in &cases {
-        assert!(
-            build_query("amplicon_sequence", filter, &[], &[]).is_err(),
-            "amplicon_sequence must reject {label}"
-        );
+    for table in ["amplicon_membership_visible", "amplicon_sequence"] {
+        for (label, filter) in &cases {
+            assert!(
+                build_query(table, filter, &[], &[]).is_err(),
+                "{table} must reject {label}"
+            );
+        }
     }
 }
 
 #[test]
-fn build_query_amplicon_membership_visible_uses_the_generic_cohort_filter() {
-    // The counts view carries both cohort columns, so it goes through the generic
-    // WHERE path: an `IN` per column, multi-valued (HashMap order is unspecified,
-    // so assert per clause, not on the whole string).
+fn build_query_amplicon_counts_select_the_cohort() {
     let (sql, full) = build_query(
         "amplicon_membership_visible",
         &amplicon_cohort_scope(&[7, 8], &[42, 43]),
@@ -1153,17 +1154,11 @@ fn build_query_amplicon_membership_visible_uses_the_generic_cohort_filter() {
     )
     .unwrap();
     assert_eq!(full, "qiita_lake.amplicon_membership_visible");
-    assert!(sql.contains("processing_idx IN (7,8)"), "got: {sql}");
-    assert!(sql.contains("prep_sample_idx IN (42,43)"), "got: {sql}");
-    assert!(
-        build_query(
-            "amplicon_membership_visible",
-            &auth::TicketFilter::new(),
-            &[],
-            &[]
-        )
-        .is_err(),
-        "empty filter on amplicon_membership_visible must be rejected"
+    assert_eq!(
+        sql,
+        "SELECT * FROM qiita_lake.amplicon_membership_visible \
+         WHERE processing_idx IN (7,8) AND prep_sample_idx IN (42,43)",
+        "got: {sql}"
     );
 }
 
@@ -1439,7 +1434,7 @@ fn unknown_projection_column_is_rejected() {
 fn duplicate_projection_columns_are_rejected() {
     // A repeated name produces two identically-named Arrow fields, which
     // consumers collapse or reject inconsistently. Refuse to emit the
-    // ambiguous schema rather than pick a behaviour on their behalf.
+    // ambiguous schema rather than pick a behavior on their behalf.
     let cols = columns(&["feature_idx", "position", "feature_idx"]);
     assert!(
         build_query("alignment_visible", &alignment_scope(), &[], &cols).is_err(),
