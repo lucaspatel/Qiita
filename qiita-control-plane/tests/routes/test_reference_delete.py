@@ -339,6 +339,58 @@ async def test_delete_reference_keeps_a_feature_an_assembly_claims(
         )
 
 
+async def test_delete_reference_keeps_a_feature_a_published_asv_names(
+    client, postgres_pool, human_admin_session
+):
+    """An ASV identical to a reference sequence shares its `feature_idx`. Once a feature
+    table has published the ASV's QF, deleting the reference must not delete the feature:
+    the handle would be retired as naming nothing, though the ASV's counts and bytes are
+    still in the lake."""
+    ref_idx = await _create_ref(client, f"del-asv-{uuid.uuid4()}")
+    asv, orphan = [
+        await postgres_pool.fetchval(
+            "INSERT INTO qiita.feature (sequence_hash) VALUES (gen_random_uuid())"
+            " RETURNING feature_idx"
+        )
+        for _ in range(2)
+    ]
+    await postgres_pool.executemany(
+        "INSERT INTO qiita.reference_membership (reference_idx, feature_idx) VALUES ($1, $2)",
+        [(ref_idx, asv), (ref_idx, orphan)],
+    )
+    handle = await postgres_pool.fetchval(
+        "INSERT INTO qiita.exported_feature (entity_kind, feature_idx, created_by_idx)"
+        " VALUES ('observed_feature', $1, $2) RETURNING idx",
+        asv,
+        human_admin_session["principal_idx"],
+    )
+    try:
+        resp = await client.delete(URL_REFERENCE_BY_IDX.format(reference_idx=ref_idx))
+        assert resp.status_code == 200, resp.text
+        assert resp.json()["orphan_feature_count"] == 1
+
+        row = await postgres_pool.fetchrow(
+            "SELECT feature_idx, retired FROM qiita.exported_feature WHERE idx = $1", handle
+        )
+        assert (row["feature_idx"], row["retired"]) == (asv, False)
+        assert (
+            await postgres_pool.fetchval(
+                "SELECT 1 FROM qiita.feature WHERE feature_idx = $1", orphan
+            )
+            is None
+        )
+    finally:
+        # exported_feature belongs to no entity graph; the row goes before its feature.
+        await postgres_pool.execute("DELETE FROM qiita.exported_feature WHERE idx = $1", handle)
+        await postgres_pool.execute(
+            "DELETE FROM qiita.reference_membership WHERE feature_idx = ANY($1::bigint[])",
+            [asv, orphan],
+        )
+        await postgres_pool.execute(
+            "DELETE FROM qiita.feature WHERE feature_idx = ANY($1::bigint[])", [asv, orphan]
+        )
+
+
 async def test_delete_reference_gcs_annotated_features(client, postgres_pool):
     """An ANNOTATED interval's feature is GC'd on delete, exactly like a member's.
 
