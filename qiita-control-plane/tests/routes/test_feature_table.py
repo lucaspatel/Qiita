@@ -466,8 +466,14 @@ async def test_a_public_default_study_names_its_processed_samples_without_a_gran
 ):
     """With the reader's grant on study_1 swapped for its public default, the read rule
     admits them through that default (docs/architecture/data-model.md, "Who reads a
-    study's data"): the study's table is the one a grantee gets."""
+    study's data"): the study's table is the one a grantee gets. ps_e is unlinked from
+    study_2 so that every live prep_sample of study_1 is readable through it."""
     run, db = amplicon_run, role_keyed_clients["pool"]
+    await db.execute(
+        "DELETE FROM qiita.prep_sample_to_study WHERE prep_sample_idx = $1 AND study_idx = $2",
+        run["ps_e"],
+        run["study_2"],
+    )
     await swap_grant_for_public_default(
         db, study_idx=run["study_1"], principal_idx=run["reader_idx"]
     )
