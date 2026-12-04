@@ -57,6 +57,32 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/api/v1/reference/{reference_idx}/placement-run/current": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * Get Current Placement Runs
+         * @description The placement runs that are current on the reference's active krepp build, by
+         *     the krepp that the control plane's staged miint links, at the cap fraction the
+         *     query names (`qiita_common.models.CurrentPlacementRuns`; docs/auth.md has the
+         *     scope): the active placements minted with those settings
+         *     (`runner.placement_settings_params`), asked of the data plane for their runs that
+         *     are current. 422 for a fraction outside (0, 1]; 404 when the reference has no
+         *     active krepp build; 502 when the data plane cannot answer.
+         */
+        get: operations["get_current_placement_runs_api_v1_reference__reference_idx__placement_run_current_get"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/api/v1/reference/{reference_idx}/index": {
         parameters: {
             query?: never;
@@ -592,8 +618,8 @@ export interface paths {
          * List Biosample Fields In Study
          * @description List the biosample field definitions on the path's study, by display_name.
          *
-         *     Caller must be a HumanUser holding Scope.BIOSAMPLE_READ with viewer tier or
-         *     higher on the study (wet_lab_admin and system_admin bypass tier).
+         *     Caller must be a HumanUser holding Scope.BIOSAMPLE_READ whom the study
+         *     admits at viewer (wet_lab_admin and system_admin bypass tier).
          *     require_study_exists composes alongside require_study_access so an
          *     admin-bypass caller still gets 404 on a non-existent study rather than an
          *     empty list. Viewer tier suffices because this returns field definitions
@@ -692,11 +718,11 @@ export interface paths {
          * List Biosample Idxs In Study
          * @description List biosample idxs linked to the path's study, newest-linked first.
          *
-         *     Caller must be a HumanUser with Scope.STUDY_READ; access to the
-         *     path's study_idx requires viewer tier or higher (wet_lab_admin and
-         *     system_admin bypass tier). require_study_exists composes alongside
-         *     require_study_access so admin-bypass callers still get 404 on a
-         *     non-existent study_idx rather than a silent empty list. Excludes
+         *     Caller must be a HumanUser with Scope.STUDY_READ whom the path's study
+         *     admits at viewer (wet_lab_admin and system_admin bypass tier).
+         *     require_study_exists composes alongside require_study_access so
+         *     admin-bypass callers still get 404 on a non-existent study_idx rather
+         *     than a silent empty list. Excludes
          *     retired biosample_to_study links and retired biosamples
          *     unconditionally. The `truncated` flag indicates the underlying set
          *     exceeded the hard cap; callers hitting it should narrow their
@@ -785,8 +811,8 @@ export interface paths {
          *     metadata, and this study's purely-local metadata.
          *
          *     Requires Tier.VIEWER on the study, or a wet_lab_admin+ role. 401 on
-         *     Anonymous, 403 on missing scope or on a caller who neither owns the study
-         *     nor holds a grant on it, 404 on a study that does not exist.
+         *     Anonymous, 403 on missing scope or on a caller that the study does not admit
+         *     at viewer, 404 on a study that does not exist.
          *     require_study_exists composes alongside require_study_access so a bypass
          *     caller still gets 404 on a non-existent study.
          *
@@ -1055,10 +1081,10 @@ export interface paths {
          * @description Return the qiita.biosample row plus its globally-linked metadata.
          *
          *     Access policy: any wet_lab_admin or higher passes; otherwise the
-         *     caller must be the biosample's owner OR have a qiita.study_access
-         *     row on a non-retired biosample_to_study link (the
-         *     fetch_caller_has_biosample_access predicate). 401 on Anonymous, 403
-         *     on missing scope or no read path, 404 on a missing biosample.
+         *     caller needs a read path: owning the biosample, or an active link to a
+         *     study whose data they may read (docs/architecture/data-model.md, "Who
+         *     reads a study's data"). 401 on Anonymous, 403 on missing scope or no read
+         *     path, 404 on a missing biosample.
          *
          *     Which values global_metadata carries is defined in
          *     docs/architecture/data-model.md, "Metadata visibility tiers"; owning the
@@ -2009,11 +2035,11 @@ export interface paths {
          * List Sequenced Sample Idxs In Study
          * @description List sequenced_sample idxs linked to the path's study, newest-linked first.
          *
-         *     Caller must be a HumanUser with Scope.STUDY_READ; access to the
-         *     path's study_idx requires viewer tier or higher (wet_lab_admin and
-         *     system_admin bypass tier). require_study_exists composes alongside
-         *     require_study_access so admin-bypass callers still get 404 on a
-         *     non-existent study_idx rather than a silent empty list. Walks
+         *     Caller must be a HumanUser with Scope.STUDY_READ whom the path's study
+         *     admits at viewer (wet_lab_admin and system_admin bypass tier).
+         *     require_study_exists composes alongside require_study_access so
+         *     admin-bypass callers still get 404 on a non-existent study_idx rather
+         *     than a silent empty list. Walks
          *     prep_sample_to_study -> prep_sample -> sequenced_sample and excludes
          *     retired prep_sample_to_study links and retired prep_samples
          *     unconditionally; the sequenced_sample subtype has no own retirement
@@ -2048,8 +2074,8 @@ export interface paths {
          *     study.
          *
          *     Same access contract as the sibling sequenced-sample listing: a HumanUser with
-         *     Scope.STUDY_READ and viewer tier or higher (wet_lab_admin and system_admin
-         *     bypass tier); require_study_exists composes alongside require_study_access so
+         *     Scope.STUDY_READ whom the study admits at viewer (wet_lab_admin and
+         *     system_admin bypass tier); require_study_exists composes alongside require_study_access so
          *     an admin-bypass caller still gets 404 on a non-existent study rather than a
          *     silent empty list. Excludes retired prep_sample_to_study links, retired
          *     prep_samples, and ena_status-flagged samples, matching the roster the sibling
@@ -2079,8 +2105,8 @@ export interface paths {
          *     prep_sample metadata, and this study's purely-local prep_sample metadata.
          *
          *     Requires Tier.VIEWER on the study, or a wet_lab_admin+ role. 401 on
-         *     Anonymous, 403 on missing scope or on a caller who neither owns the study
-         *     nor holds a grant on it, 404 on a study that does not exist.
+         *     Anonymous, 403 on missing scope or on a caller that the study does not admit
+         *     at viewer, 404 on a study that does not exist.
          *     require_study_exists composes alongside require_study_access so a bypass
          *     caller still gets 404 on a non-existent study.
          *
@@ -2526,8 +2552,8 @@ export interface paths {
          *     response is marked `deprecated`.
          *
          *     **Authorization is all-or-nothing, never narrowed**, because the response is a
-         *     table: the caller needs ``Tier.VIEWER`` on every study each selected prep_sample
-         *     is linked to (403 otherwise; wet_lab_admin and above bypass). A named study and
+         *     table: every study that a selected prep_sample is linked to must admit the
+         *     caller at ``Tier.VIEWER`` (403 otherwise; wet_lab_admin and above bypass). A named study and
          *     named prep_samples are authorized before any lookup, so a 403 rather than a 404
          *     or 409 answers a selector the caller cannot read (a study that does not exist
          *     selects nothing: 404, or 409 when prep_samples are also named). A pool-only
@@ -3062,6 +3088,34 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/api/v1/assembly/{prep_sample_idx}/{processing_idx}/genome-quality/parquet": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * Get Assembly Genome Quality Parquet
+         * @description One assembly run's MAG and LCG genomes with their CheckM scores, as Parquet:
+         *     `genome_idx` plus `BIN_QUALITY_SCORE_COLUMNS`, one row per genome: the rows
+         *     `fetch_denovo_genome_quality` returns.
+         *
+         *     ``assembly:doget``, the scope that opens ``bin_quality`` to a human through
+         *     the run mint. Runs the genome map's gates (``_authorize_assembly_genome_map``)
+         *     first, so a 404 and a 422 here mean what they mean there. 422 also when a
+         *     genome has no usable score (`unscored_genome_detail`); 502 when the data plane
+         *     read fails. `prep_sample_idx` is in the path and not in the rows, as on the map.
+         */
+        get: operations["get_assembly_genome_quality_parquet_api_v1_assembly__prep_sample_idx___processing_idx__genome_quality_parquet_get"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/api/v1/assembly/{prep_sample_idx}/{processing_idx}/genome-map": {
         parameters: {
             query?: never;
@@ -3173,7 +3227,8 @@ export interface paths {
          *     ``prep_sample_idx`` is authorized all-or-nothing instead, ahead of any lookup,
          *     so a 403 rather than an empty list answers a sample the caller cannot read.
          *
-         *     404 when the run does not exist. 413 above the cap rather than a short list.
+         *     404 when the run does not exist, 422 for a placement. 413 above the cap rather
+         *     than a short list.
          */
         get: operations["list_assembly_export_roster_api_v1_assembly__processing_idx__prep_sample_get"];
         put?: never;
@@ -3221,7 +3276,8 @@ export interface paths {
         };
         /**
          * Get Processing Route
-         * @description Read one assembly run's params and lifecycle. 404 if it does not exist.
+         * @description Read one processing's params and lifecycle, an assembly run's or a
+         *     placement's. 404 if it does not exist.
          *
          *     `params` is what the identity was hashed from, so this is how a caller states
          *     which mask's pass-set a contig set was assembled from, and with which
@@ -3260,8 +3316,9 @@ export interface paths {
          *     gate row is absent from this roster rather than shown in some other state.
          *
          *     Existence is checked before the roster read, so a typo'd processing_idx 404s
-         *     rather than returning an empty roster. An empty roster on a real run means no
-         *     sample the caller may see is gated under it.
+         *     rather than returning an empty roster, and a placement's 422s
+         *     (`_refuse_placement`). An empty roster on a real run means no sample the
+         *     caller may see is gated under it.
          *
          *     Caller must be a HumanUser with `Scope.PREP_SAMPLE_READ`. Below wet_lab_admin
          *     the roster narrows to samples the caller has study-admin on.
@@ -3330,7 +3387,8 @@ export interface paths {
          *     Bulk, because the judgment is made per cohort. Idempotent, and the response
          *     separates what changed from what already held the state, what has no gate row
          *     under this run, and the two states left alone; which states those are, and
-         *     why, is on `repositories.processing.set_assembly_sample_states`.
+         *     why, is on `repositories.processing.set_assembly_sample_states`. 404 for an
+         *     unknown run, 422 for a placement (`_refuse_placement`).
          *
          *     system_admin only (`processing:lifecycle`).
          */
@@ -3429,8 +3487,8 @@ export interface paths {
          * List Prep Sample Fields In Study
          * @description List the prep_sample field definitions on the path's study, by display_name.
          *
-         *     Caller must be a HumanUser holding Scope.PREP_SAMPLE_READ with viewer tier
-         *     or higher on the study (wet_lab_admin and system_admin bypass tier).
+         *     Caller must be a HumanUser holding Scope.PREP_SAMPLE_READ whom the study
+         *     admits at viewer (wet_lab_admin and system_admin bypass tier).
          *     require_study_exists composes alongside require_study_access so an
          *     admin-bypass caller still gets 404 on a non-existent study rather than an
          *     empty list. Viewer tier suffices because this returns field definitions
@@ -4635,7 +4693,8 @@ export interface paths {
          * Open Output Equivalence Route
          * @description Open a pending equivalence of two definitions of one kind (201), or return the equivalence
          *     already recorded for them (200). Refused (409) across comparison scopes and when
-         *     the two have the same params; 404 when a definition does not exist.
+         *     the two have the same params; 404 when a definition does not exist; 422 when either
+         *     is a placement's processing (`_helpers.refuse_grouping_a_placement`).
          */
         post: operations["open_output_equivalence_route_api_v1_admin_output_equivalence_post"];
         delete?: never;
@@ -4678,7 +4737,8 @@ export interface paths {
          * Decide Output Equivalence Route
          * @description Decide an output equivalence (`same`, `similar`, `different` or
          *     `not_benchmarked`), with a reason. Re-deciding a decided output equivalence replaces
-         *     its decision; the earlier one stays in the history.
+         *     its decision; the earlier one stays in the history. 422 when either side is a
+         *     placement's processing (`_helpers.refuse_grouping_a_placement`).
          */
         post: operations["decide_output_equivalence_route_api_v1_admin_output_equivalence__output_equivalence_idx__decision_post"];
         delete?: never;
@@ -4759,7 +4819,9 @@ export interface paths {
          *     or version columns), recording the old and new values with the reason. 404 for an
          *     unknown definition; 422 for a workflow or version on an alignment, a workflow or
          *     version column that disagrees with the same key in params, or params that do not
-         *     survive jsonb storage.
+         *     survive jsonb storage, for a placement's processing
+         *     (`_helpers.refuse_grouping_a_placement`), or for an edit that would make a
+         *     processing a placement (`definition_settings`).
          */
         patch: operations["edit_definition_settings_route_api_v1_admin_definition_settings__definition_kind___definition_idx__patch"];
         trace?: never;
@@ -6547,6 +6609,30 @@ export interface components {
          */
         ComputeTarget: "slurm" | "local" | "control_plane";
         /**
+         * CurrentPlacementRuns
+         * @description The placement runs that are current for one reference: placed on its active
+         *     krepp build (`reference_index_idx`) by `placer` `placer_version` (the version the
+         *     control plane's miint links) at `cap_fraction`, over the membership the lake holds
+         *     now. `processing_idxs` are the placements (`qiita.processing`) those settings name,
+         *     one per assembly processing placed with them.
+         */
+        CurrentPlacementRuns: {
+            /** Reference Idx */
+            reference_idx: number;
+            /** Reference Index Idx */
+            reference_index_idx: number;
+            /** Placer */
+            placer: string;
+            /** Placer Version */
+            placer_version: string;
+            /** Cap Fraction */
+            cap_fraction: number;
+            /** Processing Idxs */
+            processing_idxs: number[];
+            /** Runs */
+            runs: components["schemas"]["PlacementRunKey"][];
+        };
+        /**
          * DecisionProvenance
          * @description The output-equivalence verdicts a resolution was computed under, without internal ids.
          *
@@ -7168,14 +7254,15 @@ export interface components {
          *     prep_samples of named biosamples.
          *
          *     The server draws on the method's active runs that processed the cohort, narrowed to
-         *     those whose settings match `parameters`, and refuses runs that would not compare.
+         *     those whose settings match `parameters`, and answers only when one run holds them
+         *     all.
          */
         FeatureTableRequest: {
             /** Method */
             method: string;
             /** Parameters */
             parameters?: {
-                [key: string]: boolean | number | string;
+                [key: string]: boolean | number | string | components["schemas"]["ReferenceHandle"];
             };
             study?: components["schemas"]["FeatureTableStudy"] | null;
             biosample?: components["schemas"]["FeatureTableBiosamples"] | null;
@@ -8181,6 +8268,19 @@ export interface components {
             duplicated_barcodes?: string[];
         };
         /**
+         * PlacementRunKey
+         * @description One placement run: the placement's processing applied to one prep_sample, and
+         *     the assembly processing it placed.
+         */
+        PlacementRunKey: {
+            /** Prep Sample Idx */
+            prep_sample_idx: number;
+            /** Processing Idx */
+            processing_idx: number;
+            /** Assembly Processing Idx */
+            assembly_processing_idx: number;
+        };
+        /**
          * Platform
          * @description Closed set of sequencing platforms recognized by the system.
          *
@@ -8820,14 +8920,13 @@ export interface components {
          * @description Returned by GET /api/v1/processing/{processing_idx} and by the two PATCH
          *     routes.
          *
-         *     `params` carries the canonical params the identity was hashed from — the
-         *     workflow, its version, the `mask_idx` whose pass-set was assembled, and the
-         *     assembler — so a `processing_idx` is self-describing without recomputing the
-         *     hash.
+         *     `params` carries the canonical params the identity was hashed from (which ones
+         *     each kind holds is where the module docstring says they are built), so a
+         *     `processing_idx` is self-describing without recomputing the hash.
          *
          *     Scope: `params` covers the result-affecting inputs at the time the run was
          *     minted. It does not cover the code that consumed them, so two runs with
-         *     identical `params` can have assembled differently if the workflow's
+         *     identical `params` can have produced different output if the workflow's
          *     containers changed between them.
          */
         Processing: {
@@ -8928,7 +9027,8 @@ export interface components {
         };
         /**
          * ProcessingStatus
-         * @description Lifecycle of an assembly run CONFIG (`qiita.processing.status`).
+         * @description Lifecycle of a processing CONFIG (`qiita.processing.status`), of any kind
+         *     the module docstring lists.
          *
          *     Mirrors a TEXT + CHECK column, NOT a Postgres `CREATE TYPE ... AS ENUM` —
          *     per the enum-parity carve-out in CLAUDE.md it therefore has no `ENUM_PAIRS`
@@ -8936,7 +9036,7 @@ export interface components {
          *     the CHECK constraint that also declares it, so the two move together by hand.
          *
          *     `DEPRECATED` is enforced at `qiita.mint_processing`, which refuses to return
-         *     the row; it says nothing about any individual run, which is
+         *     the row; it says nothing about any individual run of an assembly, which is
          *     `AssemblySampleState` `'invalidated'` instead.
          * @enum {string}
          */
@@ -12172,6 +12272,39 @@ export interface operations {
             };
         };
     };
+    get_current_placement_runs_api_v1_reference__reference_idx__placement_run_current_get: {
+        parameters: {
+            query: {
+                cap_fraction: number;
+            };
+            header?: never;
+            path: {
+                reference_idx: number;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["CurrentPlacementRuns"];
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
     get_reference_index_api_v1_reference__reference_idx__index_get: {
         parameters: {
             query?: never;
@@ -15194,6 +15327,38 @@ export interface operations {
         };
     };
     get_assembly_genome_map_parquet_api_v1_assembly__prep_sample_idx___processing_idx__genome_map_parquet_get: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                prep_sample_idx: number;
+                processing_idx: number;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/vnd.apache.parquet": unknown;
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    get_assembly_genome_quality_parquet_api_v1_assembly__prep_sample_idx___processing_idx__genome_quality_parquet_get: {
         parameters: {
             query?: never;
             header?: never;
