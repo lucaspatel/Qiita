@@ -163,8 +163,8 @@ async def apply_backfill(pool: asyncpg.Pool, plan: BackfillPlan) -> int:
     """Claim every writable ticket's ASVs; return the tickets written. One transaction
     per ticket, so an interrupted run leaves whole tickets written."""
     for ticket in plan.writable():
+        _, hashes = read_asv_counts(ticket.asv_counts_path)
         async with pool.acquire() as conn, conn.transaction():
-            _, hashes = read_asv_counts(ticket.asv_counts_path)
             await claim_amplicon_features(
                 conn, processing_idx=ticket.processing_idx, sequence_hashes=hashes
             )

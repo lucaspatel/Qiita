@@ -162,3 +162,15 @@ async def test_plans_each_ticket_to_its_claims_or_a_reason_and_applies(world):
     again = await plan_backfill(pool, ticket_root=world["ticket_root"])
     assert ok in {t.work_ticket_idx for t in again.done()}
     assert set(_mine(again, mine)) - {ok} == {t.work_ticket_idx for t in again.residue()} & mine
+
+
+async def test_a_scratch_tree_it_cannot_look_at_stops_the_plan(world):
+    """A path the operator cannot traverse is not reported as missing."""
+    ticket, _ = await world["ticket"](asvs=1)
+    attempt = world["ticket_root"] / str(ticket) / "denoise" / "attempt-1"
+    attempt.chmod(0o000)
+    try:
+        with pytest.raises(PermissionError):
+            await plan_backfill(world["pool"], ticket_root=world["ticket_root"])
+    finally:
+        attempt.chmod(0o700)

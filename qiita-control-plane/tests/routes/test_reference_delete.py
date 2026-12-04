@@ -14,19 +14,21 @@ import pytest
 from httpx import ASGITransport, AsyncClient
 from qiita_common.actions import AMPLICON_ACTION_ID
 from qiita_common.api_paths import URL_REFERENCE_BY_IDX, URL_REFERENCE_PREFIX
+from qiita_common.backend_failure import BackendFailure
 from qiita_common.models import ProcessingStatus
 from qiita_common.models.reference import GenomeSource
 
-from qiita_control_plane.actions.reference import assert_reference_deletable
+from qiita_control_plane.actions.reference import (
+    assert_reference_deletable,
+    delete_reference_cascade,
+)
 from qiita_control_plane.backfill.wol_genome_repair import DERIVATION_METHOD
 from qiita_control_plane.repositories.exported_feature import (
     _INSERT_OBSERVED,
     OBSERVED_FEATURE_KIND,
 )
-from qiita_control_plane.repositories.processing import (
-    RunReferenceMissing,
-    hold_run_references,
-)
+from qiita_control_plane.repositories.processing import hold_run_references
+from qiita_control_plane.runner._processing import _mint_processing_row
 from qiita_control_plane.testing.db_teardown import teardown_entity_graph
 from qiita_control_plane.testing.postgres import cancel_unfinished, until_blocked_by
 
@@ -576,10 +578,36 @@ async def test_delete_reference_waits_for_a_run_being_minted_and_refuses(client,
         await postgres_pool.execute("DELETE FROM qiita.processing WHERE processing_idx = $1", run)
 
 
-async def test_a_run_naming_a_missing_reference_is_not_minted(postgres_pool):
-    async with postgres_pool.acquire() as conn, conn.transaction():
-        with pytest.raises(RunReferenceMissing, match=r"\[0\]"):
-            await hold_run_references(conn, {"trim": 150, "sortmerna_reference_idx": 0})
+async def test_a_run_minted_while_its_reference_is_deleted_is_refused(client, postgres_pool):
+    """The runner's mint waits for a delete holding the reference, then refuses the run as
+    bad submission input instead of minting one that names a reference that is gone."""
+    ref_idx = await _create_ref(client, f"del-mint-after-{uuid.uuid4()}")
+    params = {"workflow": AMPLICON_ACTION_ID, "trim": 150, "sortmerna_reference_idx": ref_idx}
+    mint = None
+    async with postgres_pool.acquire() as deleter:
+        pending = deleter.transaction()
+        await pending.start()
+        try:
+            await assert_reference_deletable(deleter, ref_idx, force=True, hold=True)
+            mint = asyncio.create_task(
+                _mint_processing_row(
+                    postgres_pool, workflow=AMPLICON_ACTION_ID, version="1.1.0", params=params
+                )
+            )
+            await asyncio.wait_for(until_blocked_by(postgres_pool, deleter, mint), 10)
+            assert not mint.done(), "the mint must wait for the delete holding the reference"
+            await delete_reference_cascade(deleter, ref_idx)
+        except BaseException:
+            await cancel_unfinished(mint)
+            await pending.rollback()
+            raise
+        await pending.commit()
+    with pytest.raises(BackendFailure, match=f"references \\[{ref_idx}\\]"):
+        await mint
+    assert not await postgres_pool.fetchval(
+        "SELECT count(*) FROM qiita.processing WHERE params @> $1::jsonb",
+        json.dumps({"sortmerna_reference_idx": ref_idx}),
+    )
 
 
 async def test_delete_reference_gcs_annotated_features(client, postgres_pool):
