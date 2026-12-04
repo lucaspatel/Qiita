@@ -14,8 +14,8 @@
   lengths therefore never land in one table. A run setting that names a reference is shown
   and accepted as `{name, version}` under the key without `_idx` (`sortmerna_reference`);
   a raw `*_reference_idx` parameter is a 422. The answer's metadata reports every setting of
-  the run, and `left_out` lists the cohort's prep_samples the table holds no column for, by
-  biosample, with `reason` `not_processed` or `withdrawn_from_ena`. A study cohort is now
+  the run, and `left_out` lists the cohort's prep_samples that the table holds no column
+  for, by biosample, with `reason` `not_processed` or `unavailable_at_ena`. A study cohort is now
   authorized over every live prep_sample in it, not only the processed ones, and the 413
   cap counts those too. `qiita feature-table select` records both in its manifest.
 - **A reference that a processing run holds in a setting cannot be deleted (#N),** with or
@@ -31,8 +31,10 @@
   published ASV handle names. Before, deleting a reference could remove the feature of an
   ASV identical to one of its sequences, and a later feature table over that run failed.
 - **A reference delete no longer races a claim being written (#N).** It locks the features
-  it is about to delete and reads their claims again, so a handle minted or a run finalized
-  while it runs keeps its feature instead of being retired at once.
+  it is about to delete and reads their claims again, so an ASV handle minted while it
+  runs is no longer retired at once, and a run finalized meanwhile keeps its features. A
+  run minted while it runs is waited for too, so the delete refuses rather than leave the
+  run naming a reference that is gone.
 - **A feature whose stored sequence is empty is refused (#N),** by `POST /feature-table`
   and `feature-table select`, instead of publishing a feature with no sequence and no md5.
 - **An observed feature (an ASV) cannot carry an accession (#N):** a CHECK on

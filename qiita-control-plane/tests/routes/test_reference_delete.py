@@ -12,7 +12,9 @@ import uuid
 
 import pytest
 from httpx import ASGITransport, AsyncClient
+from qiita_common.actions import AMPLICON_ACTION_ID
 from qiita_common.api_paths import URL_REFERENCE_BY_IDX, URL_REFERENCE_PREFIX
+from qiita_common.models import ProcessingStatus
 from qiita_common.models.reference import GenomeSource
 
 from qiita_control_plane.actions.reference import assert_reference_deletable
@@ -20,6 +22,10 @@ from qiita_control_plane.backfill.wol_genome_repair import DERIVATION_METHOD
 from qiita_control_plane.repositories.exported_feature import (
     _INSERT_OBSERVED,
     OBSERVED_FEATURE_KIND,
+)
+from qiita_control_plane.repositories.processing import (
+    RunReferenceMissing,
+    hold_run_references,
 )
 from qiita_control_plane.testing.db_teardown import teardown_entity_graph
 from qiita_control_plane.testing.postgres import cancel_unfinished, until_blocked_by
@@ -369,9 +375,10 @@ async def _drop_features(pool, features):
 async def _amplicon_run(pool, **params):
     return await pool.fetchval(
         "INSERT INTO qiita.processing (params_hash, workflow, version, params)"
-        " VALUES ($1, 'amplicon', '1.1.0', $2::jsonb) RETURNING processing_idx",
+        " VALUES ($1, $3, '1.1.0', $2::jsonb) RETURNING processing_idx",
         uuid.uuid4().bytes + uuid.uuid4().bytes,
-        json.dumps({"workflow": "amplicon", "version": "1.1.0", **params}),
+        json.dumps({"workflow": AMPLICON_ACTION_ID, "version": "1.1.0", **params}),
+        AMPLICON_ACTION_ID,
     )
 
 
@@ -381,16 +388,22 @@ async def test_delete_reference_keeps_a_feature_a_published_asv_names(
     """An ASV identical to a reference sequence shares its `feature_idx`. Once a feature
     table has published the ASV's QF, deleting the reference must not delete the feature:
     the handle would be retired as naming nothing, though the ASV's counts and bytes are
-    still in the lake."""
+    still in the lake. A retired handle claims nothing."""
     ref_idx = await _create_ref(client, f"del-asv-{uuid.uuid4()}")
     asv, orphan = await _member_features(postgres_pool, ref_idx, 2)
-    handle = await postgres_pool.fetchval(
-        "INSERT INTO qiita.exported_feature (entity_kind, feature_idx, created_by_idx)"
-        " VALUES ($3, $1, $2) RETURNING idx",
-        asv,
-        human_admin_session["principal_idx"],
-        OBSERVED_FEATURE_KIND,
-    )
+    handle, retired = [
+        await postgres_pool.fetchval(
+            "INSERT INTO qiita.exported_feature"
+            " (entity_kind, feature_idx, created_by_idx, retired, retired_at, retire_reason)"
+            " VALUES ($3, $1, $2, $4, CASE WHEN $4 THEN now() END,"
+            "         CASE WHEN $4 THEN 'superseded' END) RETURNING idx",
+            feature,
+            human_admin_session["principal_idx"],
+            OBSERVED_FEATURE_KIND,
+            is_retired,
+        )
+        for feature, is_retired in ((asv, False), (orphan, True))
+    ]
     try:
         resp = await client.delete(URL_REFERENCE_BY_IDX.format(reference_idx=ref_idx))
         assert resp.status_code == 200, resp.text
@@ -408,7 +421,9 @@ async def test_delete_reference_keeps_a_feature_a_published_asv_names(
         )
     finally:
         # exported_feature belongs to no entity graph; the row goes before its feature.
-        await postgres_pool.execute("DELETE FROM qiita.exported_feature WHERE idx = $1", handle)
+        await postgres_pool.execute(
+            "DELETE FROM qiita.exported_feature WHERE idx = ANY($1::bigint[])", [handle, retired]
+        )
         await _drop_features(postgres_pool, [asv, orphan])
 
 
@@ -503,11 +518,12 @@ async def test_delete_reference_blocked_by_a_run_parameterized_by_it_even_with_f
             assert resp.status_code == 409, resp.text
             assert "1 processing run(s)" in resp.json()["detail"]
         await postgres_pool.execute(
-            "UPDATE qiita.processing SET status = 'deprecated', deprecated_at = now(),"
+            "UPDATE qiita.processing SET status = $2, deprecated_at = now(),"
             "       deprecation_reason = 'bad trim',"
             "       deprecated_by_idx = (SELECT MIN(idx) FROM qiita.principal)"
             " WHERE processing_idx = $1",
             run,
+            ProcessingStatus.DEPRECATED.value,
         )
         resp = await client.delete(
             URL_REFERENCE_BY_IDX.format(reference_idx=ref_idx), params={"force": "true"}
@@ -521,6 +537,49 @@ async def test_delete_reference_blocked_by_a_run_parameterized_by_it_even_with_f
         await postgres_pool.execute(
             "DELETE FROM qiita.processing WHERE processing_idx = ANY($1::bigint[])", [run, decoy]
         )
+
+
+async def test_delete_reference_waits_for_a_run_being_minted_and_refuses(client, postgres_pool):
+    """A run minted while the delete runs holds the references its params name, so the
+    delete waits for it and then counts it, rather than leave the run naming a reference
+    that is gone."""
+    ref_idx = await _create_ref(client, f"del-racing-run-{uuid.uuid4()}")
+    params = {"workflow": AMPLICON_ACTION_ID, "trim": 150, "sortmerna_reference_idx": ref_idx}
+    run, delete = None, None
+    try:
+        async with postgres_pool.acquire() as mint:
+            pending = mint.transaction()
+            await pending.start()
+            try:
+                await hold_run_references(mint, params)
+                run = await mint.fetchval(
+                    "INSERT INTO qiita.processing (params_hash, workflow, version, params)"
+                    " VALUES ($1, $2, '1.1.0', $3::jsonb) RETURNING processing_idx",
+                    uuid.uuid4().bytes + uuid.uuid4().bytes,
+                    AMPLICON_ACTION_ID,
+                    json.dumps(params),
+                )
+                delete = asyncio.create_task(
+                    client.delete(URL_REFERENCE_BY_IDX.format(reference_idx=ref_idx))
+                )
+                await asyncio.wait_for(until_blocked_by(postgres_pool, mint, delete), 10)
+                assert not delete.done(), "the delete must wait for the run being minted"
+            except BaseException:
+                await cancel_unfinished(delete)
+                await pending.rollback()
+                raise
+            await pending.commit()
+            resp = await delete
+        assert resp.status_code == 409, resp.text
+        assert "1 processing run(s)" in resp.json()["detail"]
+    finally:
+        await postgres_pool.execute("DELETE FROM qiita.processing WHERE processing_idx = $1", run)
+
+
+async def test_a_run_naming_a_missing_reference_is_not_minted(postgres_pool):
+    async with postgres_pool.acquire() as conn, conn.transaction():
+        with pytest.raises(RunReferenceMissing, match=r"\[0\]"):
+            await hold_run_references(conn, {"trim": 150, "sortmerna_reference_idx": 0})
 
 
 async def test_delete_reference_gcs_annotated_features(client, postgres_pool):

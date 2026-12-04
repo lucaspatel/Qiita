@@ -65,6 +65,31 @@ _PROCESSING_LIST_COLUMNS = ", ".join(f"p.{col.strip()}" for col in PROCESSING_RE
 REFERENCE_SETTING_SUFFIX = "reference_idx"
 
 
+class RunReferenceMissing(Exception):
+    """A run's settings name references that do not exist."""
+
+    def __init__(self, reference_idxs: list[int]) -> None:
+        self.reference_idxs = reference_idxs
+        super().__init__(f"the run's settings name references {reference_idxs}, which do not exist")
+
+
+async def hold_run_references(conn: asyncpg.Connection, params: dict) -> None:
+    """Key-share lock each reference a run's `params` name, for the caller's transaction,
+    so a reference delete waits for the mint and then counts the run
+    (`count_runs_parameterized_by`); raise `RunReferenceMissing` for one already gone."""
+    require_transaction(conn)
+    named = sorted({v for k, v in params.items() if k.endswith(REFERENCE_SETTING_SUFFIX)})
+    if not named:
+        return
+    held = await conn.fetch(
+        "SELECT reference_idx FROM qiita.reference WHERE reference_idx = ANY($1::bigint[])"
+        " ORDER BY reference_idx FOR KEY SHARE",
+        named,
+    )
+    if missing := sorted(set(named) - {r["reference_idx"] for r in held}):
+        raise RunReferenceMissing(missing)
+
+
 async def count_runs_parameterized_by(
     conn: asyncpg.Pool | asyncpg.Connection, reference_idx: int
 ) -> int:

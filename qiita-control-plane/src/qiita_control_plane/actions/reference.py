@@ -19,7 +19,7 @@ from qiita_common.models import (
     ReferenceStatus,
 )
 
-from ..repositories import row_lock_clause
+from ..repositories import require_transaction, row_lock_clause
 from ..repositories.exported_feature import OBSERVED_FEATURE_KIND
 from ..repositories.processing import count_runs_parameterized_by
 
@@ -72,9 +72,9 @@ class ReferenceDeleteBlocked(Exception):
         self.genome_derivations = genome_derivations
         self.krepp_builds = krepp_builds
         self.processing_runs = processing_runs
-        # Alignment definitions, genome derivations and krepp builds all block even with
-        # force; alignment definitions are the one the operator most needs to act on, so
-        # they are reported first when present. The DuckLake
+        # Alignment definitions, genome derivations, krepp builds and processing runs all
+        # block even with force; alignment definitions are the one the operator most
+        # needs to act on, so they are reported first when present. The DuckLake
         # `alignment` rows are keyed on `feature_idx`, which this delete would
         # orphan-GC, and no route deletes a completed alignment's rows, so a
         # reference that has been aligned against is kept.
@@ -102,9 +102,9 @@ class ReferenceDeleteBlocked(Exception):
                 "(`qiita-admin krepp-index remove`)"
             )
         elif processing_runs:
-            # The reference is part of each run's identity: deleted, it leaves runs that
-            # name it by nothing a caller can send or read back, and two such runs over
-            # one cohort could not be told apart.
+            # The reference is part of each run's identity. If it were deleted, a caller
+            # could no longer name those runs by it or read it back, and could not tell
+            # two such runs over one cohort apart.
             reason = (
                 f"{processing_runs} processing run(s) were parameterized by it, so it cannot"
                 " be deleted, with or without force; deprecating a run does not change that"
@@ -146,18 +146,18 @@ async def assert_reference_deletable(
     Returns the reference's current status on success. Raises
     ReferenceNotFound if it doesn't exist, or ReferenceDeleteBlocked if work
     tickets reference it (in-flight always; terminal unless force), if any
-    alignment definition aligns against it, or if it asserts any genome derivation
-    (both always, even with force). Run this
+    alignment definition aligns against it, it asserts any genome derivation, or a
+    processing run names it (always, even with force). Run this
     *before* any destructive step so a blocked delete touches nothing.
 
     `hold=True` locks the reference row until the caller's transaction ends, which must
     be a READ COMMITTED one (under REPEATABLE READ the counts after the wait would not
     see what the wait was for). An INSERT of a row whose foreign key names the reference
-    (a work ticket, a genome derivation) takes a key-share lock on it: one that has not
+    (a work ticket, a genome derivation) takes a key-share lock on it, as a processing
+    mint does on each reference its params name (`hold_run_references`): one that has not
     committed yet makes this wait and then count its row, and one that starts later
     waits for the delete. A write that leaves no such lock is not held out: a change to
-    an existing ticket's state, or an alignment definition or processing run, whose
-    reference is JSON."""
+    an existing ticket's state, or an alignment definition, whose reference is JSON."""
     lock = row_lock_clause(conn, "update" if hold else None)
     status = await conn.fetchval(
         f"SELECT status FROM qiita.reference WHERE reference_idx = $1{lock}", reference_idx
@@ -226,20 +226,19 @@ async def delete_reference_cascade(
 ) -> dict[str, int]:
     """Tear down every Postgres row owned by a reference, in FK-dependency
     order, ending with the `qiita.reference` row itself. Must run inside the
-    caller's transaction; the caller must have already gated via
-    `assert_reference_deletable`.
+    caller's transaction (the orphan read's lock lasts only that long); the caller must
+    have already gated via `assert_reference_deletable`.
 
     The schema uses ON DELETE RESTRICT throughout (no cascades), so order is
     explicit: work_ticket (→ work_ticket_step CASCADEs) → reference_index →
     reference_membership → annotation_to_term → reference_annotation → orphan
     annotation_term → orphan feature_genome/feature → orphan genome → reference.
     Features, genomes and terms are deleted only when *orphaned* — claimed by
-    nothing that outlives this delete — so a shared one survives. A feature has claims
-    from outside the reference graph too: an assembled contig (`assembly_membership`),
-    an ASV an amplicon run observed (`amplicon_feature`), and a published ASV handle
-    keep it whatever happens to the reference.
+    nothing that outlives this delete — so a shared one survives, including one claimed
+    from outside the reference graph (the orphan read below lists those claims).
 
     Returns the per-table delete counts for the caller's response."""
+    require_transaction(conn)
     # Orphan features: this reference's features that nothing else claims.
     #
     # A reference claims a feature in TWO ways, and both count: as a member
@@ -260,9 +259,10 @@ async def delete_reference_cascade(
     # carry no reference_idx, so deleting this reference does not release them. An
     # assembled contig and an ASV are minted through the same mint-features path and
     # canonical hash as a reference sequence, so one whose bytes match a reference
-    # sequence shares its feature_idx. Their FKs declare no ON DELETE action, so deleting
-    # a feature they claim would abort the cascade; a published ASV handle's FK would
-    # instead retire the handle.
+    # sequence shares its feature_idx. Deleting a feature an assembly or an amplicon run
+    # claims would fail on its FK and abort the cascade, and one a published ASV handle
+    # names would retire the handle. An amplicon run's claim is the only Postgres record
+    # of the ASVs it observed that no table has published yet.
     #
     # The two reference-claim terms MUST match the data-plane orphan computation in
     # qiita-data-plane's crate::flight_service::lake_edit::delete_reference — the two
@@ -304,8 +304,8 @@ async def delete_reference_cascade(
     candidates = [r["feature_idx"] for r in await conn.fetch(orphan_sql, reference_idx)]
     # A claim being written now is not in the read above. Its FK check holds a key-share
     # lock on the feature row until it commits, which FOR UPDATE waits out; a claim that
-    # starts later waits for this delete instead. So lock the candidates, then read the
-    # claims again.
+    # starts later waits for this delete instead. So lock the candidates, in feature_idx
+    # order, the order the ASV claim writers lock them in, then read the claims again.
     orphan_features: list[int] = []
     if candidates:
         await conn.execute(

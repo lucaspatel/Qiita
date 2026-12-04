@@ -39,7 +39,7 @@ FeatureTableParameter = (
     StrictBool | StrictInt | Annotated[StrictFloat, AllowInfNan(False)] | StrictStr
 )
 # A run setting as a caller names and reads it: a parameter, or a reference
-# (`stored_feature_table.REFERENCE_SETTING_SUFFIX`).
+# (`repositories.processing.REFERENCE_SETTING_SUFFIX`).
 FeatureTableSetting = FeatureTableParameter | ReferenceHandle
 
 
@@ -112,7 +112,7 @@ class FeatureTableLeftOutReason(StrEnum):
     # The table's run did not process it.
     NOT_PROCESSED = "not_processed"
     # The run processed it, but ENA no longer makes its sequencing data available.
-    WITHDRAWN_FROM_ENA = "withdrawn_from_ena"
+    UNAVAILABLE_AT_ENA = "unavailable_at_ena"
 
 
 class FeatureTableLeftOut(BaseModel):

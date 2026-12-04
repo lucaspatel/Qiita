@@ -400,7 +400,7 @@ async def test_a_named_biosample_no_matching_run_processed_404s(role_keyed_clien
     assert run["fetched"] == []
 
 
-async def test_a_named_biosample_withdrawn_at_ena_404s_saying_so(role_keyed_clients, amplicon_run):
+async def test_a_biosample_unavailable_at_ena_404s_saying_so(role_keyed_clients, amplicon_run):
     """ps_c was processed, but ENA no longer makes its sequencing data available: the
     refusal names it as that, apart from a biosample that no run processed (ps_e)."""
     run, db = amplicon_run, role_keyed_clients["pool"]
@@ -438,7 +438,7 @@ async def test_a_study_names_its_processed_samples(role_keyed_clients, amplicon_
     assert samples["left_out"] == [{"biosample": run["qb"][run["ps_e"]], "reason": "not_processed"}]
 
 
-async def test_a_study_cohort_names_a_prep_sample_withdrawn_at_ena_as_left_out(
+async def test_a_study_cohort_names_a_prep_sample_unavailable_at_ena_as_left_out(
     role_keyed_clients, amplicon_run
 ):
     """ps_c was processed and then withdrawn at ENA. ps_e is withdrawn too, but the run
@@ -456,7 +456,7 @@ async def test_a_study_cohort_names_a_prep_sample_withdrawn_at_ena_as_left_out(
         await _qm(db, run["processing_idx"], run["ps_a"])
     ]
     assert {(o["biosample"], o["reason"]) for o in samples["left_out"]} == {
-        (run["qb"][run["ps_c"]], "withdrawn_from_ena"),
+        (run["qb"][run["ps_c"]], "unavailable_at_ena"),
         (run["qb"][run["ps_e"]], "not_processed"),
     }
 

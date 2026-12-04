@@ -4051,26 +4051,23 @@ async def mint_amplicon_identifiers(
     return len(prep_sample_idxs)
 
 
-def asv_hashes(asv_counts_path: Path) -> list[UUID]:
-    """Each distinct ASV in denoise's `asv_counts`, by its sequence_hash."""
+def read_asv_counts(asv_counts_path: Path) -> tuple[list[int], list[UUID]]:
+    """The prep_samples denoise's `asv_counts` counted ASVs for, and each distinct ASV
+    by its sequence_hash."""
     with duckdb_connect() as duck:
-        return [
+        prep_sample_idxs = [
+            r[0]
+            for r in duck.execute(
+                "SELECT DISTINCT prep_sample_idx FROM read_parquet(?)", [str(asv_counts_path)]
+            ).fetchall()
+        ]
+        hashes = [
             r[0]
             for r in duck.execute(
                 "SELECT DISTINCT sequence_hash FROM read_parquet(?)", [str(asv_counts_path)]
             ).fetchall()
         ]
-
-
-async def claim_amplicon_run_features(
-    conn: asyncpg.Connection, *, processing_idx: int, asv_counts_path: Path
-) -> int:
-    """Record the run's claim on every ASV in denoise's `asv_counts`
-    (`claim_amplicon_features`); return how many. The finalize and its backfill both
-    write through this, so the two cannot claim differently."""
-    return await claim_amplicon_features(
-        conn, processing_idx=processing_idx, sequence_hashes=asv_hashes(asv_counts_path)
-    )
+    return prep_sample_idxs, hashes
 
 
 async def finalize_amplicon_sample(
@@ -4082,26 +4079,17 @@ async def finalize_amplicon_sample(
 ) -> tuple[int, int]:
     """Close an amplicon ticket's share of the qiita.amplicon_sample gate from
     denoise's `asv_counts` (one row per counted (prep_sample, ASV)), and return how
-    many samples were written (completed, no_data). `prep_sample_idxs` is the
+    many prep_samples were written (completed, no_data). `prep_sample_idxs` is the
     ticket's pool population, the rows `close_amplicon_samples` may close. In the same
-    transaction, claims the run's ASVs (`claim_amplicon_run_features`), so a sample is
-    'completed' only once its features are claimed.
+    transaction, claims the run's ASVs (`claim_amplicon_features`), so a prep_sample is
+    'completed' only once its ASVs' features are claimed.
 
-    Runs after register-files, so 'completed' never names a sample whose ASVs did
+    Runs after register-files, so 'completed' never names a prep_sample whose ASVs did
     not land. Read from the denoise output for the reason on
     `mint_amplicon_identifiers`: after register-files no staged copy is left."""
-    with duckdb_connect() as duck:
-        completed = [
-            r[0]
-            for r in duck.execute(
-                "SELECT DISTINCT prep_sample_idx FROM read_parquet(?)",
-                [str(asv_counts_path)],
-            ).fetchall()
-        ]
+    completed, hashes = await asyncio.to_thread(read_asv_counts, asv_counts_path)
     async with pool.acquire() as conn, conn.transaction():
-        await claim_amplicon_run_features(
-            conn, processing_idx=processing_idx, asv_counts_path=asv_counts_path
-        )
+        await claim_amplicon_features(conn, processing_idx=processing_idx, sequence_hashes=hashes)
         return await close_amplicon_samples(
             conn,
             processing_idx=processing_idx,

@@ -41,6 +41,7 @@ import pyarrow as pa
 import pyarrow.compute as pc
 import pyarrow.flight as flight
 from qiita_common import analytic as ft
+from qiita_common.actions import AMPLICON_ACTION_ID
 from qiita_common.amplicon_constants import (
     AMPLICON_MEMBERSHIP_VISIBLE_TABLE,
     AMPLICON_SEQUENCE_TABLE,
@@ -97,8 +98,8 @@ class Source:
 # `feature-table build`), so it is not one here. Keyed on the `processing.workflow`
 # value, so a key is a workflow name.
 SOURCES: dict[str, Source] = {
-    "amplicon": Source(
-        method="amplicon",
+    AMPLICON_ACTION_ID: Source(
+        method=AMPLICON_ACTION_ID,
         value_kind="count",
         values_table=AMPLICON_MEMBERSHIP_VISIBLE_TABLE,
         value_column="count",
@@ -149,7 +150,7 @@ class Cohort:
 @dataclass(frozen=True)
 class CohortScope:
     """The cohort a request names, as internal keys: a study or named biosamples, and
-    their live prep_samples, which the route authorizes and every later read keeps to."""
+    their live prep_samples."""
 
     study_idx: int | None = None
     # Each named biosample's value, as the caller sent it, to its biosample_idx.
@@ -348,7 +349,7 @@ async def resolve_cohort(
     pool: asyncpg.Pool, source: Source, request: FeatureTableRequest, scope: CohortScope
 ) -> Cohort:
     """The cohort as one run's table: its columns, the run's settings as a caller sees
-    them, and the cohort's live prep_samples it holds no column for.
+    them, and the cohort's live prep_samples that it holds no column for.
 
     A processed sample is a live QM (`exported_identifier`) of an active run of the
     method whose params contain the request's parameters (as JSON compares them), whose
@@ -386,15 +387,15 @@ async def resolve_cohort(
         json.dumps(parameters),
         ProcessingStatus.ACTIVE,
     )
-    # Read with the ENA-withdrawn rows, to tell them from unprocessed ones.
-    withdrawn = [r for r in rows if r["ena_status"] is not None]
+    # Read with the rows ENA no longer makes available, to tell them from unprocessed ones.
+    unavailable_rows = [r for r in rows if r["ena_status"] is not None]
     processed = [r for r in rows if r["ena_status"] is None]
     if scope.biosample_idx is not None:
         processed_biosamples = {r["biosample_idx"] for r in processed}
-        withdrawn_biosamples = {r["biosample_idx"] for r in withdrawn}
+        unavailable_biosamples = {r["biosample_idx"] for r in unavailable_rows}
         missing = {v: b for v, b in scope.biosample_idx.items() if b not in processed_biosamples}
-        unprocessed = [v for v, b in missing.items() if b not in withdrawn_biosamples]
-        unavailable = [v for v, b in missing.items() if b in withdrawn_biosamples]
+        unprocessed = [v for v, b in missing.items() if b not in unavailable_biosamples]
+        unavailable = [v for v, b in missing.items() if b in unavailable_biosamples]
         if missing:
             reasons = []
             if unprocessed:
@@ -422,9 +423,9 @@ async def resolve_cohort(
     processing_idx = _one_run(source, processed, shown)
 
     served = {r["prep_sample_idx"] for r in processed}
-    # Withdrawn only where the run processed it.
-    withdrawn_here = {
-        r["prep_sample_idx"] for r in withdrawn if r["processing_idx"] == processing_idx
+    # Unavailable only where the run processed it.
+    unavailable_here = {
+        r["prep_sample_idx"] for r in unavailable_rows if r["processing_idx"] == processing_idx
     }
     left_out = await pool.fetch(
         f"SELECT ps.idx, {BIOSAMPLE_NAME_SQL} AS biosample FROM qiita.prep_sample ps"
@@ -452,8 +453,8 @@ async def resolve_cohort(
         left_out=[
             FeatureTableLeftOut(
                 biosample=r["biosample"],
-                reason=FeatureTableLeftOutReason.WITHDRAWN_FROM_ENA
-                if r["idx"] in withdrawn_here
+                reason=FeatureTableLeftOutReason.UNAVAILABLE_AT_ENA
+                if r["idx"] in unavailable_here
                 else FeatureTableLeftOutReason.NOT_PROCESSED,
             )
             for r in left_out

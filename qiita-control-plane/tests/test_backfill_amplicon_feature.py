@@ -14,6 +14,7 @@ import duckdb
 import pytest
 import pytest_asyncio
 from qiita_common.actions import AMPLICON_ACTION_ID
+from qiita_common.models import StepProgressState, WorkTicketState
 
 from qiita_control_plane.backfill.amplicon_feature import apply_backfill, plan_backfill
 from qiita_control_plane.testing.db_seeds import (
@@ -67,13 +68,14 @@ async def world(postgres_pool, tmp_path):
         ticket_idx = await pool.fetchval(
             "INSERT INTO qiita.work_ticket (action_id, action_version, originator_principal_idx,"
             "  scope_target_kind, sequenced_pool_idx, processing_idx, state)"
-            " VALUES ($1, $2, $3, 'sequenced_pool', $4, $5, 'completed')"
+            " VALUES ($1, $2, $3, 'sequenced_pool', $4, $5, $6::qiita.work_ticket_state)"
             " RETURNING work_ticket_idx",
             AMPLICON_ACTION_ID,
             _VERSION,
             owner,
             sequenced_pool,
             processing,
+            WorkTicketState.COMPLETED.value,
         )
         tickets.append(ticket_idx)
         if not step:
@@ -81,8 +83,9 @@ async def world(postgres_pool, tmp_path):
         await pool.execute(
             "INSERT INTO qiita.work_ticket_step"
             " (work_ticket_idx, step_index, attempt, step_name, compute_target, state)"
-            " VALUES ($1, 0, 1, 'denoise', 'local', 'completed')",
+            " VALUES ($1, 0, 1, 'denoise', 'local', $2)",
             ticket_idx,
+            StepProgressState.COMPLETED.value,
         )
         if asvs:
             hashes = [uuid.uuid4() for _ in range(asvs)]

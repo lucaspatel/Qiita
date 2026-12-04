@@ -7,7 +7,7 @@ time because an amplicon ticket covers a whole sequenced pool. How many ASVs a
 sample carries is a count over the lake's `amplicon_membership`, not kept here.
 
 Also the run's claim on its ASVs' features, `qiita.amplicon_feature`, which the
-finalize writes with the gate (the migration says why it exists).
+finalize writes with the gate (`actions.reference.delete_reference_cascade` says why).
 """
 
 from __future__ import annotations
@@ -151,14 +151,15 @@ async def claim_amplicon_features(
 ) -> int:
     """Record the run's claim on the feature of each ASV in `sequence_hashes`
     (`qiita.amplicon_feature`), and return how many there are. Idempotent. Raises
-    `AmpliconFeatureMissingError` if any hash names no feature."""
+    `AmpliconFeatureMissingError` if any hash names no feature. Inserts in feature_idx
+    order, the order a reference delete locks features in."""
     require_transaction(conn)
     resolved = await conn.fetchval(
         "WITH resolved AS ("
         "  SELECT feature_idx FROM qiita.feature WHERE sequence_hash = ANY($2::uuid[])"
         "), claimed AS ("
         "  INSERT INTO qiita.amplicon_feature (processing_idx, feature_idx)"
-        "  SELECT $1, feature_idx FROM resolved"
+        "  SELECT $1, feature_idx FROM resolved ORDER BY feature_idx"
         "  ON CONFLICT (processing_idx, feature_idx) DO NOTHING"
         ") SELECT count(*) FROM resolved",
         processing_idx,
