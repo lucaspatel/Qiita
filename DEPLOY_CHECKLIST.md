@@ -27,7 +27,9 @@ _None yet._
 
 ### 3. Migrations
 
-_None yet._
+- `20261204000000_exported_feature_observed_no_accession` adds a CHECK that an
+  `observed_feature` row carries no accession, and corrects two comments; `dbmate` applies
+  it (#N).
 
 ### 4. Deploy
 
@@ -66,6 +68,15 @@ _None yet._
   jest-phylo 0.3.3 wheel (PyPI, checked by sha256); `assembly-placement` 1.0.0 and
   `long-read-assembly` 1.0.3 change to it in place, at the same versions (#995).
 - A study whose `default_tier` is `public` now admits every signed-in caller to every read gated at `viewer` and to the data-ticket and `QM`/`QP` handle mints; writes keep their floor. Rule: `docs/architecture/data-model.md`, "Who reads a study's data" (#972).
+- `POST /feature-table` serves one processing run's values: a cohort that more than one
+  matching run processed is now a 409 naming each run by the settings that differ, a
+  reference setting is sent and returned as `{name, version}` under the key without `_idx`
+  (a raw `*_reference_idx` is a 422), and the answer adds `left_out`. A client that relied
+  on runs merging names one run in `parameters`. The 413 cap now counts a study's every live
+  prep_sample, processed or not (#N).
+- `DELETE /reference/{idx}` is refused (409), even with `force`, for a reference that any
+  processing run, active or deprecated, holds in a setting (an amplicon run's
+  `sortmerna_reference_idx`) (#N).
 
 ## Deployed history
 

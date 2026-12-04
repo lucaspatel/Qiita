@@ -9,6 +9,8 @@ sample carries is a count over the lake's `amplicon_membership`, not kept here.
 
 from __future__ import annotations
 
+from uuid import UUID
+
 import asyncpg
 from qiita_common.models import AmpliconSampleState
 
@@ -126,3 +128,20 @@ async def close_amplicon_samples(
         prep_sample_idxs,
     )
     return completed, no_data
+
+
+async def asv_feature_idxs(conn: asyncpg.Connection, sequence_hashes: list[UUID]) -> list[int]:
+    """The feature_idx of each ASV in `sequence_hashes`, ascending. Raises if one has no
+    feature row: a reference delete removed it after mint-features minted it, and a
+    re-run mints it again."""
+    rows = await conn.fetch(
+        "SELECT feature_idx FROM qiita.feature WHERE sequence_hash = ANY($1::uuid[])"
+        " ORDER BY feature_idx",
+        sequence_hashes,
+    )
+    if missing := len(set(sequence_hashes)) - len(rows):
+        raise RuntimeError(
+            f"{missing} of the run's {len(set(sequence_hashes))} ASVs have no feature row:"
+            " a reference delete removed them after mint-features; re-run the run"
+        )
+    return [r["feature_idx"] for r in rows]

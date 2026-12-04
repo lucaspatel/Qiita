@@ -248,8 +248,8 @@ fn delete_reference(conn: &LakeWriter, reference_idx: i64) -> Result<serde_json:
     // qiita_control_plane.actions.reference.delete_reference_cascade — the two
     // stores GC the same features independently, so a change to one query must
     // change the other or sequences/features desync across stores. That query
-    // carries one further term this filter omits (`qiita.assembly_membership`);
-    // its comment holds the rationale for the asymmetry.
+    // carries further terms this filter omits, the claims from outside the reference
+    // graph; its comment holds the rationale for the asymmetry.
     let orphan_filter = "feature_idx IN (
             (SELECT feature_idx FROM qiita_lake.reference_membership WHERE reference_idx = ?
              UNION

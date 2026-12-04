@@ -19,7 +19,9 @@ from qiita_common.models import (
     ReferenceStatus,
 )
 
-from ..repositories import row_lock_clause
+from ..repositories import require_transaction, row_lock_clause
+from ..repositories.exported_feature import OBSERVED_FEATURE_KIND
+from ..repositories.processing import count_runs_parameterized_by
 
 # Column projection backing every ReferenceResponse. Imported by
 # routes/reference.py too, so the two callers can't drift (they previously
@@ -46,9 +48,10 @@ _WORK_TICKET_TERMINAL_STATES = TERMINAL_WORK_TICKET_STATES
 
 
 class ReferenceDeleteBlocked(Exception):
-    """Raised when a reference cannot be deleted. `alignment_definitions` and
-    `genome_derivations` and `krepp_builds` (krepp builds not yet removed) block
-    unconditionally (even with force); `in_flight` work tickets always block;
+    """Raised when a reference cannot be deleted. `alignment_definitions`,
+    `genome_derivations`, `krepp_builds` (krepp builds not yet removed) and
+    `processing_runs` block unconditionally (even with force); `in_flight` work tickets
+    always block;
     `terminal` work tickets block only when the caller did not pass force=True."""
 
     def __init__(
@@ -60,6 +63,7 @@ class ReferenceDeleteBlocked(Exception):
         alignment_definitions: int = 0,
         genome_derivations: int = 0,
         krepp_builds: int = 0,
+        processing_runs: int = 0,
     ) -> None:
         self.reference_idx = reference_idx
         self.in_flight = in_flight
@@ -67,9 +71,10 @@ class ReferenceDeleteBlocked(Exception):
         self.alignment_definitions = alignment_definitions
         self.genome_derivations = genome_derivations
         self.krepp_builds = krepp_builds
-        # Alignment definitions, genome derivations and krepp builds all block even with
-        # force; alignment definitions are the one the operator most needs to act on, so
-        # they are reported first when present. The DuckLake
+        self.processing_runs = processing_runs
+        # Alignment definitions, genome derivations, krepp builds and processing runs all
+        # block even with force; alignment definitions are the one the operator most
+        # needs to act on, so they are reported first when present. The DuckLake
         # `alignment` rows are keyed on `feature_idx`, which this delete would
         # orphan-GC, and no route deletes a completed alignment's rows, so a
         # reference that has been aligned against is kept.
@@ -95,6 +100,14 @@ class ReferenceDeleteBlocked(Exception):
                 "take the master copy under PATH_DERIVED with it, and Qiita cannot rebuild "
                 "a krepp index. Force does not override this; remove each build first "
                 "(`qiita-admin krepp-index remove`)"
+            )
+        elif processing_runs:
+            # The reference is part of each run's identity. If it were deleted, a caller
+            # could no longer name those runs by it or read it back, and could not tell
+            # two such runs over one cohort apart.
+            reason = (
+                f"{processing_runs} processing run(s) were parameterized by it, so it cannot"
+                " be deleted, with or without force; deprecating a run does not change that"
             )
         elif in_flight:
             reason = (
@@ -133,14 +146,15 @@ async def assert_reference_deletable(
     Returns the reference's current status on success. Raises
     ReferenceNotFound if it doesn't exist, or ReferenceDeleteBlocked if work
     tickets reference it (in-flight always; terminal unless force), if any
-    alignment definition aligns against it, or if it asserts any genome derivation
-    (both always, even with force). Run this
+    alignment definition aligns against it, it asserts any genome derivation, or a
+    processing run names it (always, even with force). Run this
     *before* any destructive step so a blocked delete touches nothing.
 
     `hold=True` locks the reference row until the caller's transaction ends, which must
     be a READ COMMITTED one (under REPEATABLE READ the counts after the wait would not
     see what the wait was for). An INSERT of a row whose foreign key names the reference
-    (a work ticket, a genome derivation) takes a key-share lock on it: one that has not
+    (a work ticket, a genome derivation) takes a key-share lock on it, as a processing
+    mint does on each reference its params name (`hold_run_references`): one that has not
     committed yet makes this wait and then count its row, and one that starts later
     waits for the delete. A write that leaves no such lock is not held out: a change to
     an existing ticket's state, or an alignment definition, whose reference is JSON."""
@@ -185,10 +199,12 @@ async def assert_reference_deletable(
         INDEX_TYPE_KREPP,
         ReferenceIndexState.REMOVED.value,
     )
+    processing_runs = await count_runs_parameterized_by(conn, reference_idx)
     if (
         alignment_definitions
         or genome_derivations
         or krepp_builds
+        or processing_runs
         or in_flight
         or (terminal and not force)
     ):
@@ -199,6 +215,7 @@ async def assert_reference_deletable(
             alignment_definitions=alignment_definitions,
             genome_derivations=genome_derivations,
             krepp_builds=krepp_builds,
+            processing_runs=processing_runs,
         )
     return status
 
@@ -209,19 +226,19 @@ async def delete_reference_cascade(
 ) -> dict[str, int]:
     """Tear down every Postgres row owned by a reference, in FK-dependency
     order, ending with the `qiita.reference` row itself. Must run inside the
-    caller's transaction; the caller must have already gated via
-    `assert_reference_deletable`.
+    caller's transaction (the orphan read's lock lasts only that long); the caller must
+    have already gated via `assert_reference_deletable`.
 
     The schema uses ON DELETE RESTRICT throughout (no cascades), so order is
     explicit: work_ticket (→ work_ticket_step CASCADEs) → reference_index →
     reference_membership → annotation_to_term → reference_annotation → orphan
     annotation_term → orphan feature_genome/feature → orphan genome → reference.
     Features, genomes and terms are deleted only when *orphaned* — claimed by
-    nothing that outlives this delete — so a shared one survives. A feature has one
-    claim from outside the reference graph: `qiita.assembly_membership`, which keeps
-    an assembled contig's feature whatever happens to the reference.
+    nothing that outlives this delete — so a shared one survives, including one claimed
+    from outside the reference graph (the orphan read below lists those claims).
 
     Returns the per-table delete counts for the caller's response."""
+    require_transaction(conn)
     # Orphan features: this reference's features that nothing else claims.
     #
     # A reference claims a feature in TWO ways, and both count: as a member
@@ -238,51 +255,67 @@ async def delete_reference_cascade(
     # so a parent always carries that reference's membership row and the right side
     # covers it there.
     #
-    # assembly_membership is a claim from OUTSIDE the reference graph, and appears on
-    # the RIGHT side only. An assembled contig is minted through the same mint-features
-    # path and the same canonical hash as a reference sequence, so a contig whose bytes
-    # match a reference sequence collapses to one feature_idx. The FK declares no
-    # ON DELETE action, so deleting a feature an assembly still claims raises
-    # ForeignKeyViolationError and aborts the whole cascade. It is absent from the LEFT
-    # side because an assembly claim carries no reference_idx — this reference does not
-    # own it and deleting this reference does not release it.
+    # The claims from OUTSIDE the reference graph appear on the RIGHT side only: they
+    # carry no reference_idx, so deleting this reference does not release them. An
+    # assembled contig and an ASV are minted through the same mint-features path and
+    # canonical hash as a reference sequence, so one whose bytes match a reference
+    # sequence shares its feature_idx. Deleting a feature an assembly claims would fail on
+    # its FK and abort the cascade, and one an ASV's live handle names would retire the
+    # handle. An amplicon run mints its ASVs' handles when it finishes, so that handle is
+    # also the only Postgres record of an ASV no table has published yet.
     #
-    # Computed before the DELETEs below (the EXCEPT needs this reference's rows
-    # present). The two reference-claim terms MUST match the data-plane orphan
-    # computation in qiita-data-plane's crate::flight_service::lake_edit::delete_reference —
-    # the two stores GC the same features independently, so a change to either query must
-    # change the other or sequences/features desync across stores. The assembly term is
-    # deliberately Postgres-only: an assembly's contig bytes land in
-    # qiita_lake.assembled_sequence(_chunks) once its assembly_load step has run, so
-    # dropping the qiita_lake.reference_sequences copy of a feature no reference claims
-    # leaves the assembly's own copy resolvable, keyed by the qiita.feature row this
-    # query retains.
+    # The two reference-claim terms MUST match the data-plane orphan computation in
+    # qiita-data-plane's crate::flight_service::lake_edit::delete_reference — the two
+    # stores GC the same features independently, so a change to either query must
+    # change the other or sequences/features desync across stores. The outside claims
+    # are deliberately Postgres-only: an assembly's contigs and an amplicon run's ASVs
+    # keep their own bytes in the lake (`assembled_sequence(_chunks)`,
+    # `amplicon_sequence`), so dropping the `reference_sequences` copy leaves the
+    # feature resolvable, keyed by the qiita.feature row this query retains.
     #
-    # The assembly term is scoped to `claimed` rather than reading the table whole:
-    # unlike the other two it has no reference_idx to filter on, and assembly_membership
-    # grows per (prep_sample x run x contig). The IN keeps it on an index-only scan of
-    # assembly_membership(feature_idx), so the cost tracks the size of THIS reference,
-    # not of every assembly ever loaded. Measured on Postgres 17.10, 1M
-    # assembly_membership rows and 50k members in the deleted reference: 158 ms scoped
-    # against 844 ms reading the table whole.
-    orphan_features = [
-        r["feature_idx"]
-        for r in await conn.fetch(
-            "WITH claimed AS ("
-            "  SELECT feature_idx FROM qiita.reference_membership WHERE reference_idx = $1"
-            "  UNION"
-            "  SELECT feature_idx FROM qiita.reference_annotation WHERE reference_idx = $1)"
-            "  SELECT feature_idx FROM claimed"
-            " EXCEPT"
-            " ( SELECT feature_idx FROM qiita.reference_membership WHERE reference_idx <> $1"
-            "  UNION"
-            "  SELECT feature_idx FROM qiita.reference_annotation WHERE reference_idx <> $1"
-            "  UNION"
-            "  SELECT am.feature_idx FROM qiita.assembly_membership am"
-            "   WHERE am.feature_idx IN (SELECT feature_idx FROM claimed))",
-            reference_idx,
+    # The outside terms are scoped to `claimed` rather than reading their tables whole,
+    # which grow per run x feature: the IN keeps each on an index-only scan of its
+    # feature_idx index, so the cost tracks the size of THIS reference. Measured on
+    # Postgres 17.10, 1M assembly_membership rows and 50k members in the deleted
+    # reference: 158 ms scoped against 844 ms reading the table whole.
+    #
+    # Read before the DELETEs below: the EXCEPT needs this reference's rows present.
+    orphan_sql = (
+        "WITH claimed AS ("
+        "  SELECT feature_idx FROM qiita.reference_membership WHERE reference_idx = $1"
+        "  UNION"
+        "  SELECT feature_idx FROM qiita.reference_annotation WHERE reference_idx = $1)"
+        "  SELECT feature_idx FROM claimed"
+        " EXCEPT"
+        " ( SELECT feature_idx FROM qiita.reference_membership WHERE reference_idx <> $1"
+        "  UNION"
+        "  SELECT feature_idx FROM qiita.reference_annotation WHERE reference_idx <> $1"
+        "  UNION"
+        "  SELECT am.feature_idx FROM qiita.assembly_membership am"
+        "   WHERE am.feature_idx IN (SELECT feature_idx FROM claimed)"
+        "  UNION"
+        "  SELECT ef.feature_idx FROM qiita.exported_feature ef"
+        f"   WHERE ef.entity_kind = '{OBSERVED_FEATURE_KIND}' AND NOT ef.retired"
+        "     AND ef.feature_idx IN (SELECT feature_idx FROM claimed))"
+    )
+    candidates = [r["feature_idx"] for r in await conn.fetch(orphan_sql, reference_idx)]
+    # A claim being written now is not in the read above. Its FK check holds a key-share
+    # lock on the feature row until it commits, which FOR UPDATE waits out; a claim that
+    # starts later waits for this delete instead. So lock the candidates, in feature_idx
+    # order, the order the ASV handle mint locks them in, then read the claims again.
+    orphan_features: list[int] = []
+    if candidates:
+        await conn.execute(
+            "SELECT 1 FROM qiita.feature WHERE feature_idx = ANY($1::bigint[])"
+            " ORDER BY feature_idx FOR UPDATE",
+            candidates,
         )
-    ]
+        locked = set(candidates)
+        orphan_features = [
+            r["feature_idx"]
+            for r in await conn.fetch(orphan_sql, reference_idx)
+            if r["feature_idx"] in locked
+        ]
 
     work_ticket_deleted = _rowcount(
         await conn.execute("DELETE FROM qiita.work_ticket WHERE reference_idx = $1", reference_idx)

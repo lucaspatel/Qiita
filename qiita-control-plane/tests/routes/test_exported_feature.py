@@ -253,6 +253,9 @@ async def test_an_unknown_genome_is_refused_and_nothing_partial_is_returned(role
         )
         assert resp.status_code == 422, resp.text
         assert "unknown genome_idx" in resp.json()["detail"]
+        assert not await db.fetchval(
+            "SELECT count(*) FROM qiita.exported_feature WHERE genome_idx = $1", genome_idx
+        )
     finally:
         await _drop_identifiers(db, genome_idxs=[genome_idx])
         await db.execute("DELETE FROM qiita.genome WHERE genome_idx = $1", genome_idx)
