@@ -340,6 +340,38 @@ async def test_delete_reference_keeps_a_feature_an_assembly_claims(
         )
 
 
+async def _member_features(pool, ref_idx, n):
+    """`n` features, each a member of the reference."""
+    features = [
+        await pool.fetchval(
+            "INSERT INTO qiita.feature (sequence_hash) VALUES (gen_random_uuid())"
+            " RETURNING feature_idx"
+        )
+        for _ in range(n)
+    ]
+    await pool.executemany(
+        "INSERT INTO qiita.reference_membership (reference_idx, feature_idx) VALUES ($1, $2)",
+        [(ref_idx, f) for f in features],
+    )
+    return features
+
+
+async def _drop_features(pool, features):
+    await pool.execute(
+        "DELETE FROM qiita.reference_membership WHERE feature_idx = ANY($1::bigint[])", features
+    )
+    await pool.execute("DELETE FROM qiita.feature WHERE feature_idx = ANY($1::bigint[])", features)
+
+
+async def _amplicon_run(pool, **params):
+    return await pool.fetchval(
+        "INSERT INTO qiita.processing (params_hash, workflow, version, params)"
+        " VALUES ($1, 'amplicon', '1.1.0', $2::jsonb) RETURNING processing_idx",
+        uuid.uuid4().bytes + uuid.uuid4().bytes,
+        json.dumps({"workflow": "amplicon", "version": "1.1.0", **params}),
+    )
+
+
 async def test_delete_reference_keeps_a_feature_a_published_asv_names(
     client, postgres_pool, human_admin_session
 ):
@@ -348,17 +380,7 @@ async def test_delete_reference_keeps_a_feature_a_published_asv_names(
     the handle would be retired as naming nothing, though the ASV's counts and bytes are
     still in the lake."""
     ref_idx = await _create_ref(client, f"del-asv-{uuid.uuid4()}")
-    asv, orphan = [
-        await postgres_pool.fetchval(
-            "INSERT INTO qiita.feature (sequence_hash) VALUES (gen_random_uuid())"
-            " RETURNING feature_idx"
-        )
-        for _ in range(2)
-    ]
-    await postgres_pool.executemany(
-        "INSERT INTO qiita.reference_membership (reference_idx, feature_idx) VALUES ($1, $2)",
-        [(ref_idx, asv), (ref_idx, orphan)],
-    )
+    asv, orphan = await _member_features(postgres_pool, ref_idx, 2)
     handle = await postgres_pool.fetchval(
         "INSERT INTO qiita.exported_feature (entity_kind, feature_idx, created_by_idx)"
         " VALUES ($3, $1, $2) RETURNING idx",
@@ -384,13 +406,36 @@ async def test_delete_reference_keeps_a_feature_a_published_asv_names(
     finally:
         # exported_feature belongs to no entity graph; the row goes before its feature.
         await postgres_pool.execute("DELETE FROM qiita.exported_feature WHERE idx = $1", handle)
-        await postgres_pool.execute(
-            "DELETE FROM qiita.reference_membership WHERE feature_idx = ANY($1::bigint[])",
+        await _drop_features(postgres_pool, [asv, orphan])
+
+
+async def test_delete_reference_keeps_a_feature_an_amplicon_run_observed(client, postgres_pool):
+    """An ASV no table has published yet still has its counts and bytes in the lake under
+    the feature it shares with a reference sequence; the run's claim keeps that feature,
+    so a table built over the run later can still name it."""
+    ref_idx = await _create_ref(client, f"del-amplicon-{uuid.uuid4()}")
+    asv, orphan = await _member_features(postgres_pool, ref_idx, 2)
+    run = await _amplicon_run(postgres_pool, trim=150)
+    await postgres_pool.execute(
+        "INSERT INTO qiita.amplicon_feature (processing_idx, feature_idx) VALUES ($1, $2)",
+        run,
+        asv,
+    )
+    try:
+        resp = await client.delete(URL_REFERENCE_BY_IDX.format(reference_idx=ref_idx))
+        assert resp.status_code == 200, resp.text
+        assert resp.json()["orphan_feature_count"] == 1
+        surviving = await postgres_pool.fetch(
+            "SELECT feature_idx FROM qiita.feature WHERE feature_idx = ANY($1::bigint[])",
             [asv, orphan],
         )
+        assert [r["feature_idx"] for r in surviving] == [asv]
+    finally:
         await postgres_pool.execute(
-            "DELETE FROM qiita.feature WHERE feature_idx = ANY($1::bigint[])", [asv, orphan]
+            "DELETE FROM qiita.amplicon_feature WHERE processing_idx = $1", run
         )
+        await postgres_pool.execute("DELETE FROM qiita.processing WHERE processing_idx = $1", run)
+        await _drop_features(postgres_pool, [asv, orphan])
 
 
 async def test_delete_reference_gcs_annotated_features(client, postgres_pool):

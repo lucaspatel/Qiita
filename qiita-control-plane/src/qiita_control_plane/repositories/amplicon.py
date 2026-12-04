@@ -5,9 +5,14 @@ when the runner mints the run identity, then 'completed' or 'no_data' when the
 run's terminal `finalize-amplicon-sample` action closes it. Written a pool at a
 time because an amplicon ticket covers a whole sequenced pool. How many ASVs a
 sample carries is a count over the lake's `amplicon_membership`, not kept here.
+
+Also the run's claim on its ASVs' features, `qiita.amplicon_feature`, which the
+finalize writes with the gate (the migration says why it exists).
 """
 
 from __future__ import annotations
+
+from uuid import UUID
 
 import asyncpg
 from qiita_common.models import AmpliconSampleState
@@ -126,3 +131,40 @@ async def close_amplicon_samples(
         prep_sample_idxs,
     )
     return completed, no_data
+
+
+class AmpliconFeatureMissingError(RuntimeError):
+    """ASVs of a run whose sequence_hash names no qiita.feature row."""
+
+    def __init__(self, processing_idx: int, missing: int, total: int) -> None:
+        self.processing_idx = processing_idx
+        self.missing = missing
+        super().__init__(
+            f"{missing} of the {total} ASVs of processing {processing_idx} have no feature"
+            " row: a reference delete removed them after mint-features minted them; re-run"
+            " the run to mint them again"
+        )
+
+
+async def claim_amplicon_features(
+    conn: asyncpg.Connection, *, processing_idx: int, sequence_hashes: list[UUID]
+) -> int:
+    """Record the run's claim on the feature of each ASV in `sequence_hashes`
+    (`qiita.amplicon_feature`), and return how many there are. Idempotent. Raises
+    `AmpliconFeatureMissingError` if any hash names no feature."""
+    require_transaction(conn)
+    resolved = await conn.fetchval(
+        "WITH resolved AS ("
+        "  SELECT feature_idx FROM qiita.feature WHERE sequence_hash = ANY($2::uuid[])"
+        "), claimed AS ("
+        "  INSERT INTO qiita.amplicon_feature (processing_idx, feature_idx)"
+        "  SELECT $1, feature_idx FROM resolved"
+        "  ON CONFLICT (processing_idx, feature_idx) DO NOTHING"
+        ") SELECT count(*) FROM resolved",
+        processing_idx,
+        sequence_hashes,
+    )
+    total = len(set(sequence_hashes))
+    if resolved != total:
+        raise AmpliconFeatureMissingError(processing_idx, total - resolved, total)
+    return total

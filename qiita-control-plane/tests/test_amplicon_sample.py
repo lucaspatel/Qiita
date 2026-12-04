@@ -2,7 +2,8 @@
 
 The runner materializes 'pending' for the pool's population at the run-identity
 mint; `finalize-amplicon-sample` closes it from denoise's `asv_counts` —
-'completed' with an ASV count for each counted sample, 'no_data' for the rest.
+'completed' with an ASV count for each counted sample, 'no_data' for the rest — and
+claims the run's ASVs in `qiita.amplicon_feature` in the same transaction.
 """
 
 import uuid
@@ -13,6 +14,7 @@ import pytest
 
 from qiita_control_plane.actions.library import finalize_amplicon_sample
 from qiita_control_plane.repositories.amplicon import (
+    AmpliconFeatureMissingError,
     close_amplicon_samples,
     create_amplicon_samples_pending,
 )
@@ -56,15 +58,20 @@ async def run(postgres_pool):
             version="1.1.0",
             params={"workflow": "amplicon", "version": "1.1.0", "probe": str(uuid.uuid4())},
         )
+    features: list[int] = []
     yield {
         "processing_idx": processing["processing_idx"],
         "pool_idx": pool_idx,
         "prep_sample_idxs": sorted(ps for _, ps in samples),
         "owner_idx": owner,
+        "features": features,
     }
+    for table in ("amplicon_sample", "amplicon_feature"):
+        await postgres_pool.execute(
+            f"DELETE FROM qiita.{table} WHERE processing_idx = $1", processing["processing_idx"]
+        )
     await postgres_pool.execute(
-        "DELETE FROM qiita.amplicon_sample WHERE processing_idx = $1",
-        processing["processing_idx"],
+        "DELETE FROM qiita.feature WHERE feature_idx = ANY($1::bigint[])", features
     )
     await postgres_pool.execute(
         "DELETE FROM qiita.processing WHERE processing_idx = $1", processing["processing_idx"]
@@ -87,6 +94,32 @@ async def _states(pool, processing_idx):
         processing_idx,
     )
     return {r["prep_sample_idx"]: r["state"] for r in rows}
+
+
+async def _minted(pool, run, path: Path, *, skip: int = 0) -> Path:
+    """Mint a feature for each ASV in `path`, as mint-features does, but the first
+    `skip`; return `path`."""
+    hashes = [
+        r[0]
+        for r in duckdb.sql(f"SELECT DISTINCT sequence_hash FROM '{path}' ORDER BY 1").fetchall()
+    ]
+    for h in hashes[skip:]:
+        run["features"].append(
+            await pool.fetchval(
+                "INSERT INTO qiita.feature (sequence_hash) VALUES ($1) RETURNING feature_idx", h
+            )
+        )
+    return path
+
+
+async def _claimed(pool, processing_idx) -> list[int]:
+    return sorted(
+        r["feature_idx"]
+        for r in await pool.fetch(
+            "SELECT feature_idx FROM qiita.amplicon_feature WHERE processing_idx = $1",
+            processing_idx,
+        )
+    )
 
 
 def _write_asv_counts(dir_: Path, asvs_per_sample: dict[int, int]) -> Path:
@@ -122,7 +155,9 @@ async def test_finalize_completes_counted_samples_and_closes_the_rest(postgres_p
         postgres_pool,
         processing_idx=run["processing_idx"],
         prep_sample_idxs=run["prep_sample_idxs"],
-        asv_counts_path=_write_asv_counts(tmp_path, {a: 2, c: 5}),
+        asv_counts_path=await _minted(
+            postgres_pool, run, _write_asv_counts(tmp_path, {a: 2, c: 5})
+        ),
     )
     assert written == (2, 1)
     assert await _states(postgres_pool, run["processing_idx"]) == {
@@ -130,6 +165,27 @@ async def test_finalize_completes_counted_samples_and_closes_the_rest(postgres_p
         b: "no_data",
         c: "completed",
     }
+    assert await _claimed(postgres_pool, run["processing_idx"]) == sorted(run["features"])
+
+
+async def test_finalize_refuses_an_asv_whose_feature_is_gone(postgres_pool, run, tmp_path):
+    """A reference delete between mint-features and the finalize took an ASV's feature:
+    the finalize fails, closing no sample and claiming nothing, so a re-run mints it
+    again rather than a table naming a feature that does not exist."""
+    a, *_ = run["prep_sample_idxs"]
+    await _create_amplicon_gate_pending(
+        postgres_pool, processing_idx=run["processing_idx"], sequenced_pool_idx=run["pool_idx"]
+    )
+    path = await _minted(postgres_pool, run, _write_asv_counts(tmp_path, {a: 3}), skip=1)
+    with pytest.raises(AmpliconFeatureMissingError, match="1 of the 3 ASVs"):
+        await finalize_amplicon_sample(
+            postgres_pool,
+            processing_idx=run["processing_idx"],
+            prep_sample_idxs=run["prep_sample_idxs"],
+            asv_counts_path=path,
+        )
+    assert set((await _states(postgres_pool, run["processing_idx"])).values()) == {"pending"}
+    assert await _claimed(postgres_pool, run["processing_idx"]) == []
 
 
 async def test_a_rerun_reopens_no_data_but_keeps_completed(postgres_pool, run):
@@ -164,7 +220,7 @@ async def test_a_sample_denoise_counted_no_asvs_for_is_closed_no_data(postgres_p
         postgres_pool,
         processing_idx=run["processing_idx"],
         prep_sample_idxs=run["prep_sample_idxs"],
-        asv_counts_path=_write_asv_counts(tmp_path, {a: 2}),
+        asv_counts_path=await _minted(postgres_pool, run, _write_asv_counts(tmp_path, {a: 2})),
     )
     # a counted ASVs; b and the third sample counted none.
     assert written == (1, 2)

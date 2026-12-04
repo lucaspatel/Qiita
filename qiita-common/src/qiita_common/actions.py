@@ -224,6 +224,10 @@ ESTIMATE_FEATURE_TABLE_ACTION_ID = "estimate-feature-table"
 # readers that key on the constant above key on this one.
 ALIGN_DENOVO_ACTION_ID = "align-denovo"
 
+# The amplicon action's bare id (workflows/amplicon/<version>.yaml), keyed on by the
+# backfill that reads its finished tickets' denoise output.
+AMPLICON_ACTION_ID = "amplicon"
+
 
 class Audience(BaseModel):
     """Who may invoke this action — answers "may invoke", not "may execute".

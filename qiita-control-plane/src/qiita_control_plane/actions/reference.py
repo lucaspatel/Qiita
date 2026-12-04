@@ -218,9 +218,10 @@ async def delete_reference_cascade(
     reference_membership → annotation_to_term → reference_annotation → orphan
     annotation_term → orphan feature_genome/feature → orphan genome → reference.
     Features, genomes and terms are deleted only when *orphaned* — claimed by
-    nothing that outlives this delete — so a shared one survives. A feature has one
-    claim from outside the reference graph: `qiita.assembly_membership`, which keeps
-    an assembled contig's feature whatever happens to the reference.
+    nothing that outlives this delete — so a shared one survives. A feature has claims
+    from outside the reference graph too: an assembled contig (`assembly_membership`),
+    an ASV an amplicon run observed (`amplicon_feature`), and a published ASV handle
+    keep it whatever happens to the reference.
 
     Returns the per-table delete counts for the caller's response."""
     # Orphan features: this reference's features that nothing else claims.
@@ -239,59 +240,52 @@ async def delete_reference_cascade(
     # so a parent always carries that reference's membership row and the right side
     # covers it there.
     #
-    # assembly_membership is a claim from OUTSIDE the reference graph, and appears on
-    # the RIGHT side only. An assembled contig is minted through the same mint-features
-    # path and the same canonical hash as a reference sequence, so a contig whose bytes
-    # match a reference sequence collapses to one feature_idx. The FK declares no
-    # ON DELETE action, so deleting a feature an assembly still claims raises
-    # ForeignKeyViolationError and aborts the whole cascade. It is absent from the LEFT
-    # side because an assembly claim carries no reference_idx — this reference does not
-    # own it and deleting this reference does not release it.
+    # The claims from OUTSIDE the reference graph appear on the RIGHT side only: they
+    # carry no reference_idx, so deleting this reference does not release them. An
+    # assembled contig and an ASV are minted through the same mint-features path and
+    # canonical hash as a reference sequence, so one whose bytes match a reference
+    # sequence shares its feature_idx. Their FKs declare no ON DELETE action, so deleting
+    # a feature they claim would abort the cascade; a published ASV handle's FK would
+    # instead retire the handle.
     #
-    # Computed before the DELETEs below (the EXCEPT needs this reference's rows
-    # present). The two reference-claim terms MUST match the data-plane orphan
-    # computation in qiita-data-plane's crate::flight_service::lake_edit::delete_reference —
-    # the two stores GC the same features independently, so a change to either query must
-    # change the other or sequences/features desync across stores. The assembly term is
-    # deliberately Postgres-only: an assembly's contig bytes land in
-    # qiita_lake.assembled_sequence(_chunks) once its assembly_load step has run, so
-    # dropping the qiita_lake.reference_sequences copy of a feature no reference claims
-    # leaves the assembly's own copy resolvable, keyed by the qiita.feature row this
-    # query retains.
+    # The two reference-claim terms MUST match the data-plane orphan computation in
+    # qiita-data-plane's crate::flight_service::lake_edit::delete_reference — the two
+    # stores GC the same features independently, so a change to either query must
+    # change the other or sequences/features desync across stores. The outside claims
+    # are deliberately Postgres-only: an assembly's contigs and an amplicon run's ASVs
+    # keep their own bytes in the lake (`assembled_sequence(_chunks)`,
+    # `amplicon_sequence`), so dropping the `reference_sequences` copy leaves the
+    # feature resolvable, keyed by the qiita.feature row this query retains.
     #
-    # The assembly term is scoped to `claimed` rather than reading the table whole:
-    # unlike the other two it has no reference_idx to filter on, and assembly_membership
-    # grows per (prep_sample x run x contig). The IN keeps it on an index-only scan of
-    # assembly_membership(feature_idx), so the cost tracks the size of THIS reference,
-    # not of every assembly ever loaded. Measured on Postgres 17.10, 1M
-    # assembly_membership rows and 50k members in the deleted reference: 158 ms scoped
-    # against 844 ms reading the table whole.
+    # The outside terms are scoped to `claimed` rather than reading their tables whole,
+    # which grow per run x feature: the IN keeps each on an index-only scan of its
+    # feature_idx index, so the cost tracks the size of THIS reference. Measured on
+    # Postgres 17.10, 1M assembly_membership rows and 50k members in the deleted
+    # reference: 158 ms scoped against 844 ms reading the table whole.
     #
-    # A live observed-feature handle is an outside claim too: an ASV that matches a
-    # reference sequence shares its feature_idx, and its published QF must keep naming a
-    # feature that exists.
-    orphan_features = [
-        r["feature_idx"]
-        for r in await conn.fetch(
-            "WITH claimed AS ("
-            "  SELECT feature_idx FROM qiita.reference_membership WHERE reference_idx = $1"
-            "  UNION"
-            "  SELECT feature_idx FROM qiita.reference_annotation WHERE reference_idx = $1)"
-            "  SELECT feature_idx FROM claimed"
-            " EXCEPT"
-            " ( SELECT feature_idx FROM qiita.reference_membership WHERE reference_idx <> $1"
-            "  UNION"
-            "  SELECT feature_idx FROM qiita.reference_annotation WHERE reference_idx <> $1"
-            "  UNION"
-            "  SELECT am.feature_idx FROM qiita.assembly_membership am"
-            "   WHERE am.feature_idx IN (SELECT feature_idx FROM claimed)"
-            "  UNION"
-            "  SELECT ef.feature_idx FROM qiita.exported_feature ef"
-            f"   WHERE ef.entity_kind = '{OBSERVED_FEATURE_KIND}' AND NOT ef.retired"
-            "     AND ef.feature_idx IN (SELECT feature_idx FROM claimed))",
-            reference_idx,
-        )
-    ]
+    # Read before the DELETEs below: the EXCEPT needs this reference's rows present.
+    orphan_sql = (
+        "WITH claimed AS ("
+        "  SELECT feature_idx FROM qiita.reference_membership WHERE reference_idx = $1"
+        "  UNION"
+        "  SELECT feature_idx FROM qiita.reference_annotation WHERE reference_idx = $1)"
+        "  SELECT feature_idx FROM claimed"
+        " EXCEPT"
+        " ( SELECT feature_idx FROM qiita.reference_membership WHERE reference_idx <> $1"
+        "  UNION"
+        "  SELECT feature_idx FROM qiita.reference_annotation WHERE reference_idx <> $1"
+        "  UNION"
+        "  SELECT am.feature_idx FROM qiita.assembly_membership am"
+        "   WHERE am.feature_idx IN (SELECT feature_idx FROM claimed)"
+        "  UNION"
+        "  SELECT af.feature_idx FROM qiita.amplicon_feature af"
+        "   WHERE af.feature_idx IN (SELECT feature_idx FROM claimed)"
+        "  UNION"
+        "  SELECT ef.feature_idx FROM qiita.exported_feature ef"
+        f"   WHERE ef.entity_kind = '{OBSERVED_FEATURE_KIND}' AND NOT ef.retired"
+        "     AND ef.feature_idx IN (SELECT feature_idx FROM claimed))"
+    )
+    orphan_features = [r["feature_idx"] for r in await conn.fetch(orphan_sql, reference_idx)]
 
     work_ticket_deleted = _rowcount(
         await conn.execute("DELETE FROM qiita.work_ticket WHERE reference_idx = $1", reference_idx)

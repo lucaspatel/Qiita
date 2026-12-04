@@ -79,7 +79,11 @@ from ..repositories.alignment_definition import (
     ALIGNMENT_SAMPLE_COMPLETED,
     ALIGNMENT_SAMPLE_INVALIDATED,
 )
-from ..repositories.amplicon import assert_pool_samples_completed, close_amplicon_samples
+from ..repositories.amplicon import (
+    assert_pool_samples_completed,
+    claim_amplicon_features,
+    close_amplicon_samples,
+)
 from ..repositories.assembly import (
     ASSEMBLY_GENOME_MAP_ROWS_SQL,
     ASSEMBLY_MEMBER_GENOME_SQL,
@@ -4047,6 +4051,28 @@ async def mint_amplicon_identifiers(
     return len(prep_sample_idxs)
 
 
+def asv_hashes(asv_counts_path: Path) -> list[UUID]:
+    """Each distinct ASV in denoise's `asv_counts`, by its sequence_hash."""
+    with duckdb_connect() as duck:
+        return [
+            r[0]
+            for r in duck.execute(
+                "SELECT DISTINCT sequence_hash FROM read_parquet(?)", [str(asv_counts_path)]
+            ).fetchall()
+        ]
+
+
+async def claim_amplicon_run_features(
+    conn: asyncpg.Connection, *, processing_idx: int, asv_counts_path: Path
+) -> int:
+    """Record the run's claim on every ASV in denoise's `asv_counts`
+    (`claim_amplicon_features`); return how many. The finalize and its backfill both
+    write through this, so the two cannot claim differently."""
+    return await claim_amplicon_features(
+        conn, processing_idx=processing_idx, sequence_hashes=asv_hashes(asv_counts_path)
+    )
+
+
 async def finalize_amplicon_sample(
     pool: asyncpg.Pool,
     *,
@@ -4057,7 +4083,9 @@ async def finalize_amplicon_sample(
     """Close an amplicon ticket's share of the qiita.amplicon_sample gate from
     denoise's `asv_counts` (one row per counted (prep_sample, ASV)), and return how
     many samples were written (completed, no_data). `prep_sample_idxs` is the
-    ticket's pool population, the rows `close_amplicon_samples` may close.
+    ticket's pool population, the rows `close_amplicon_samples` may close. In the same
+    transaction, claims the run's ASVs (`claim_amplicon_run_features`), so a sample is
+    'completed' only once its features are claimed.
 
     Runs after register-files, so 'completed' never names a sample whose ASVs did
     not land. Read from the denoise output for the reason on
@@ -4071,6 +4099,9 @@ async def finalize_amplicon_sample(
             ).fetchall()
         ]
     async with pool.acquire() as conn, conn.transaction():
+        await claim_amplicon_run_features(
+            conn, processing_idx=processing_idx, asv_counts_path=asv_counts_path
+        )
         return await close_amplicon_samples(
             conn,
             processing_idx=processing_idx,
