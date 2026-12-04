@@ -66,21 +66,21 @@ async def run(postgres_pool):
         "owner_idx": owner,
         "features": features,
     }
-    for table in ("amplicon_sample", "amplicon_feature"):
-        await postgres_pool.execute(
-            f"DELETE FROM qiita.{table} WHERE processing_idx = $1", processing["processing_idx"]
-        )
     await postgres_pool.execute(
-        "DELETE FROM qiita.feature WHERE feature_idx = ANY($1::bigint[])", features
+        "DELETE FROM qiita.amplicon_feature WHERE processing_idx = $1",
+        processing["processing_idx"],
     )
     await postgres_pool.execute(
-        "DELETE FROM qiita.processing WHERE processing_idx = $1", processing["processing_idx"]
+        "DELETE FROM qiita.feature WHERE feature_idx = ANY($1::bigint[])", features
     )
     await teardown_entity_graph(
         postgres_pool,
         study_idxs=[],
         biosample_idxs=[b for b, _ in samples],
         prep_sample_idxs=[ps for _, ps in samples],
+    )
+    await postgres_pool.execute(
+        "DELETE FROM qiita.processing WHERE processing_idx = $1", processing["processing_idx"]
     )
     await postgres_pool.execute("DELETE FROM qiita.sequenced_pool WHERE idx = $1", pool_idx)
     await postgres_pool.execute("DELETE FROM qiita.sequencing_run WHERE idx = $1", run_idx)
