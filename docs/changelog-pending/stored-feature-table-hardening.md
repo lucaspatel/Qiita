@@ -1,0 +1,39 @@
+### Added
+
+- **`qiita-admin backfill amplicon-feature` (#N).** Records the feature claims of
+  amplicon runs that finished before the finalize kept them (see Fixed), from each
+  ticket's denoise output in scratch. Dry-run by default; lists each ticket it cannot
+  claim.
+
+### Changed
+
+- **A stored-value feature table is one processing run's values (#N).** `POST /feature-table`
+  no longer merges runs it judged comparable: a cohort that more than one matching run
+  processed is a 409 naming each run by the settings in which they differ, and the caller
+  picks one with `parameters`. Runs over different SortMeRNA references, primers or trim
+  lengths therefore never land in one table. A run setting that names a reference is shown
+  and accepted as `{name, version}` under the key without `_idx` (`sortmerna_reference`);
+  a raw `*_reference_idx` parameter is a 422. The answer's metadata reports every setting of
+  the run, and `left_out` lists the cohort's prep_samples the table holds no column for, by
+  biosample, with `reason` `not_processed` or `withdrawn_from_ena`. A study cohort is now
+  authorized over every live prep_sample in it, not only the processed ones, and the 413
+  cap counts those too. `qiita feature-table select` records both in its manifest.
+- **A reference that a processing run holds in a setting cannot be deleted (#N),** with or
+  without `force`, whether the run is active or deprecated: `DELETE /reference/{idx}` is a
+  409. The reference is part of the run's identity, so deleting it would leave runs no
+  caller could choose between or read back.
+
+### Fixed
+
+- **Deleting a reference keeps the feature of an ASV that shares it (#N).** An amplicon
+  run's finalize now records the run's claim on each ASV's feature
+  (`qiita.amplicon_feature`), and the delete keeps a feature that a run claims or that a
+  published ASV handle names. Before, deleting a reference could remove the feature of an
+  ASV identical to one of its sequences, and a later feature table over that run failed.
+- **A reference delete no longer races a claim being written (#N).** It locks the features
+  it is about to delete and reads their claims again, so a handle minted or a run finalized
+  while it runs keeps its feature instead of being retired at once.
+- **A feature whose stored sequence is empty is refused (#N),** by `POST /feature-table`
+  and `feature-table select`, instead of publishing a feature with no sequence and no md5.
+- **An observed feature (an ASV) cannot carry an accession (#N):** a CHECK on
+  `qiita.exported_feature` holds what the published-namespace index already assumed.
