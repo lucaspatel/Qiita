@@ -361,10 +361,9 @@ does not publish (`_published_genome_idxs`).
 compute-orchestrator's `estimate_feature_table` job.** Two consumers run the same
 analytic and must not disagree about it; they differ in where the inputs come from and
 how the result is written — which is why the package owns no connection and no
-streaming — and in one thing more: the de novo arm's CheckM quality gate, which the
-server-side job applies and this pipeline cannot reach the scores for. The
-`analytic` package docstring carries that. Its docstrings are the single copy of
-*why* each step is shaped as it is; this section is the map, not a second copy. What a reader of the pipeline needs to know is that six of
+streaming. Both gate the de novo arm on the same CheckM rows, which this pipeline reads
+from `GET /assembly/{prep_sample_idx}/{processing_idx}/genome-quality/parquet`.
+Its docstrings are the single copy of *why* each step is shaped as it is; this section is the map, not a second copy. What a reader of the pipeline needs to know is that six of
 its properties are load-bearing rather than stylistic, and each is enforced and
 explained at exactly one place:
 
@@ -441,8 +440,8 @@ whole). Authorization and the identifier mints are the ones described above. The
 values ticket is not one alignment run: it names the cohort's runs and prep_samples as
 two lists (`amplicon_cohort_where` in `query.rs`), which the data plane applies
 independently, so the control plane keeps only the cohort's own (run, prep_sample)
-pairs (`stage_cohort_values`). The lineage ticket is scoped to the reference and the
-table's features. The CLI writes the bundle, BIOM included, with `feature-table
+pairs (`stage_cohort_values`). The lineage tickets are scoped to the reference and a chunk
+of the table's features each. The CLI writes the bundle, BIOM included, with `feature-table
 build`'s writer. Narrowing the table by that lineage (`--classified-only`) happens on the
 caller's machine, from the table it downloaded: the answer is the cohort's whole table,
 and which features to keep is a choice that the caller can change without asking again.

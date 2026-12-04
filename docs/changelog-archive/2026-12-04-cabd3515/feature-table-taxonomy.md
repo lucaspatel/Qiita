@@ -1,6 +1,6 @@
 ### Added
 
-- **A feature table's taxonomy, on request.** A `POST /feature-table` request may name a
+- **A feature table's taxonomy, on request (#858).** A `POST /feature-table` request may name a
   reference by its public `(name, version)` handle (`taxonomy`); each row of the answer's
   stream then also carries its feature's lineage under that reference, a column per rank
   `(domain … strain)` with its `d__/p__…` prefix, and the stream's metadata records which

@@ -237,6 +237,13 @@ an indexless set of artifact sequences (e.g. the canonical adapter set the QC
 step trims against): ingested through the same kind-agnostic reference-add flow,
 but carries no taxonomy and builds no rype/minimap2 index."""
 
+# The kinds whose reference carries a taxonomy keyed by feature: a sequence reference's
+# own, and a taxonomy authority's (NCBI, GTDB, …). An allowlist, so a kind added later is
+# refused until someone says it classifies.
+CLASSIFYING_REFERENCE_KINDS: frozenset[ReferenceKind] = frozenset(
+    {"sequence_reference", "taxonomy_authority"}
+)
+
 
 class ReferenceCreateRequest(BaseModel):
     name: str = Field(min_length=1, max_length=MAX_NAME_LENGTH)
@@ -342,6 +349,31 @@ class ReferenceIndexState(StrEnum):
     ACTIVE = "active"
     RETIRED = "retired"
     REMOVED = "removed"
+
+
+class PlacementRunKey(BaseModel):
+    """One placement run: the placement's processing applied to one prep_sample, and
+    the assembly processing it placed."""
+
+    prep_sample_idx: int
+    processing_idx: int
+    assembly_processing_idx: int
+
+
+class CurrentPlacementRuns(BaseModel):
+    """The placement runs that are current for one reference: placed on its active
+    krepp build (`reference_index_idx`) by `placer` `placer_version` (the version the
+    control plane's miint links) at `cap_fraction`, over the membership the lake holds
+    now. `processing_idxs` are the placements (`qiita.processing`) those settings name,
+    one per assembly processing placed with them."""
+
+    reference_idx: int
+    reference_index_idx: int
+    placer: str
+    placer_version: str
+    cap_fraction: float
+    processing_idxs: list[int]
+    runs: list[PlacementRunKey]
 
 
 class ReferenceIndex(BaseModel):

@@ -19,27 +19,53 @@ _None yet._
 
 ### 2. One-time host setup
 
-_None yet._
+- **[operator] Before the restart, review the `public` studies that no ENA import created (#972).** This deploy opens every `public`-default study's data (reads, alignments, assemblies, data tickets) to every signed-in user; until now `public` published only the study's record. ENA-created studies hold only ENA data (`20261120000000_ena_imported_studies_public.sql` checked that). For each study listed, confirm with its owner that its data may be open; if not, stop the deploy (no route lowers a study's `default_tier`).
+  ```bash
+  set -a; . /etc/qiita/control-plane.env; set +a
+  psql "$DATABASE_URL" -c "SELECT s.idx, s.title, s.owner_idx, s.created_at FROM qiita.study s WHERE s.default_tier = 'public' AND NOT EXISTS (SELECT 1 FROM qiita.ena_import_batch_item i WHERE i.study_idx = s.idx AND i.study_created) ORDER BY s.idx"
+  ```
 
 ### 3. Migrations
 
-- `[operator]` (#857) Run `make migrate` — adds the `observed_feature` kind on `qiita.exported_feature` (a feature Qiita observed itself, such as a de-novo ASV, named by a `QF` handle). No out-of-band setup; applies with the standard migrate step.
+_None yet._
 
 ### 4. Deploy
 
-_None yet._
+- **Before the restart: no `assembly-placement` or `long-read-assembly` ticket unfinished** (#995).
+  Each dispatch mints the ticket's placement processing with the restarted control plane's
+  `JEST_VERSION`, and `njoin_place` and `placement_load` refuse what an earlier step recorded
+  under 0.3.2, so a ticket past `contig_place` that is dispatched again after the restart fails.
+  A `long-read-assembly` run that fails there is not `completed`, so the backfill does not pick
+  it up. Must print 0; wait for them to finish:
+  ```
+  set -a; . /etc/qiita/control-plane.env; set +a
+  psql "$DATABASE_URL" -tAc "SELECT count(*) FROM qiita.work_ticket WHERE action_id IN ('assembly-placement', 'long-read-assembly') AND state IN ('pending', 'queued', 'processing')"
+  ```
 
 ### 5. Verify
 
-_None yet._
+- The JEST 0.3.3 image was built and holds 0.3.3 (#995):
+  ```
+  set -a; . /etc/qiita/compute-orchestrator.env; set +a
+  cd /tmp && sudo -u qiita-orch apptainer exec --no-home "$PATH_DERIVED/images/assembly-placement-jest-0.3.3.sif" cat /opt/qiita/jest.pins   # Version: 0.3.3
+  ```
 
 ### 6. After the deploy verifies green
 
-_None yet._
+- Placements made with JEST 0.3.2 are no longer current, since `jest_version` is part of the
+  placement processing; the dry run counts them as writable again. Re-run the placement backfill
+  ([krepp-index runbook](docs/runbooks/krepp-index.md) §4) (#995):
+  ```
+  qiita-admin backfill assembly-placement             # dry run
+  qiita-admin backfill assembly-placement --execute
+  ```
 
 ### Notes (no host action)
 
-_None yet._
+- `assembly-placement-jest-0.3.3.sif` is new and builds automatically at the deploy from the
+  jest-phylo 0.3.3 wheel (PyPI, checked by sha256); `assembly-placement` 1.0.0 and
+  `long-read-assembly` 1.0.3 change to it in place, at the same versions (#995).
+- A study whose `default_tier` is `public` now admits every signed-in caller to every read gated at `viewer` and to the data-ticket and `QM`/`QP` handle mints; writes keep their floor. Rule: `docs/architecture/data-model.md`, "Who reads a study's data" (#972).
 
 ## Deployed history
 
