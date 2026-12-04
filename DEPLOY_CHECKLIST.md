@@ -27,7 +27,7 @@ _None yet._
 
 ### 3. Migrations
 
-- `20261204000000_exported_feature_observed_no_accession` adds a CHECK that an
+- `20261206000000_exported_feature_observed_no_accession` adds a CHECK that an
   `observed_feature` row carries no accession, and corrects two comments; `dbmate` applies
   it (#N).
 
