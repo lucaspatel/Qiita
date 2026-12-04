@@ -1,9 +1,8 @@
 ### Added
 
-- **`qiita-admin backfill amplicon-feature` (#N).** Records the feature claims of
-  amplicon runs that finished before the finalize kept them (see Fixed), from each
-  ticket's denoise output in scratch. Dry-run by default; lists each ticket it cannot
-  claim.
+- **`qiita-admin backfill amplicon-handle` (#N).** Mints the ASVs' QF handles of amplicon
+  runs that finished before the finalize minted them (see Changed), from each ticket's
+  denoise output in scratch. Dry-run by default; lists each ticket it cannot mint for.
 
 ### Changed
 
@@ -23,13 +22,17 @@
   409. The reference is part of the run's identity, so deleting it would leave runs no
   caller could choose between or read back.
 
+- **An amplicon run mints its ASVs' QF handles when it finishes (#N),** in the
+  transaction that closes its per-prep_sample gate, not when a feature table first
+  exposes them. A finalize whose ASV lost its feature to a reference delete fails and
+  closes nothing; a re-run mints it again.
+
 ### Fixed
 
-- **Deleting a reference keeps the feature of an ASV that shares it (#N).** An amplicon
-  run's finalize now records the run's claim on each ASV's feature
-  (`qiita.amplicon_feature`), and the delete keeps a feature that a run claims or that a
-  published ASV handle names. Before, deleting a reference could remove the feature of an
-  ASV identical to one of its sequences, and a later feature table over that run failed.
+- **Deleting a reference keeps the feature of an ASV that shares it (#N).** The delete
+  keeps a feature that a live ASV handle names, and every finished amplicon run's ASVs now
+  have one. Before, deleting a reference could remove the feature of an ASV identical to
+  one of its sequences, and a later feature table over that run failed.
 - **A reference delete no longer races a claim being written (#N).** It locks the features
   it is about to delete and reads their claims again, so an ASV handle minted while it
   runs is no longer retired at once, and a run finalized meanwhile keeps its features. A

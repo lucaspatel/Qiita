@@ -384,13 +384,13 @@ async def _amplicon_run(pool, **params):
     )
 
 
-async def test_delete_reference_keeps_a_feature_a_published_asv_names(
+async def test_delete_reference_keeps_a_feature_an_asv_handle_names(
     client, postgres_pool, human_admin_session
 ):
-    """An ASV identical to a reference sequence shares its `feature_idx`. Once a feature
-    table has published the ASV's QF, deleting the reference must not delete the feature:
-    the handle would be retired as naming nothing, though the ASV's counts and bytes are
-    still in the lake. A retired handle claims nothing."""
+    """An ASV identical to a reference sequence shares its `feature_idx`. Once its run has
+    minted the ASV's QF, deleting the reference must not delete the feature: the handle
+    would be retired as naming nothing, though the ASV's counts and bytes are still in the
+    lake. A retired handle claims nothing."""
     ref_idx = await _create_ref(client, f"del-asv-{uuid.uuid4()}")
     asv, orphan = await _member_features(postgres_pool, ref_idx, 2)
     handle, retired = [
@@ -429,42 +429,13 @@ async def test_delete_reference_keeps_a_feature_a_published_asv_names(
         await _drop_features(postgres_pool, [asv, orphan])
 
 
-async def test_delete_reference_keeps_a_feature_an_amplicon_run_observed(client, postgres_pool):
-    """An ASV no table has published yet still has its counts and bytes in the lake under
-    the feature it shares with a reference sequence; the run's claim keeps that feature,
-    so a table built over the run later can still name it."""
-    ref_idx = await _create_ref(client, f"del-amplicon-{uuid.uuid4()}")
-    asv, orphan = await _member_features(postgres_pool, ref_idx, 2)
-    run = await _amplicon_run(postgres_pool, trim=150)
-    await postgres_pool.execute(
-        "INSERT INTO qiita.amplicon_feature (processing_idx, feature_idx) VALUES ($1, $2)",
-        run,
-        asv,
-    )
-    try:
-        resp = await client.delete(URL_REFERENCE_BY_IDX.format(reference_idx=ref_idx))
-        assert resp.status_code == 200, resp.text
-        assert resp.json()["orphan_feature_count"] == 1
-        surviving = await postgres_pool.fetch(
-            "SELECT feature_idx FROM qiita.feature WHERE feature_idx = ANY($1::bigint[])",
-            [asv, orphan],
-        )
-        assert [r["feature_idx"] for r in surviving] == [asv]
-    finally:
-        await postgres_pool.execute(
-            "DELETE FROM qiita.amplicon_feature WHERE processing_idx = $1", run
-        )
-        await postgres_pool.execute("DELETE FROM qiita.processing WHERE processing_idx = $1", run)
-        await _drop_features(postgres_pool, [asv, orphan])
-
-
 async def test_delete_reference_waits_for_an_uncommitted_asv_handle_and_keeps_its_feature(
     client, postgres_pool, human_admin_session
 ):
-    """A feature table minting an ASV's handle while the delete runs: the delete's read of
-    the claims does not see the uncommitted handle, so it must wait for it and read the
-    claims again, rather than delete the feature and retire the handle it just
-    published."""
+    """An amplicon run's finalize minting an ASV's handle while the delete runs, through
+    the same insert a feature table mints with: the delete's read of the claims does not
+    see the uncommitted handle, so it must wait for it and read the claims again, rather
+    than delete the feature and retire the handle just minted."""
     ref_idx = await _create_ref(client, f"del-racing-asv-{uuid.uuid4()}")
     (asv,) = await _member_features(postgres_pool, ref_idx, 1)
     delete = None

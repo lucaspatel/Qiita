@@ -259,10 +259,10 @@ async def delete_reference_cascade(
     # carry no reference_idx, so deleting this reference does not release them. An
     # assembled contig and an ASV are minted through the same mint-features path and
     # canonical hash as a reference sequence, so one whose bytes match a reference
-    # sequence shares its feature_idx. Deleting a feature an assembly or an amplicon run
-    # claims would fail on its FK and abort the cascade, and one a published ASV handle
-    # names would retire the handle. An amplicon run's claim is the only Postgres record
-    # of the ASVs it observed that no table has published yet.
+    # sequence shares its feature_idx. Deleting a feature an assembly claims would fail on
+    # its FK and abort the cascade, and one an ASV's live handle names would retire the
+    # handle. An amplicon run mints its ASVs' handles when it finishes, so that handle is
+    # also the only Postgres record of an ASV no table has published yet.
     #
     # The two reference-claim terms MUST match the data-plane orphan computation in
     # qiita-data-plane's crate::flight_service::lake_edit::delete_reference — the two
@@ -294,9 +294,6 @@ async def delete_reference_cascade(
         "  SELECT am.feature_idx FROM qiita.assembly_membership am"
         "   WHERE am.feature_idx IN (SELECT feature_idx FROM claimed)"
         "  UNION"
-        "  SELECT af.feature_idx FROM qiita.amplicon_feature af"
-        "   WHERE af.feature_idx IN (SELECT feature_idx FROM claimed)"
-        "  UNION"
         "  SELECT ef.feature_idx FROM qiita.exported_feature ef"
         f"   WHERE ef.entity_kind = '{OBSERVED_FEATURE_KIND}' AND NOT ef.retired"
         "     AND ef.feature_idx IN (SELECT feature_idx FROM claimed))"
@@ -305,7 +302,7 @@ async def delete_reference_cascade(
     # A claim being written now is not in the read above. Its FK check holds a key-share
     # lock on the feature row until it commits, which FOR UPDATE waits out; a claim that
     # starts later waits for this delete instead. So lock the candidates, in feature_idx
-    # order, the order the ASV claim writers lock them in, then read the claims again.
+    # order, the order the ASV handle mint locks them in, then read the claims again.
     orphan_features: list[int] = []
     if candidates:
         await conn.execute(

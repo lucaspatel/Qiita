@@ -81,7 +81,7 @@ from ..repositories.alignment_definition import (
 )
 from ..repositories.amplicon import (
     assert_pool_samples_completed,
-    claim_amplicon_features,
+    asv_feature_idxs,
     close_amplicon_samples,
 )
 from ..repositories.assembly import (
@@ -113,6 +113,7 @@ from ..repositories.block import (
     set_block_state,
     upsert_mask_sample_completed,
 )
+from ..repositories.exported_feature import mint_observed_features_on
 from ..repositories.exported_identifier import mint_processing_exported_identifiers
 from ..repositories.prep_sample_qc_check import upsert_qc_checks
 from ..repositories.reference_exclusion import resolve_excluded_features
@@ -4076,20 +4077,26 @@ async def finalize_amplicon_sample(
     processing_idx: int,
     prep_sample_idxs: list[int],
     asv_counts_path: Path,
+    created_by_idx: int,
 ) -> tuple[int, int]:
     """Close an amplicon ticket's share of the qiita.amplicon_sample gate from
     denoise's `asv_counts` (one row per counted (prep_sample, ASV)), and return how
     many prep_samples were written (completed, no_data). `prep_sample_idxs` is the
     ticket's pool population, the rows `close_amplicon_samples` may close. In the same
-    transaction, claims the run's ASVs (`claim_amplicon_features`), so a prep_sample is
-    'completed' only once its ASVs' features are claimed.
+    transaction, mints each ASV's QF handle for `created_by_idx`
+    (`mint_observed_features_on`), so no ASV of a closed run is left with an unclaimed
+    feature.
 
     Runs after register-files, so 'completed' never names a prep_sample whose ASVs did
     not land. Read from the denoise output for the reason on
     `mint_amplicon_identifiers`: after register-files no staged copy is left."""
     completed, hashes = await asyncio.to_thread(read_asv_counts, asv_counts_path)
     async with pool.acquire() as conn, conn.transaction():
-        await claim_amplicon_features(conn, processing_idx=processing_idx, sequence_hashes=hashes)
+        await mint_observed_features_on(
+            conn,
+            feature_idx=await asv_feature_idxs(conn, hashes),
+            created_by_idx=created_by_idx,
+        )
         return await close_amplicon_samples(
             conn,
             processing_idx=processing_idx,

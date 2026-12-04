@@ -1,9 +1,9 @@
-"""DB tests for `qiita-admin backfill amplicon-feature`.
+"""DB tests for `qiita-admin backfill amplicon-handle`.
 
 The plan resolves each completed amplicon ticket to the `asv_counts` file its `denoise`
 step left in scratch — completed step row → attempt → `output/manifest.json` → the file
-bound to `asv_counts` — or to a reason it cannot, and the apply claims those ASVs
-through the finalize's own writer. The plan scans the whole database, so every
+bound to `asv_counts` — or to a reason it cannot, and the apply mints those ASVs'
+handles through the finalize's own mint. The plan scans the whole database, so every
 assertion here is about this test's own tickets.
 """
 
@@ -16,7 +16,8 @@ import pytest_asyncio
 from qiita_common.actions import AMPLICON_ACTION_ID
 from qiita_common.models import StepProgressState, WorkTicketState
 
-from qiita_control_plane.backfill.amplicon_feature import apply_backfill, plan_backfill
+from qiita_control_plane.backfill.amplicon_handle import apply_backfill, plan_backfill
+from qiita_control_plane.repositories.exported_feature import OBSERVED_FEATURE_KIND
 from qiita_control_plane.testing.db_seeds import (
     delete_action_if_created,
     seed_action_if_absent,
@@ -48,38 +49,27 @@ async def world(postgres_pool, tmp_path):
         sequencing_run,
         owner,
     )
-    runs: list[int] = []
     tickets: list[int] = []
     features: list[int] = []
 
-    async def ticket(*, asvs: int = 0, minted: int | None = None, run: bool = True, step=True):
+    async def ticket(*, asvs: int = 0, minted: int | None = None, step=True):
         """A completed amplicon ticket whose denoise step wrote `asvs` ASVs, of which the
-        first `minted` (all by default) have a feature row. Returns (ticket, run)."""
-        processing = None
-        if run:
-            processing = await pool.fetchval(
-                "INSERT INTO qiita.processing (params_hash, workflow, version, params)"
-                " VALUES ($1, $2, $3, '{}'::jsonb) RETURNING processing_idx",
-                uuid.uuid4().bytes + uuid.uuid4().bytes,
-                AMPLICON_ACTION_ID,
-                _VERSION,
-            )
-            runs.append(processing)
+        first `minted` (all by default) have a feature row. Returns (ticket, features)."""
+        mine: list[int] = []
         ticket_idx = await pool.fetchval(
             "INSERT INTO qiita.work_ticket (action_id, action_version, originator_principal_idx,"
-            "  scope_target_kind, sequenced_pool_idx, processing_idx, state)"
-            " VALUES ($1, $2, $3, 'sequenced_pool', $4, $5, $6::qiita.work_ticket_state)"
+            "  scope_target_kind, sequenced_pool_idx, state)"
+            " VALUES ($1, $2, $3, 'sequenced_pool', $4, $5::qiita.work_ticket_state)"
             " RETURNING work_ticket_idx",
             AMPLICON_ACTION_ID,
             _VERSION,
             owner,
             sequenced_pool,
-            processing,
             WorkTicketState.COMPLETED.value,
         )
         tickets.append(ticket_idx)
         if not step:
-            return ticket_idx, processing
+            return ticket_idx, mine
         await pool.execute(
             "INSERT INTO qiita.work_ticket_step"
             " (work_ticket_idx, step_index, attempt, step_name, compute_target, state)"
@@ -90,13 +80,14 @@ async def world(postgres_pool, tmp_path):
         if asvs:
             hashes = [uuid.uuid4() for _ in range(asvs)]
             for h in hashes[: asvs if minted is None else minted]:
-                features.append(
+                mine.append(
                     await pool.fetchval(
                         "INSERT INTO qiita.feature (sequence_hash) VALUES ($1)"
                         " RETURNING feature_idx",
                         h,
                     )
                 )
+            features.extend(mine)
             output = tmp_path / str(ticket_idx) / "denoise" / "attempt-1" / "output"
             output.mkdir(parents=True)
             rows = ", ".join(f"(1::BIGINT, '{h}'::UUID, 3::BIGINT)" for h in hashes)
@@ -107,7 +98,7 @@ async def world(postgres_pool, tmp_path):
             (output / "manifest.json").write_text(
                 json.dumps({"files": [], "outputs": {"asv_counts": "asv_counts.parquet"}})
             )
-        return ticket_idx, processing
+        return ticket_idx, mine
 
     yield {"pool": pool, "ticket_root": tmp_path, "ticket": ticket}
 
@@ -115,10 +106,7 @@ async def world(postgres_pool, tmp_path):
         "DELETE FROM qiita.work_ticket WHERE work_ticket_idx = ANY($1::bigint[])", tickets
     )
     await pool.execute(
-        "DELETE FROM qiita.amplicon_feature WHERE processing_idx = ANY($1::bigint[])", runs
-    )
-    await pool.execute(
-        "DELETE FROM qiita.processing WHERE processing_idx = ANY($1::bigint[])", runs
+        "DELETE FROM qiita.exported_feature WHERE feature_idx = ANY($1::bigint[])", features
     )
     await pool.execute("DELETE FROM qiita.feature WHERE feature_idx = ANY($1::bigint[])", features)
     await pool.execute("DELETE FROM qiita.sequenced_pool WHERE idx = $1", sequenced_pool)
@@ -133,19 +121,17 @@ def _mine(plan, tickets):
     return {t.work_ticket_idx: t for t in plan.tickets if t.work_ticket_idx in tickets}
 
 
-async def test_plans_each_ticket_to_its_claims_or_a_reason_and_applies(world):
+async def test_plans_each_ticket_to_its_handles_or_a_reason_and_applies(world):
     pool = world["pool"]
-    ok, ok_run = await world["ticket"](asvs=3)
-    no_run, _ = await world["ticket"](run=False)
+    ok, ok_features = await world["ticket"](asvs=3)
     no_step, _ = await world["ticket"](step=False)
     no_file, _ = await world["ticket"]()
     taken, _ = await world["ticket"](asvs=2, minted=1)
-    mine = {ok, no_run, no_step, no_file, taken}
+    mine = {ok, no_step, no_file, taken}
 
     plan = await plan_backfill(pool, ticket_root=world["ticket_root"])
     planned = _mine(plan, mine)
-    assert planned[ok].reason is None and planned[ok].unclaimed == 3
-    assert "records no run" in planned[no_run].reason
+    assert planned[ok].reason is None and planned[ok].unnamed == 3
     assert "no completed 'denoise' step" in planned[no_step].reason
     assert "no manifest" in planned[no_file].reason
     assert "1 of its 2 ASVs have no feature row" in planned[taken].reason
@@ -153,12 +139,15 @@ async def test_plans_each_ticket_to_its_claims_or_a_reason_and_applies(world):
     await apply_backfill(pool, plan)
     assert (
         await pool.fetchval(
-            "SELECT count(*) FROM qiita.amplicon_feature WHERE processing_idx = $1", ok_run
+            "SELECT count(*) FROM qiita.exported_feature"
+            f" WHERE entity_kind = '{OBSERVED_FEATURE_KIND}' AND NOT retired"
+            "   AND feature_idx = ANY($1::bigint[])",
+            ok_features,
         )
         == 3
     )
 
-    # Idempotent: the claimed ticket is done; the residue stays.
+    # Idempotent: the minted ticket is done; the residue stays.
     again = await plan_backfill(pool, ticket_root=world["ticket_root"])
     assert ok in {t.work_ticket_idx for t in again.done()}
     assert set(_mine(again, mine)) - {ok} == {t.work_ticket_idx for t in again.residue()} & mine

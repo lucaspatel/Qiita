@@ -34,9 +34,6 @@ _None yet._
   set -a; . /etc/qiita/control-plane.env; set +a
   psql "$DATABASE_URL" -tAc "SELECT count(*) FROM qiita.exported_feature WHERE entity_kind = 'observed_feature' AND accession IS NOT NULL"
   ```
-- `20261204000001_amplicon_feature` creates `qiita.amplicon_feature`, an amplicon run's claim
-  on the features of its ASVs; `dbmate` applies it. Bucket 6 fills it for runs that already
-  finished (#N).
 
 ### 4. Deploy
 
@@ -75,14 +72,15 @@ _None yet._
   qiita-admin backfill assembly-placement             # dry run
   qiita-admin backfill assembly-placement --execute
   ```
-- Claim the ASVs of the amplicon tickets that finished before this deploy (#N), with
+- Mint the ASV handles of the amplicon tickets that finished before this deploy (#N), with
   `DATABASE_URL` and `PATH_SCRATCH` sourced from `control-plane.env`. **Delete no reference
   until it has run**: until then a reference delete can drop the feature of an ASV no table
-  has published. It lists, and exits 1 on, each ticket it cannot claim (its scratch is
-  gone, or a reference delete already took its features); a re-run of that ticket repairs it:
+  has published. It lists, and exits 1 on, each ticket it cannot mint for (its scratch is
+  gone, or a reference delete already removed an ASV's feature); a re-run of that ticket
+  repairs it:
   ```
-  qiita-admin backfill amplicon-feature             # dry run
-  qiita-admin backfill amplicon-feature --execute
+  qiita-admin backfill amplicon-handle             # dry run
+  qiita-admin backfill amplicon-handle --execute
   ```
 
 ### Notes (no host action)

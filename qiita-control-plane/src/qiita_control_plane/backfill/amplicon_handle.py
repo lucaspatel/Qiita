@@ -1,20 +1,21 @@
-"""Write qiita.amplicon_feature for amplicon tickets that completed before the
-finalize claimed its run's ASVs.
+"""Mint the ASVs' QF handles for amplicon tickets that completed before the finalize
+minted them.
 
 **Re-reads the scratch file the step left, and nothing else.** The ticket's COMPLETED
 `work_ticket_step` row for `denoise` gives the attempt, and that attempt's
-`output/manifest.json` names the file bound to `asv_counts`. The read and the write are
-the finalize's own (`actions.library.read_asv_counts`,
-`repositories.amplicon.claim_amplicon_features`), so a backfilled claim and a
-workflow-written one cannot differ.
+`output/manifest.json` names the file bound to `asv_counts`. The read, the feature
+lookup and the mint are the finalize's own (`actions.library.read_asv_counts`,
+`repositories.amplicon.asv_feature_idxs`,
+`repositories.exported_feature.mint_observed_features_on`), minted for the ticket's
+originator as the finalize mints them, so a backfilled handle and a workflow-minted
+one cannot differ.
 
-A ticket that cannot be claimed is listed with the reason and left alone: one with no
-recorded run, no completed denoise step, no manifest or no file, and one with an ASV
-whose feature a reference delete already removed. A re-run is the only repair for any
-of them.
+A ticket that cannot be minted for is listed with the reason and left alone: one with
+no completed denoise step, no manifest or no file, and one with an ASV whose feature a
+reference delete already removed. A re-run is the only repair for any of them.
 
-Contract per this package: dry-run by default, and idempotent — a ticket whose ASVs
-are all claimed is done.
+Contract per this package: dry-run by default, and idempotent — a ticket whose ASVs all
+have a live handle is done.
 """
 
 from __future__ import annotations
@@ -28,7 +29,8 @@ from qiita_common.actions import AMPLICON_ACTION_ID
 from qiita_common.models import StepProgressState, WorkTicketState
 
 from ..actions.library import read_asv_counts
-from ..repositories.amplicon import claim_amplicon_features
+from ..repositories.amplicon import asv_feature_idxs
+from ..repositories.exported_feature import OBSERVED_FEATURE_KIND, mint_observed_features_on
 from ..workspace import (
     STEP_MANIFEST_FILENAME,
     step_attempt_dir,
@@ -41,11 +43,11 @@ from ..workspace import (
 _DENOISE_STEP = "denoise"
 _ASV_COUNTS_BINDING = "asv_counts"
 
-# Every completed amplicon ticket, its run, and the attempt its `denoise` step
+# Every completed amplicon ticket, its originator, and the attempt its `denoise` step
 # completed on (NULL when there is none — residue). Ordered so the report lists the
 # tickets the same way on every run.
 _TICKETS_SQL = """
-SELECT wt.work_ticket_idx, wt.processing_idx, s.attempt
+SELECT wt.work_ticket_idx, wt.originator_principal_idx, s.attempt
   FROM qiita.work_ticket wt
   LEFT JOIN LATERAL (
         SELECT wts.attempt
@@ -60,29 +62,30 @@ SELECT wt.work_ticket_idx, wt.processing_idx, s.attempt
  ORDER BY wt.work_ticket_idx
 """
 
-# Of a run's ASV hashes, how many name no feature, and how many name one the run
-# does not claim yet.
-_UNCLAIMED_SQL = """
+# Of a ticket's ASV hashes, how many name no feature, and how many name one with no
+# live handle yet.
+_UNNAMED_SQL = f"""
 SELECT count(*) FILTER (WHERE f.feature_idx IS NULL) AS missing,
-       count(*) FILTER (WHERE f.feature_idx IS NOT NULL AND af.feature_idx IS NULL)
-         AS unclaimed
-  FROM unnest($2::uuid[]) AS h(sequence_hash)
+       count(*) FILTER (WHERE f.feature_idx IS NOT NULL AND ef.feature_idx IS NULL)
+         AS unnamed
+  FROM unnest($1::uuid[]) AS h(sequence_hash)
   LEFT JOIN qiita.feature f ON f.sequence_hash = h.sequence_hash
-  LEFT JOIN qiita.amplicon_feature af
-    ON af.processing_idx = $1 AND af.feature_idx = f.feature_idx
+  LEFT JOIN qiita.exported_feature ef
+    ON ef.feature_idx = f.feature_idx
+   AND ef.entity_kind = '{OBSERVED_FEATURE_KIND}' AND NOT ef.retired
 """
 
 
 @dataclass(frozen=True, slots=True)
 class Ticket:
-    """One completed amplicon ticket: `reason` says why it cannot be claimed, and is None
-    when `asv_counts_path` can be; `unclaimed` counts the ASVs not yet claimed."""
+    """One completed amplicon ticket: `reason` says why it cannot be minted for, and is
+    None when `asv_counts_path` can be; `unnamed` counts its ASVs with no live handle."""
 
     work_ticket_idx: int
-    processing_idx: int | None
+    originator_idx: int
     asv_counts_path: Path | None
     reason: str | None
-    unclaimed: int = 0
+    unnamed: int = 0
 
 
 @dataclass(frozen=True, slots=True)
@@ -90,10 +93,10 @@ class BackfillPlan:
     tickets: list[Ticket] = field(default_factory=list)
 
     def writable(self) -> list[Ticket]:
-        return [t for t in self.tickets if t.reason is None and t.unclaimed]
+        return [t for t in self.tickets if t.reason is None and t.unnamed]
 
     def done(self) -> list[Ticket]:
-        return [t for t in self.tickets if t.reason is None and not t.unclaimed]
+        return [t for t in self.tickets if t.reason is None and not t.unnamed]
 
     def residue(self) -> list[Ticket]:
         return [t for t in self.tickets if t.reason is not None]
@@ -124,30 +127,28 @@ def _asv_counts_from_manifest(attempt_dir: Path) -> tuple[Path | None, str | Non
 
 
 async def _resolve(pool: asyncpg.Pool, row: asyncpg.Record, ticket_root: Path) -> Ticket:
-    ticket, run = row["work_ticket_idx"], row["processing_idx"]
-    if run is None:
-        return Ticket(ticket, run, None, "the ticket records no run")
+    ticket, originator = row["work_ticket_idx"], row["originator_principal_idx"]
     if row["attempt"] is None:
-        return Ticket(ticket, run, None, f"no completed {_DENOISE_STEP!r} step")
+        return Ticket(ticket, originator, None, f"no completed {_DENOISE_STEP!r} step")
     path, reason = _asv_counts_from_manifest(
         step_attempt_dir(ticket_workspace(ticket_root, ticket), _DENOISE_STEP, row["attempt"])
     )
     if path is None:
-        return Ticket(ticket, run, None, reason)
+        return Ticket(ticket, originator, None, reason)
     _, hashes = read_asv_counts(path)
-    counts = await pool.fetchrow(_UNCLAIMED_SQL, run, hashes)
+    counts = await pool.fetchrow(_UNNAMED_SQL, hashes)
     if counts["missing"]:
         return Ticket(
             ticket,
-            run,
+            originator,
             path,
             f"{counts['missing']} of its {len(hashes)} ASVs have no feature row; re-run it",
         )
-    return Ticket(ticket, run, path, None, unclaimed=counts["unclaimed"])
+    return Ticket(ticket, originator, path, None, unnamed=counts["unnamed"])
 
 
 async def plan_backfill(pool: asyncpg.Pool, *, ticket_root: Path) -> BackfillPlan:
-    """Read-only: every completed amplicon ticket, resolved to its claims to write or a
+    """Read-only: every completed amplicon ticket, resolved to its handles to mint or a
     reason. `ticket_root` is the per-ticket workspace root (`PATH_SCRATCH/ticket`)."""
     rows = await pool.fetch(
         _TICKETS_SQL,
@@ -160,12 +161,14 @@ async def plan_backfill(pool: asyncpg.Pool, *, ticket_root: Path) -> BackfillPla
 
 
 async def apply_backfill(pool: asyncpg.Pool, plan: BackfillPlan) -> int:
-    """Claim every writable ticket's ASVs; return the tickets written. One transaction
+    """Mint every writable ticket's handles; return the tickets written. One transaction
     per ticket, so an interrupted run leaves whole tickets written."""
     for ticket in plan.writable():
         _, hashes = read_asv_counts(ticket.asv_counts_path)
         async with pool.acquire() as conn, conn.transaction():
-            await claim_amplicon_features(
-                conn, processing_idx=ticket.processing_idx, sequence_hashes=hashes
+            await mint_observed_features_on(
+                conn,
+                feature_idx=await asv_feature_idxs(conn, hashes),
+                created_by_idx=ticket.originator_idx,
             )
     return len(plan.writable())

@@ -3,7 +3,7 @@
 The runner materializes 'pending' for the pool's population at the run-identity
 mint; `finalize-amplicon-sample` closes it from denoise's `asv_counts` —
 'completed' with an ASV count for each counted sample, 'no_data' for the rest — and
-claims the run's ASVs in `qiita.amplicon_feature` in the same transaction.
+mints each ASV's QF handle in the same transaction.
 """
 
 import uuid
@@ -14,10 +14,10 @@ import pytest
 
 from qiita_control_plane.actions.library import finalize_amplicon_sample
 from qiita_control_plane.repositories.amplicon import (
-    AmpliconFeatureMissingError,
     close_amplicon_samples,
     create_amplicon_samples_pending,
 )
+from qiita_control_plane.repositories.exported_feature import OBSERVED_FEATURE_KIND
 from qiita_control_plane.repositories.processing import mint_processing
 from qiita_control_plane.runner._processing import (
     _create_amplicon_gate_pending,
@@ -67,8 +67,8 @@ async def run(postgres_pool):
         "features": features,
     }
     await postgres_pool.execute(
-        "DELETE FROM qiita.amplicon_feature WHERE processing_idx = $1",
-        processing["processing_idx"],
+        "DELETE FROM qiita.exported_feature WHERE feature_idx = ANY($1::bigint[])",
+        features,
     )
     await postgres_pool.execute(
         "DELETE FROM qiita.feature WHERE feature_idx = ANY($1::bigint[])", features
@@ -112,12 +112,15 @@ async def _minted(pool, run, path: Path, *, skip: int = 0) -> Path:
     return path
 
 
-async def _claimed(pool, processing_idx) -> list[int]:
+async def _handled(pool, features) -> list[int]:
+    """The features among `features` with a live QF handle."""
     return sorted(
         r["feature_idx"]
         for r in await pool.fetch(
-            "SELECT feature_idx FROM qiita.amplicon_feature WHERE processing_idx = $1",
-            processing_idx,
+            "SELECT feature_idx FROM qiita.exported_feature"
+            f" WHERE entity_kind = '{OBSERVED_FEATURE_KIND}' AND NOT retired"
+            "   AND feature_idx = ANY($1::bigint[])",
+            features,
         )
     )
 
@@ -155,6 +158,7 @@ async def test_finalize_completes_counted_samples_and_closes_the_rest(postgres_p
         postgres_pool,
         processing_idx=run["processing_idx"],
         prep_sample_idxs=run["prep_sample_idxs"],
+        created_by_idx=run["owner_idx"],
         asv_counts_path=await _minted(
             postgres_pool, run, _write_asv_counts(tmp_path, {a: 2, c: 5})
         ),
@@ -165,27 +169,28 @@ async def test_finalize_completes_counted_samples_and_closes_the_rest(postgres_p
         b: "no_data",
         c: "completed",
     }
-    assert await _claimed(postgres_pool, run["processing_idx"]) == sorted(run["features"])
+    assert await _handled(postgres_pool, run["features"]) == sorted(run["features"])
 
 
 async def test_finalize_refuses_an_asv_whose_feature_is_gone(postgres_pool, run, tmp_path):
     """A reference delete between mint-features and the finalize took an ASV's feature:
-    the finalize fails, closing no sample and claiming nothing, so a re-run mints it
+    the finalize fails, closing no sample and minting no handle, so a re-run mints it
     again rather than a table naming a feature that does not exist."""
     a, *_ = run["prep_sample_idxs"]
     await _create_amplicon_gate_pending(
         postgres_pool, processing_idx=run["processing_idx"], sequenced_pool_idx=run["pool_idx"]
     )
     path = await _minted(postgres_pool, run, _write_asv_counts(tmp_path, {a: 3}), skip=1)
-    with pytest.raises(AmpliconFeatureMissingError, match="1 of the 3 ASVs"):
+    with pytest.raises(RuntimeError, match="1 of the run's 3 ASVs have no feature row"):
         await finalize_amplicon_sample(
             postgres_pool,
             processing_idx=run["processing_idx"],
             prep_sample_idxs=run["prep_sample_idxs"],
+            created_by_idx=run["owner_idx"],
             asv_counts_path=path,
         )
     assert set((await _states(postgres_pool, run["processing_idx"])).values()) == {"pending"}
-    assert await _claimed(postgres_pool, run["processing_idx"]) == []
+    assert await _handled(postgres_pool, run["features"]) == []
 
 
 async def test_a_rerun_reopens_no_data_but_keeps_completed(postgres_pool, run):
@@ -220,6 +225,7 @@ async def test_a_sample_denoise_counted_no_asvs_for_is_closed_no_data(postgres_p
         postgres_pool,
         processing_idx=run["processing_idx"],
         prep_sample_idxs=run["prep_sample_idxs"],
+        created_by_idx=run["owner_idx"],
         asv_counts_path=await _minted(postgres_pool, run, _write_asv_counts(tmp_path, {a: 2})),
     )
     # a counted ASVs; b and the third sample counted none.
