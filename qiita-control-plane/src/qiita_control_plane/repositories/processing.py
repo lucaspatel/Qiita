@@ -58,6 +58,26 @@ PROCESSING_RETURNING = (
 # reader and miss the other.
 _PROCESSING_LIST_COLUMNS = ", ".join(f"p.{col.strip()}" for col in PROCESSING_RETURNING.split(","))
 
+# A run setting (`qiita.processing.params`) whose key ends here holds a qiita.reference
+# idx, which cannot be deleted while it does (`actions.reference.ReferenceDeleteBlocked`).
+# A suffix rather than a list of keys, so a reference any workflow is parameterized by is
+# handled the same way.
+REFERENCE_SETTING_SUFFIX = "reference_idx"
+
+
+async def count_runs_parameterized_by(
+    conn: asyncpg.Pool | asyncpg.Connection, reference_idx: int
+) -> int:
+    """How many runs, of any status, hold `reference_idx` in a reference setting."""
+    return await conn.fetchval(
+        "SELECT count(*) FROM qiita.processing p"
+        " WHERE EXISTS (SELECT 1 FROM jsonb_each(p.params) s"
+        "                WHERE right(s.key, length($2)) = $2 AND s.value = to_jsonb($1::bigint))",
+        reference_idx,
+        REFERENCE_SETTING_SUFFIX,
+    )
+
+
 # The alias both roster queries below give qiita.assembly_sample.
 # `sample_scope_sql` correlates its clauses on `<alias>.prep_sample_idx`, so the
 # two have to agree.

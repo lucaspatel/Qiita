@@ -21,6 +21,7 @@ from qiita_common.models import (
 
 from ..repositories import row_lock_clause
 from ..repositories.exported_feature import OBSERVED_FEATURE_KIND
+from ..repositories.processing import count_runs_parameterized_by
 
 # Column projection backing every ReferenceResponse. Imported by
 # routes/reference.py too, so the two callers can't drift (they previously
@@ -47,9 +48,10 @@ _WORK_TICKET_TERMINAL_STATES = TERMINAL_WORK_TICKET_STATES
 
 
 class ReferenceDeleteBlocked(Exception):
-    """Raised when a reference cannot be deleted. `alignment_definitions` and
-    `genome_derivations` and `krepp_builds` (krepp builds not yet removed) block
-    unconditionally (even with force); `in_flight` work tickets always block;
+    """Raised when a reference cannot be deleted. `alignment_definitions`,
+    `genome_derivations`, `krepp_builds` (krepp builds not yet removed) and
+    `processing_runs` block unconditionally (even with force); `in_flight` work tickets
+    always block;
     `terminal` work tickets block only when the caller did not pass force=True."""
 
     def __init__(
@@ -61,6 +63,7 @@ class ReferenceDeleteBlocked(Exception):
         alignment_definitions: int = 0,
         genome_derivations: int = 0,
         krepp_builds: int = 0,
+        processing_runs: int = 0,
     ) -> None:
         self.reference_idx = reference_idx
         self.in_flight = in_flight
@@ -68,6 +71,7 @@ class ReferenceDeleteBlocked(Exception):
         self.alignment_definitions = alignment_definitions
         self.genome_derivations = genome_derivations
         self.krepp_builds = krepp_builds
+        self.processing_runs = processing_runs
         # Alignment definitions, genome derivations and krepp builds all block even with
         # force; alignment definitions are the one the operator most needs to act on, so
         # they are reported first when present. The DuckLake
@@ -96,6 +100,14 @@ class ReferenceDeleteBlocked(Exception):
                 "take the master copy under PATH_DERIVED with it, and Qiita cannot rebuild "
                 "a krepp index. Force does not override this; remove each build first "
                 "(`qiita-admin krepp-index remove`)"
+            )
+        elif processing_runs:
+            # The reference is part of each run's identity: deleted, it leaves runs that
+            # name it by nothing a caller can send or read back, and two such runs over
+            # one cohort could not be told apart.
+            reason = (
+                f"{processing_runs} processing run(s) were parameterized by it, so it cannot"
+                " be deleted, with or without force; deprecating a run does not change that"
             )
         elif in_flight:
             reason = (
@@ -144,7 +156,8 @@ async def assert_reference_deletable(
     (a work ticket, a genome derivation) takes a key-share lock on it: one that has not
     committed yet makes this wait and then count its row, and one that starts later
     waits for the delete. A write that leaves no such lock is not held out: a change to
-    an existing ticket's state, or an alignment definition, whose reference is JSON."""
+    an existing ticket's state, or an alignment definition or processing run, whose
+    reference is JSON."""
     lock = row_lock_clause(conn, "update" if hold else None)
     status = await conn.fetchval(
         f"SELECT status FROM qiita.reference WHERE reference_idx = $1{lock}", reference_idx
@@ -186,10 +199,12 @@ async def assert_reference_deletable(
         INDEX_TYPE_KREPP,
         ReferenceIndexState.REMOVED.value,
     )
+    processing_runs = await count_runs_parameterized_by(conn, reference_idx)
     if (
         alignment_definitions
         or genome_derivations
         or krepp_builds
+        or processing_runs
         or in_flight
         or (terminal and not force)
     ):
@@ -200,6 +215,7 @@ async def assert_reference_deletable(
             alignment_definitions=alignment_definitions,
             genome_derivations=genome_derivations,
             krepp_builds=krepp_builds,
+            processing_runs=processing_runs,
         )
     return status
 

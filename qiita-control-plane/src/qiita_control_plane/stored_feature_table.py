@@ -26,7 +26,7 @@ testable alone:
     `stage_features`, before `StagedTable.chunks` streams the answer.
 
 Nothing is made dense. Internal idxs are join keys and never reach the output
-(`REFERENCE_SETTING_SUFFIX`).
+(`_PUBLIC_REFERENCE_SUFFIX`).
 """
 
 from __future__ import annotations
@@ -68,6 +68,7 @@ from .miint import duckdb_connect
 from .repositories.biosample import fetch_biosample_idxs_by_identifier
 from .repositories.exported_feature import mint_observed_features
 from .repositories.prep_sample import fetch_live_prep_sample_idxs_by_biosample
+from .repositories.processing import REFERENCE_SETTING_SUFFIX
 from .repositories.study import fetch_study_idxs_by_natural_key
 from .sample_names import BIOSAMPLE_NAME_JOIN, BIOSAMPLE_NAME_SQL
 
@@ -133,7 +134,7 @@ class Cohort:
     # The one processing run whose values the table is.
     processing_idx: int
     # Its settings as a caller sees them (`FeatureTableSamples.parameters`).
-    parameters: dict[str, FeatureTableSetting | None]
+    parameters: dict[str, FeatureTableSetting]
     samples: list[ProcessedSample]
     # The reference to classify the features against, when the request named one.
     taxonomy: ReferenceHandle | None = None
@@ -193,11 +194,9 @@ async def resolve_scope(pool: asyncpg.Pool, request: FeatureTableRequest) -> Coh
     )
 
 
-# A run setting whose key ends here holds a qiita.reference idx. A caller sees it, and
-# names it in `parameters`, as the reference's `(name, version)` under the key without
-# `_idx`, so no reference idx crosses the boundary. A suffix rather than a list of keys,
-# so a reference any workflow is parameterized by is handled the same way.
-REFERENCE_SETTING_SUFFIX = "reference_idx"
+# A caller sees a reference setting (`REFERENCE_SETTING_SUFFIX`), and names it in
+# `parameters`, as the reference's `(name, version)` under the key without `_idx`, so no
+# reference idx crosses the boundary.
 _PUBLIC_REFERENCE_SUFFIX = REFERENCE_SETTING_SUFFIX.removesuffix("_idx")
 
 # Run settings a table does not report: the method already names the workflow (the key
@@ -243,7 +242,7 @@ async def stored_parameters(
     pool: asyncpg.Pool, parameters: dict[str, FeatureTableSetting]
 ) -> dict[str, FeatureTableParameter]:
     """`parameters` (checked by `_check_settings`) as runs store them
-    (`REFERENCE_SETTING_SUFFIX`)."""
+    (`_PUBLIC_REFERENCE_SUFFIX`)."""
     stored: dict[str, FeatureTableParameter] = {}
     for key, value in parameters.items():
         if not isinstance(value, ReferenceHandle):
@@ -255,10 +254,10 @@ async def stored_parameters(
 
 async def public_settings(
     pool: asyncpg.Pool, params: list[dict]
-) -> list[dict[str, FeatureTableSetting | None]]:
-    """Each run's stored params as a caller sees them (`REFERENCE_SETTING_SUFFIX`), None
-    for a reference since deleted. Any other `_idx` setting is a server fault, raised
-    before anything is shown."""
+) -> list[dict[str, FeatureTableSetting]]:
+    """Each run's stored params as a caller sees them (`_PUBLIC_REFERENCE_SUFFIX`). Any
+    other `_idx` setting, or a reference that is gone, is a server fault, raised before
+    anything is shown: a run's reference cannot be deleted."""
     unnamed = sorted(
         {
             k
@@ -269,19 +268,21 @@ async def public_settings(
     )
     if unnamed:
         raise RuntimeError(f"run settings {unnamed} hold an internal idx with no public name")
-    references = await pool.fetch(
-        "SELECT reference_idx, name, version FROM qiita.reference"
-        " WHERE reference_idx = ANY($1::bigint[])",
-        sorted({v for p in params for k, v in p.items() if k.endswith(REFERENCE_SETTING_SUFFIX)}),
-    )
+    named = {v for p in params for k, v in p.items() if k.endswith(REFERENCE_SETTING_SUFFIX)}
     handles = {
         r["reference_idx"]: ReferenceHandle(name=r["name"], version=r["version"])
-        for r in references
+        for r in await pool.fetch(
+            "SELECT reference_idx, name, version FROM qiita.reference"
+            " WHERE reference_idx = ANY($1::bigint[])",
+            sorted(named),
+        )
     }
+    if gone := sorted(named - handles.keys()):
+        raise RuntimeError(f"run settings name references {gone}, which do not exist")
     return [
         {
             (k.removesuffix("_idx") if k.endswith(REFERENCE_SETTING_SUFFIX) else k): (
-                handles.get(v) if k.endswith(REFERENCE_SETTING_SUFFIX) else v
+                handles[v] if k.endswith(REFERENCE_SETTING_SUFFIX) else v
             )
             for k, v in p.items()
             if k not in _UNREPORTED_SETTINGS
@@ -290,11 +291,9 @@ async def public_settings(
     ]
 
 
-def _shown(key: str, value: FeatureTableSetting | None) -> str:
+def _shown(value: FeatureTableSetting) -> str:
     if isinstance(value, ReferenceHandle):
         return f"{value.name} {value.version}"
-    if value is None:
-        return "a deleted reference" if key.endswith(_PUBLIC_REFERENCE_SUFFIX) else "unset"
     return json.dumps(value)
 
 
@@ -324,7 +323,7 @@ def _one_run(source: Source, processed: list[asyncpg.Record], settings: dict[int
         - {
             k
             for k in set.intersection(*(set(s) for s in settings.values()))
-            if len({_shown(k, s[k]) for s in settings.values()}) == 1
+            if len({_shown(s[k]) for s in settings.values()}) == 1
         }
     )
     columns = {run: 0 for run in settings}
@@ -332,7 +331,7 @@ def _one_run(source: Source, processed: list[asyncpg.Record], settings: dict[int
         columns[r["processing_idx"]] += 1
     choices = "; ".join(
         sorted(
-            ", ".join(f"{k}={_shown(k, s[k]) if k in s else 'unset'}" for k in differ)
+            ", ".join(f"{k}={_shown(s[k]) if k in s else 'unset'}" for k in differ)
             + f" ({columns[run]} processed sample(s))"
             for run, s in settings.items()
         )

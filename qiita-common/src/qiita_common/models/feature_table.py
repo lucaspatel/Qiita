@@ -132,8 +132,8 @@ class FeatureTableSamples(BaseModel):
     method: str
     value_kind: FeatureTableValueKind
     # Every result-affecting setting the table's one run stores, whether or not the
-    # request named it; None for a reference since deleted.
-    parameters: dict[str, FeatureTableSetting | None]
+    # request named it.
+    parameters: dict[str, FeatureTableSetting]
     # The reference that classified the features, when the request named one.
     taxonomy: ReferenceHandle | None = None
     samples: list[FeatureTableSample]

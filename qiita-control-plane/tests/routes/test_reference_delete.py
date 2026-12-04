@@ -485,6 +485,44 @@ async def test_delete_reference_waits_for_an_uncommitted_asv_handle_and_keeps_it
         await _drop_features(postgres_pool, [asv])
 
 
+async def test_delete_reference_blocked_by_a_run_parameterized_by_it_even_with_force(
+    client, postgres_pool
+):
+    """A run's reference is part of its identity, so no run, active or deprecated, may be
+    left naming a reference that is gone: a caller could neither choose that run by it
+    nor read it back. The same number under a setting that is not a reference's does not
+    count."""
+    ref_idx = await _create_ref(client, f"del-run-{uuid.uuid4()}")
+    run = await _amplicon_run(postgres_pool, trim=150, sortmerna_reference_idx=ref_idx)
+    decoy = await _amplicon_run(postgres_pool, trim=ref_idx)
+    try:
+        for params in ({}, {"force": "true"}):
+            resp = await client.delete(
+                URL_REFERENCE_BY_IDX.format(reference_idx=ref_idx), params=params
+            )
+            assert resp.status_code == 409, resp.text
+            assert "1 processing run(s)" in resp.json()["detail"]
+        await postgres_pool.execute(
+            "UPDATE qiita.processing SET status = 'deprecated', deprecated_at = now(),"
+            "       deprecation_reason = 'bad trim',"
+            "       deprecated_by_idx = (SELECT MIN(idx) FROM qiita.principal)"
+            " WHERE processing_idx = $1",
+            run,
+        )
+        resp = await client.delete(
+            URL_REFERENCE_BY_IDX.format(reference_idx=ref_idx), params={"force": "true"}
+        )
+        assert resp.status_code == 409, resp.text
+
+        await postgres_pool.execute("DELETE FROM qiita.processing WHERE processing_idx = $1", run)
+        resp = await client.delete(URL_REFERENCE_BY_IDX.format(reference_idx=ref_idx))
+        assert resp.status_code == 200, resp.text
+    finally:
+        await postgres_pool.execute(
+            "DELETE FROM qiita.processing WHERE processing_idx = ANY($1::bigint[])", [run, decoy]
+        )
+
+
 async def test_delete_reference_gcs_annotated_features(client, postgres_pool):
     """An ANNOTATED interval's feature is GC'd on delete, exactly like a member's.
 

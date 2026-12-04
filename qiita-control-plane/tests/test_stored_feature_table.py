@@ -272,7 +272,7 @@ async def test_a_run_setting_holding_an_unnamed_idx_is_never_shown():
         await public_settings(None, [{"trim": 150, "mask_idx": 7}])
 
 
-def test_a_run_without_a_setting_reads_unset_not_as_a_deleted_reference():
+def test_a_run_without_a_setting_reads_unset():
     with pytest.raises(CohortError, match="sortmerna_reference=unset"):
         _one_run(
             SOURCES["amplicon"],
@@ -281,16 +281,15 @@ def test_a_run_without_a_setting_reads_unset_not_as_a_deleted_reference():
         )
 
 
-def test_a_run_over_a_deleted_reference_is_named_as_one():
-    with pytest.raises(CohortError, match="sortmerna_reference=a deleted reference"):
-        _one_run(
-            SOURCES["amplicon"],
-            [],
-            {
-                1: {"sortmerna_reference": ReferenceHandle(name="silva", version="138")},
-                2: {"sortmerna_reference": None},
-            },
-        )
+async def test_a_run_setting_naming_a_missing_reference_is_a_server_fault():
+    """A run's reference cannot be deleted, so one that names nothing is never shown."""
+
+    class _NoReferences:
+        async def fetch(self, *_):
+            return []
+
+    with pytest.raises(RuntimeError, match=r"references \[7\]"):
+        await public_settings(_NoReferences(), [{"trim": 150, "sortmerna_reference_idx": 7}])
 
 
 async def test_features_are_named_by_the_methods_own_mint():
