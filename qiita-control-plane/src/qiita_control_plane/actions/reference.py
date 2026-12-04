@@ -285,7 +285,24 @@ async def delete_reference_cascade(
         f"   WHERE ef.entity_kind = '{OBSERVED_FEATURE_KIND}' AND NOT ef.retired"
         "     AND ef.feature_idx IN (SELECT feature_idx FROM claimed))"
     )
-    orphan_features = [r["feature_idx"] for r in await conn.fetch(orphan_sql, reference_idx)]
+    candidates = [r["feature_idx"] for r in await conn.fetch(orphan_sql, reference_idx)]
+    # A claim being written now is not in the read above. Its FK check holds a key-share
+    # lock on the feature row until it commits, which FOR UPDATE waits out; a claim that
+    # starts later waits for this delete instead. So lock the candidates, then read the
+    # claims again.
+    orphan_features: list[int] = []
+    if candidates:
+        await conn.execute(
+            "SELECT 1 FROM qiita.feature WHERE feature_idx = ANY($1::bigint[])"
+            " ORDER BY feature_idx FOR UPDATE",
+            candidates,
+        )
+        locked = set(candidates)
+        orphan_features = [
+            r["feature_idx"]
+            for r in await conn.fetch(orphan_sql, reference_idx)
+            if r["feature_idx"] in locked
+        ]
 
     work_ticket_deleted = _rowcount(
         await conn.execute("DELETE FROM qiita.work_ticket WHERE reference_idx = $1", reference_idx)

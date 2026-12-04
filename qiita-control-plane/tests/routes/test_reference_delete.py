@@ -17,7 +17,10 @@ from qiita_common.models.reference import GenomeSource
 
 from qiita_control_plane.actions.reference import assert_reference_deletable
 from qiita_control_plane.backfill.wol_genome_repair import DERIVATION_METHOD
-from qiita_control_plane.repositories.exported_feature import OBSERVED_FEATURE_KIND
+from qiita_control_plane.repositories.exported_feature import (
+    _INSERT_OBSERVED,
+    OBSERVED_FEATURE_KIND,
+)
 from qiita_control_plane.testing.db_teardown import teardown_entity_graph
 from qiita_control_plane.testing.postgres import cancel_unfinished, until_blocked_by
 
@@ -436,6 +439,50 @@ async def test_delete_reference_keeps_a_feature_an_amplicon_run_observed(client,
         )
         await postgres_pool.execute("DELETE FROM qiita.processing WHERE processing_idx = $1", run)
         await _drop_features(postgres_pool, [asv, orphan])
+
+
+async def test_delete_reference_waits_for_an_uncommitted_asv_handle_and_keeps_its_feature(
+    client, postgres_pool, human_admin_session
+):
+    """A feature table minting an ASV's handle while the delete runs: the delete's read of
+    the claims does not see the uncommitted handle, so it must wait for it and read the
+    claims again, rather than delete the feature and retire the handle it just
+    published."""
+    ref_idx = await _create_ref(client, f"del-racing-asv-{uuid.uuid4()}")
+    (asv,) = await _member_features(postgres_pool, ref_idx, 1)
+    delete = None
+    try:
+        async with postgres_pool.acquire() as mint:
+            pending = mint.transaction()
+            await pending.start()
+            try:
+                await mint.execute(_INSERT_OBSERVED, [asv], human_admin_session["principal_idx"])
+                delete = asyncio.create_task(
+                    client.delete(URL_REFERENCE_BY_IDX.format(reference_idx=ref_idx))
+                )
+                await asyncio.wait_for(until_blocked_by(postgres_pool, mint, delete), 10)
+                assert not delete.done(), "the delete must wait for the uncommitted handle"
+            except BaseException:
+                await cancel_unfinished(delete)
+                await pending.rollback()
+                raise
+            await pending.commit()
+            resp = await delete
+        assert resp.status_code == 200, resp.text
+        assert resp.json()["orphan_feature_count"] == 0
+        row = await postgres_pool.fetchrow(
+            "SELECT feature_idx, retired FROM qiita.exported_feature"
+            f" WHERE entity_kind = '{OBSERVED_FEATURE_KIND}' AND created_by_idx = $1"
+            "   AND feature_idx = $2",
+            human_admin_session["principal_idx"],
+            asv,
+        )
+        assert row is not None and not row["retired"]
+    finally:
+        await postgres_pool.execute(
+            "DELETE FROM qiita.exported_feature WHERE feature_idx = $1", asv
+        )
+        await _drop_features(postgres_pool, [asv])
 
 
 async def test_delete_reference_gcs_annotated_features(client, postgres_pool):
