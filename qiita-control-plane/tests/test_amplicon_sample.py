@@ -112,15 +112,16 @@ async def _minted(pool, run, path: Path, *, skip: int = 0) -> Path:
     return path
 
 
-async def _handled(pool, features) -> list[int]:
-    """The features among `features` with a live QF handle."""
+async def _handled(pool, features, created_by_idx) -> list[int]:
+    """The features among `features` with a live QF handle minted for `created_by_idx`."""
     return sorted(
         r["feature_idx"]
         for r in await pool.fetch(
             "SELECT feature_idx FROM qiita.exported_feature"
             f" WHERE entity_kind = '{OBSERVED_FEATURE_KIND}' AND NOT retired"
-            "   AND feature_idx = ANY($1::bigint[])",
+            "   AND feature_idx = ANY($1::bigint[]) AND created_by_idx = $2",
             features,
+            created_by_idx,
         )
     )
 
@@ -169,7 +170,8 @@ async def test_finalize_completes_counted_samples_and_closes_the_rest(postgres_p
         b: "no_data",
         c: "completed",
     }
-    assert await _handled(postgres_pool, run["features"]) == sorted(run["features"])
+    handled = await _handled(postgres_pool, run["features"], run["owner_idx"])
+    assert handled == sorted(run["features"])
 
 
 async def test_finalize_refuses_an_asv_whose_feature_is_gone(postgres_pool, run, tmp_path):
@@ -190,7 +192,7 @@ async def test_finalize_refuses_an_asv_whose_feature_is_gone(postgres_pool, run,
             asv_counts_path=path,
         )
     assert set((await _states(postgres_pool, run["processing_idx"])).values()) == {"pending"}
-    assert await _handled(postgres_pool, run["features"]) == []
+    assert await _handled(postgres_pool, run["features"], run["owner_idx"]) == []
 
 
 async def test_a_rerun_reopens_no_data_but_keeps_completed(postgres_pool, run):

@@ -4052,7 +4052,7 @@ async def mint_amplicon_identifiers(
     return len(prep_sample_idxs)
 
 
-def read_asv_counts(asv_counts_path: Path) -> tuple[list[int], list[UUID]]:
+def _read_asv_counts(asv_counts_path: Path) -> tuple[list[int], list[UUID]]:
     """The prep_samples denoise's `asv_counts` counted ASVs for, and each distinct ASV
     by its sequence_hash."""
     with duckdb_connect() as duck:
@@ -4090,7 +4090,7 @@ async def finalize_amplicon_sample(
     Runs after register-files, so 'completed' never names a prep_sample whose ASVs did
     not land. Read from the denoise output for the reason on
     `mint_amplicon_identifiers`: after register-files no staged copy is left."""
-    completed, hashes = await asyncio.to_thread(read_asv_counts, asv_counts_path)
+    completed, hashes = await asyncio.to_thread(_read_asv_counts, asv_counts_path)
     async with pool.acquire() as conn, conn.transaction():
         await mint_observed_features_on(
             conn,

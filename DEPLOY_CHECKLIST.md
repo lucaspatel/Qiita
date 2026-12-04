@@ -28,12 +28,8 @@ _None yet._
 ### 3. Migrations
 
 - `20261204000000_exported_feature_observed_no_accession` adds a CHECK that an
-  `observed_feature` row carries no accession, and corrects two comments (#N). Adding the
-  CHECK fails the migration if a row breaks it; before `make migrate`, this must print 0:
-  ```
-  set -a; . /etc/qiita/control-plane.env; set +a
-  psql "$DATABASE_URL" -tAc "SELECT count(*) FROM qiita.exported_feature WHERE entity_kind = 'observed_feature' AND accession IS NOT NULL"
-  ```
+  `observed_feature` row carries no accession, and corrects two comments; `dbmate` applies
+  it (#N).
 
 ### 4. Deploy
 
@@ -50,13 +46,6 @@ _None yet._
 
 ### 5. Verify
 
-- No processing run names a reference that no longer exists (#N): a feature table over such
-  a run now fails as a server fault. Must print nothing; deprecate each run it lists
-  (`PATCH /api/v1/processing/{processing_idx}/status`):
-  ```
-  psql "$DATABASE_URL" -tAc "SELECT p.processing_idx FROM qiita.processing p, jsonb_each(p.params) s WHERE p.status = 'active' AND right(s.key, 13) = 'reference_idx' AND NOT EXISTS (SELECT 1 FROM qiita.reference r WHERE to_jsonb(r.reference_idx) = s.value)"
-  ```
-
 - The JEST 0.3.3 image was built and holds 0.3.3 (#995):
   ```
   set -a; . /etc/qiita/compute-orchestrator.env; set +a
@@ -71,16 +60,6 @@ _None yet._
   ```
   qiita-admin backfill assembly-placement             # dry run
   qiita-admin backfill assembly-placement --execute
-  ```
-- Mint the ASV handles of the amplicon tickets that finished before this deploy (#N), with
-  `DATABASE_URL` and `PATH_SCRATCH` sourced from `control-plane.env`. **Delete no reference
-  until it has run**: until then a reference delete can drop the feature of an ASV no table
-  has published. It lists, and exits 1 on, each ticket it cannot mint for (its scratch is
-  gone, or a reference delete already removed an ASV's feature); a re-run of that ticket
-  repairs it:
-  ```
-  qiita-admin backfill amplicon-handle             # dry run
-  qiita-admin backfill amplicon-handle --execute
   ```
 
 ### Notes (no host action)
