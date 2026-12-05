@@ -43,6 +43,7 @@
   import { FLAG_LABEL } from '$lib/spikein';
   import { loadSpikeIn, type SpikeData, type SpikeRow } from '$lib/spikeinLoad';
   import Spinner from './Spinner.svelte';
+  import TextLink from './TextLink.svelte';
   import { cn } from '$lib/utils';
   import { pyworker, type Pcoa, type Permanova } from '$lib/pyodide/pyodide.svelte';
   import FeatureTableGrid from './FeatureTableGrid.svelte';
@@ -173,39 +174,26 @@
     chosen = { ...chosen, [g.prep_protocol]: [...cur] };
   }
 
-  // The actions that land a pool's reads; a sample whose pool's one failed shows
-  // `failed` at Reads, and re-running that ticket re-fetches what is missing.
-  const INGEST_ACTIONS = ['bcl-convert', 'golay-demux', 'download-ena-study'];
+  // A sample whose reads failed carries the ticket that failed them; re-running it
+  // re-fetches what is missing.
   let retryFor = $state<Record<string, { busy: boolean; text: string; ok: boolean } | null>>({});
 
   async function retryFailedReads(g: LineageGroup, node: LineageNode) {
     const key = g.prep_protocol;
-    const pools = [
-      ...new Set(
-        g.samples
-          .filter((s) => s.cells[node.id]?.state === 'failed' && s.sequenced_pool_idx != null)
-          .map((s) => s.sequenced_pool_idx!)
-      )
+    const tickets = [
+      ...new Set(g.samples.flatMap((s) => (s.cells[node.id]?.state === 'failed' ? [s.cells[node.id].ticket] : [])))
     ];
     retryFor = { ...retryFor, [key]: { busy: true, text: '', ok: true } };
     const done: string[] = [];
     const failed: string[] = [];
-    for (const pool of pools) {
-      const list = await api.tickets({ all: true, state: 'failed', sequenced_pool_idx: pool, limit: 50 });
-      if (!list.ok) {
-        failed.push(`pool ${pool}: ${list.detail}`);
+    for (const t of tickets) {
+      if (t == null) {
+        failed.push('a failed sample names no ticket');
         continue;
       }
-      const ticket = list.data.tickets
-        .filter((t) => INGEST_ACTIONS.includes(t.action_id))
-        .sort((a, b) => b.work_ticket_idx - a.work_ticket_idx)[0];
-      if (!ticket) {
-        failed.push(`pool ${pool}: no failed ingest ticket`);
-        continue;
-      }
-      const r = await api.runWorkTicket(ticket.work_ticket_idx);
-      if (r.ok) done.push(`#${ticket.work_ticket_idx}`);
-      else failed.push(`#${ticket.work_ticket_idx}: ${r.detail}`);
+      const r = await api.runWorkTicket(t);
+      if (r.ok) done.push(`#${t}`);
+      else failed.push(`#${t}: ${r.detail}`);
     }
     retryFor = {
       ...retryFor,
@@ -648,7 +636,9 @@
         sample: s.label,
         ...Object.fromEntries(chain.map((v) => [`v:${v.id}`, s.cells[v.id]?.value ?? '—'])),
         ...nodeStats(n, s, run),
-        __state: s.cells[n.id]?.state ?? 'not_started'
+        __state: s.cells[n.id]?.state ?? 'not_started',
+        __note: s.cells[n.id]?.note ?? '',
+        __ticket: s.cells[n.id]?.ticket ?? null
       }));
   }
 
@@ -1327,7 +1317,13 @@
                     {#if !can}<span class="text-xs text-gray-400 capitalize">{stateLabel(st)}</span>{/if}
                   </label>
                 {:else}
-                  <Badge tone={STATE_TONE[st] ?? 'gray'} class="capitalize">{stateLabel(st)}</Badge>
+                  <span class="flex items-center gap-2 whitespace-nowrap">
+                    <Badge tone={STATE_TONE[st] ?? 'gray'} class="capitalize">{stateLabel(st)}</Badge>
+                    {#if r.__note}<span class="text-xs text-gray-500">{r.__note}</span>{/if}
+                    {#if r.__ticket != null}
+                      <TextLink href="/tickets/{r.__ticket}" class="text-xs font-normal">#{r.__ticket}</TextLink>
+                    {/if}
+                  </span>
                 {/if}
               {/snippet}
             </Grid>

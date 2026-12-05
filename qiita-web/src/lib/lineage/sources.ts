@@ -15,6 +15,7 @@ import {
   tableKey,
   type BiosampleName,
   type LineageInputs,
+  type PoolTicket,
   type SampleRow,
   type TableColumns,
   type TableRef
@@ -80,6 +81,14 @@ export function tableColumns(t: FeatureTable): TableColumns {
   return out;
 }
 
+/** The tickets touching `pool`: everyone's where the caller may list them
+ *  (wet_lab_admin), else the caller's own; none where neither read answers. */
+async function poolTickets(pool: number): Promise<PoolTicket[]> {
+  let r = await api.tickets({ all: true, sequenced_pool_idx: pool, limit: 200 });
+  if (!r.ok && r.status === 403) r = await api.tickets({ sequenced_pool_idx: pool, limit: 200 });
+  return r.ok ? r.data.tickets.map(({ work_ticket_idx, action_id, state }) => ({ work_ticket_idx, action_id, state })) : [];
+}
+
 /** What `loadLineageInputs` reads: everything but the biosample names (the study's
  *  metadata load brings those) and the feature tables (see `studyTable`). */
 export type LoadedLineage = Omit<LineageInputs, 'tables' | 'names'> & {
@@ -129,6 +138,7 @@ export async function loadLineageInputs(
             sequenced_pool_idx: r.data.sequenced_pool_idx,
             range: r.range && {
               reads: r.range.sequence_idx_stop - r.range.sequence_idx_start + 1,
+              ticket: r.range.minted_by_work_ticket_idx ?? null,
               ticket_state: r.range.minted_by_work_ticket_state ?? null
             },
             // All set or all null (the write refuses a mix), so raw stands for the four.
@@ -147,11 +157,12 @@ export async function loadLineageInputs(
   const perPool = await Promise.all(
     poolList.map(async (p) => {
       const pool = p.sequenced_pool_idx;
-      const [completion, masks, poolRuns, alignments] = await Promise.all([
+      const [completion, masks, poolRuns, alignments, tickets] = await Promise.all([
         api.poolCompletion(p.sequencing_run_idx, pool),
         api.masks(pool),
         api.processing({ sequenced_pool_idx: pool }),
-        api.poolAlignments(p.sequencing_run_idx, pool)
+        api.poolAlignments(p.sequencing_run_idx, pool),
+        poolTickets(pool)
       ]);
       const maskRows = await Promise.all(
         (masks.ok ? masks.data.masks : []).map(async (mask) => {
@@ -173,6 +184,7 @@ export async function loadLineageInputs(
       );
       return {
         demux: completion.ok ? ([[pool, completion.data.demux_state]] as const) : [],
+        tickets: [[pool, tickets]] as const,
         masks: maskRows,
         processing: runRows,
         alignments: alignRows
@@ -189,6 +201,7 @@ export async function loadLineageInputs(
       samples,
       unreadable: read.filter((r) => !r.ok).length,
       demux: new Map(perPool.flatMap((x) => x.demux)),
+      poolTickets: new Map(perPool.flatMap((x) => x.tickets)),
       masks: perPool.flatMap((x) => x.masks),
       processing: perPool.flatMap((x) => x.processing),
       tableRuns: runs.data.processing.filter((r) => r.workflow in TABLE_PARAMETERS && r.status === 'active'),

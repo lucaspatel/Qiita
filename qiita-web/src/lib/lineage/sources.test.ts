@@ -34,7 +34,9 @@ vi.mock('$lib/api', () => ({
     processingSamples: async (r: number, p: number) => answer(`processingSamples ${r} ${p}`),
     poolAlignments: async (_r: number, p: number) => answer(`poolAlignments ${p}`),
     alignmentCohort: async (_r: number, p: number, a: number) => answer(`alignmentCohort ${p} ${a}`),
-    featureTable: async (body: unknown) => answer(`featureTable ${JSON.stringify(body)}`)
+    featureTable: async (body: unknown) => answer(`featureTable ${JSON.stringify(body)}`),
+    tickets: async (q: { all?: boolean; sequenced_pool_idx?: number }) =>
+      answer(`tickets ${q.all ? 'all' : 'own'} ${q.sequenced_pool_idx}`)
   }
 }));
 
@@ -66,6 +68,7 @@ function study(samples: Record<number, Answer>) {
   set('processing pool 10', { processing: [] });
   set('poolAlignments 10', { alignments: [] });
   set('poolCompletion 10', { demux_state: 'completed' });
+  set('tickets all 10', { tickets: [] });
 }
 
 beforeEach(() => {
@@ -117,7 +120,7 @@ describe('loadLineageInputs', () => {
         quality_filtered_read_count_r1r2: 800
       })
     });
-    set('sequenceRange 50', { sequence_idx_start: 101, sequence_idx_stop: 200, minted_by_work_ticket_state: 'completed' });
+    set('sequenceRange 50', { sequence_idx_start: 101, sequence_idx_stop: 200, minted_by_work_ticket_idx: 9, minted_by_work_ticket_state: 'completed' });
 
     const r = await loadLineageInputs(1);
     expect(r.ok && r.data.samples).toEqual([
@@ -126,7 +129,7 @@ describe('loadLineageInputs', () => {
         biosample_idx: 1050,
         prep_protocol_idx: 1,
         sequenced_pool_idx: 10,
-        range: { reads: 100, ticket_state: 'completed' },
+        range: { reads: 100, ticket: 9, ticket_state: 'completed' },
         masked: {
           raw_read_count_r1r2: 1000,
           spikein_read_count_r1r2: 10,
@@ -217,6 +220,23 @@ describe('loadLineageInputs', () => {
         [11, 101]
       ])
     );
+    // Tickets: everyone's where the caller may list them, else its own, else none.
+    expect(r.data.poolTickets).toEqual(
+      new Map([
+        [10, []],
+        [11, []]
+      ])
+    );
+  });
+
+  it("lists each pool's tickets, falling back to the caller's own when it may not list all", async () => {
+    study({});
+    const t = { work_ticket_idx: 11, action_id: 'golay-demux', state: 'completed', scope_target: {} };
+    set('tickets all 10', 403);
+    set('tickets own 10', { tickets: [t] });
+    const r = await loadLineageInputs(1);
+    if (!r.ok) throw new Error(r.detail);
+    expect(r.data.poolTickets).toEqual(new Map([[10, [{ work_ticket_idx: 11, action_id: 'golay-demux', state: 'completed' }]]]));
   });
 
   it('names protocols by idx and keeps only active runs of a table method as table runs', async () => {
