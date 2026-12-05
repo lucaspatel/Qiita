@@ -133,6 +133,23 @@ test("a units field's only allowed value is offered for every bad cell, Apply to
   expect(writes).toEqual([1, 2, 5].map((sample) => ({ sample, metadata: { host_height_units: 'cm' } })));
 });
 
+test("a field stored under Qiita's name is checked as metameq's, and its finding lands on that column", async ({ page, api }) => {
+  const qiita = (n: number, lat: string): Bio => {
+    const { latitude: _lat, longitude: _lon, ...rest } = HUMAN_STOOL;
+    return studyBiosample(n, { ...rest, geographic_location_latitude: lat, geographic_location_longitude: '-117.24' });
+  };
+  await openSamples(page, api, [qiita(1, '32.88'), qiita(2, '95'), qiita(3, 'not provided')]);
+  await expect(findings(page).getByText('max value is 90.0')).toBeVisible();
+  await flagged(await cell(page, 'geographic_location_latitude', 1));
+  await clear(await cell(page, 'geographic_location_latitude', 0));
+  // metameq's own names are neither missing nor added as columns.
+  await expect(findings(page).getByText(/^(latitude|longitude)/)).toHaveCount(0);
+  await expect(page.locator('[role=grid] th', { hasText: /^latitude$/ })).toHaveCount(0);
+
+  await typeInto(page, 'geographic_location_latitude', 1, '32.9');
+  await expect(findings(page).getByText('Nothing to fix')).toBeVisible();
+});
+
 test('a refused field stops the save before any sample is written, and says nothing was saved', async ({ page, api }) => {
   api.on('post', '/api/v1/study/{study_idx}/biosample-field', () => ({ status: 403, detail: 'member access required' }));
   const bios = [1, 2].map((n) => studyBiosample(n, Object.fromEntries(Object.entries(HUMAN_STOOL).filter(([k]) => k !== 'host_taxid'))));
