@@ -6,7 +6,9 @@
 //
 //   human, mouse            host_taxid (filled in by the extension), collection_timestamp
 //                           (a date), latitude / longitude (numbers in range), host_age
-//                           (a number above 0); each also takes a missing-value term
+//                           (a number above 0); each also takes a missing-value term.
+//                           When the sheet has them: host_height_units (only cm),
+//                           host_weight_units (only kg), host_life_stage (a list)
 //   sterile water blank     collection_timestamp
 //
 // The real metameq is exercised by metadata-check.spec.ts; this one tests what the page
@@ -36,6 +38,8 @@ const HOSTS = {
   'water saline': { names: ['water saline'], sampleTypes: ['sea water'] }
 };
 const HOST_FIELDS = ['host_taxid', 'collection_timestamp', 'latitude', 'longitude', 'host_age'];
+// Fields taking only listed values, checked on a row that has the column.
+const ONE_OF = { host_height_units: ['cm'], host_weight_units: ['kg'], host_life_stage: ['adult', 'child', 'not applicable'] };
 const MISSINGISH = new Set(['', 'na', 'n/a', 'nan', 'none', 'null', 'unknown', 'not provided', 'not applicable', 'tbd', '?', '-', '--']);
 const DATE = /^([0-9]{4})(?:-([0-1][0-9])(?:-([0-3][0-9])(?: ([0-2][0-9])(?::([0-5][0-9])(?::([0-5][0-9]))?)?)?)?)?$/;
 
@@ -171,7 +175,15 @@ function validate(sheet, resolution) {
     for (const f of fields) {
       const value = out[f];
       const msg = check(value, f);
-      if (msg) issues.push({ sample: r.sample_name, field: f, value: value ?? null, kind: 'error', message: msg, suggestions: [] });
+      if (msg) issues.push({ sample: r.sample_name, field: f, value: value ?? null, kind: 'error', message: msg, allowed: [], suggestions: [] });
+    }
+    for (const [f, allowed] of Object.entries(h.taxid ? ONE_OF : {})) {
+      const v = out[f];
+      if (v === undefined || allowed.includes(v)) continue;
+      const bad = v.trim() !== '';
+      issues.push({ sample: r.sample_name, field: f, value: v, kind: 'error',
+        message: bad ? "'" + v + "' is not an allowed value. Allowed: " + allowed.join(', ') + '.' : 'Required, but empty.',
+        allowed: bad ? allowed : [], suggestions: [] });
     }
     return out;
   });

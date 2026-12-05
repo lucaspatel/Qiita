@@ -96,6 +96,43 @@ test("filling metameq's defaults writes the added field on every sample, creatin
   expect(writes.map((w) => w.metadata)).toEqual([{ host_taxid: '9606' }, { host_taxid: '9606' }, { host_taxid: '9606' }]);
 });
 
+test("a units field's only allowed value is offered for every bad cell, Apply to N fixing alike ones at once", async ({ page, api }) => {
+  const bios = [
+    stored(1, { host_height_units: 'not provided', host_weight_units: 'kg', host_life_stage: 'Adult' }),
+    stored(2, { host_height_units: 'not provided', host_weight_units: 'KG ', host_life_stage: 'adult' }),
+    stored(3, { host_height_units: 'cm', host_weight_units: 'not provided', host_life_stage: 'kid' }),
+    stored(4, { host_height_units: 'inches', host_weight_units: 'kg', host_life_stage: 'adult' }),
+    stored(5, { host_height_units: 'not provided', host_weight_units: 'not provided', host_life_stage: 'Adult' }),
+    stored(6, { host_height_units: '', host_weight_units: 'kg', host_life_stage: 'not applicable', host_age: 'adult' })
+  ];
+  const { writes } = await openSamples(page, api, bios);
+  const fields = [...Object.keys(HUMAN_STOOL), 'host_height_units', 'host_weight_units', 'host_life_stage'];
+  api.reply('get', '/api/v1/study/{study_idx}/biosample-field', fields.map((display_name, i) => biosampleField({ biosample_study_field_idx: i + 2, display_name, unique_in_study: false })));
+
+  const group = (text: string) => findings(page).locator('li', { hasText: text });
+  const height = group("'not provided' is not an allowed value. Allowed: cm.");
+  await expect(height.getByText("'not provided' → 'cm'")).toBeVisible();
+  await expect(height.getByRole('button', { name: 'Apply to 3' })).toBeVisible();
+  // One bad cell is one Apply; a list of several allowed values proposes none of them.
+  await expect(group("'inches' is not an allowed value").getByRole('button', { name: /^Apply/ })).toHaveCount(1);
+  await expect(group("'kid' is not an allowed value").getByRole('button', { name: /^Apply/ })).toHaveCount(0);
+  await expect(group("'Adult' is not an allowed value").getByRole('button', { name: /^Apply/ })).toHaveCount(0);
+  await expect(group('Required, but empty').getByRole('button', { name: /^Apply/ })).toHaveCount(0);
+  await expect(group("'KG ' is not an allowed value. Allowed: kg.").getByRole('button', { name: 'Apply' })).toBeVisible();
+
+  await height.getByRole('button', { name: 'Apply to 3' }).click();
+  await expect(page.getByText('3 changed')).toBeVisible();
+  await expect(group("'not provided' is not an allowed value. Allowed: cm.")).toHaveCount(0);
+  for (const r of [0, 1, 4]) await expect(await cell(page, 'host_height_units', r)).toHaveText('cm');
+  // The weight's not-provided cells are their own group, still to fix.
+  await expect(group("'not provided' is not an allowed value. Allowed: kg.").getByRole('button', { name: 'Apply to 2' })).toBeVisible();
+  await flagged(await cell(page, 'host_height_units', 3));
+
+  await saveButton(page).click();
+  await expect(page.getByText(/\d+ changed/)).toHaveCount(0);
+  expect(writes).toEqual([1, 2, 5].map((sample) => ({ sample, metadata: { host_height_units: 'cm' } })));
+});
+
 test('a refused field stops the save before any sample is written, and says nothing was saved', async ({ page, api }) => {
   api.on('post', '/api/v1/study/{study_idx}/biosample-field', () => ({ status: 403, detail: 'member access required' }));
   const bios = [1, 2].map((n) => studyBiosample(n, Object.fromEntries(Object.entries(HUMAN_STOOL).filter(([k]) => k !== 'host_taxid'))));

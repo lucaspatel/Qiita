@@ -113,6 +113,71 @@ describe('fixes', () => {
     expect(placeReview(fixable('other'), input, 'accession').problems[0].fix?.source).toBe('suggested');
   });
 
+  describe("a field's only allowed value", () => {
+    const units = inputOf({
+      names: ['a', 'b', 'c', 'd', 'e'],
+      columns: ['host_height_units', 'host_life_stage'],
+      rows: [
+        { host_height_units: 'not provided', host_life_stage: 'Adult' },
+        { host_height_units: 'CM ', host_life_stage: 'adult' },
+        { host_height_units: 'not provided', host_life_stage: 'kid' },
+        { host_height_units: 'cm', host_life_stage: '' },
+        { host_height_units: 'inches', host_life_stage: 'adult' }
+      ]
+    });
+    const notAllowed = (sample: string, f: string, value: string, allowed: string[]): Issue => ({
+      ...issue(sample, f, 'error', `'${value}' is not an allowed value. Allowed: ${allowed.join(', ')}.`),
+      value,
+      allowed
+    });
+    const placed = placeReview(
+      review([
+        notAllowed('a', 'host_height_units', 'not provided', ['cm']),
+        notAllowed('b', 'host_height_units', 'CM ', ['cm']),
+        notAllowed('c', 'host_height_units', 'not provided', ['cm']),
+        notAllowed('e', 'host_height_units', 'inches', ['cm']),
+        notAllowed('a', 'host_life_stage', 'Adult', ['adult', 'child', 'not applicable']),
+        notAllowed('c', 'host_life_stage', 'kid', ['adult', 'child', 'not applicable'])
+      ]),
+      units,
+      'id'
+    );
+
+    it('is offered as the fix, on every row whatever the value was', () => {
+      const fixes = placed.problems.filter((p) => p.at?.column === 'host_height_units').map((p) => [p.at?.label, p.fix?.value, p.fix?.source]);
+      expect(fixes).toEqual([
+        ['a', 'cm', 'suggested'],
+        ['b', 'cm', 'suggested'],
+        ['c', 'cm', 'suggested'],
+        ['e', 'cm', 'suggested']
+      ]);
+      expect(placed.problems[0].fix?.label).toBe('cm (the only allowed value)');
+    });
+
+    it('is not offered when the field allows more than one value', () => {
+      expect(placed.problems.filter((p) => p.at?.column === 'host_life_stage').map((p) => p.fix)).toEqual([undefined, undefined]);
+    });
+
+    it("gives way to the assistant's suggestion, and needs a list to come from", () => {
+      const r = review([
+        { ...notAllowed('a', 'host_height_units', 'not provided', ['cm']), suggestions: [{ value: 'not applicable', label: 'n/a (llm)', rule: 'llm' }] },
+        { ...issue('b', 'host_height_units', 'error', "'CM ' is not a number."), value: 'CM ' },
+        notAllowed('c', 'host_height_units', 'not provided', [])
+      ]);
+      expect(placeReview(r, units, 'id').problems.map((p) => p.fix?.value)).toEqual(['not applicable', undefined, undefined]);
+    });
+
+    it('applies as one change per cell, leaving the cell already right alone', () => {
+      const changes = withFixes(new Map(), placed.problems);
+      expect([...changes].map(([k, c]) => [k, c.from, c.to])).toEqual([
+        ['0:host_height_units', 'not provided', 'cm'],
+        ['1:host_height_units', 'CM ', 'cm'],
+        ['2:host_height_units', 'not provided', 'cm'],
+        ['4:host_height_units', 'inches', 'cm']
+      ]);
+    });
+  });
+
   it('never fixes the id column', () => {
     const r = review([{ ...issue('QB1', SAMPLE_NAME), suggestions: [{ value: 'x', label: 'x', rule: 'spelling' }] }]);
     expect(placeReview(r, input, 'accession').problems[0].fix).toBeUndefined();

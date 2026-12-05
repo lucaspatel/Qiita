@@ -6,7 +6,7 @@
 import type { Problem } from '$lib/table/model';
 import { issueIndex, type Fix } from '$lib/table/model';
 import { METAMEQ_ALIASES } from './metameqAliases';
-import type { IssueKind, Review, Suggestion } from './review';
+import type { Issue, IssueKind, Review } from './review';
 
 /** metameq keys every row by this column. */
 export const SAMPLE_NAME = 'sample_name';
@@ -87,9 +87,13 @@ export type Placed = {
   problems: Problem[];
 };
 
-/** Only the metadata assistant proposes a value for a finding; metameq names the rule. */
-function fixOf(s: Suggestion | undefined): Fix | undefined {
-  return s ? { value: s.value, label: s.label, source: s.rule === 'llm' ? 'llm' : 'suggested' } : undefined;
+/** A finding's fix: the metadata assistant's suggestion, else the one value the field
+ *  allows when the value isn't it. */
+function fixOf(issue: Issue): Fix | undefined {
+  const s = issue.suggestions[0];
+  if (s) return { value: s.value, label: s.label, source: s.rule === 'llm' ? 'llm' : 'suggested' };
+  const only = issue.allowed?.length === 1 ? issue.allowed[0] : undefined;
+  return only === undefined ? undefined : { value: only, label: `${only} (the only allowed value)`, source: 'suggested' };
 }
 
 /** Each sample name's rows, in sheet order. A name the sheet repeats has several; the
@@ -135,7 +139,7 @@ export function placeReview(review: Review, input: MetameqInput, idColumn: strin
     seen.add(key);
     const column = field === SAMPLE_NAME ? idColumn : field;
     const p: Problem = { level, message: issue.message, at: { row, column, label: issue.sample, value: issue.value ?? undefined } };
-    const fix = column === idColumn ? undefined : fixOf(issue.suggestions[0]);
+    const fix = column === idColumn ? undefined : fixOf(issue);
     if (fix) p.fix = fix;
     return [p];
   });

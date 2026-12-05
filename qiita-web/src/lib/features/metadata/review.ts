@@ -11,6 +11,8 @@ export type Issue = {
   value: string | null;
   kind: IssueKind;
   message: string;
+  /** The values the field takes, when the finding is that the value is not one. */
+  allowed?: string[];
   suggestions: Suggestion[];
 };
 
