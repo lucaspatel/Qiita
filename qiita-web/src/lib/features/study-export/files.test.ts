@@ -1,18 +1,19 @@
 import { describe, expect, it } from 'vitest';
 import type { MetaField } from '$lib/api';
-import { parseFeatureTable } from '$lib/featureTable';
+import { keepFeatures, parseFeatureTable } from '$lib/featureTable';
 import { featureTableAnswer } from '$lib/featureTable.fixture';
 import {
   assertNoIdxKeys,
+  biomJson,
   featureTableTsv,
   leftOutTsv,
   prepIds,
   prepMetadataTsv,
+  refDir,
   sampleMetadataTsv,
   sequencesFasta,
   tableDir,
   tableSampleMetadataTsv,
-  taxonomyFile,
   taxonomyTsv,
   tsvCell,
   zipName,
@@ -103,7 +104,27 @@ describe('a table’s files', () => {
 
   it('taxonomy: QIIME 2 header, classified features only', () => {
     expect(taxonomyTsv(table())).toBe('Feature ID\tTaxon\nQF10\td__Bacteria;g__Bacteroides\n');
-    expect(taxonomyFile({ name: 'gg2-mini', version: '2024.09-b' })).toBe('taxonomy_gg2-mini_2024.09-b.tsv');
+    expect(refDir({ name: 'gg2-mini', version: '2024.09-b' })).toBe('gg2-mini_2024.09-b');
+  });
+
+  it('BIOM 1.0: the matched ASVs, each with its ranks as `taxonomy`, every column kept', () => {
+    const t = table();
+    const kept = keepFeatures(t, (f) => t.taxonomyOf.has(f));
+    const doc = JSON.parse([...biomJson(kept, { id: 'x', generatedBy: 'qiita-web', date: new Date('2026-12-05T00:00:00Z') }, 1)].join(''));
+    expect(doc).toMatchObject({ format: 'Biological Observation Matrix 1.0.0', matrix_type: 'sparse', matrix_element_type: 'int', shape: [1, 3] });
+    expect(doc.rows).toEqual([{ id: 'QF10', metadata: { taxonomy: ['d__Bacteria', 'g__Bacteroides'] } }]);
+    expect(doc.columns.map((c: { id: string }) => c.id)).toEqual(['QM1', 'QM2', 'QM3']);
+    expect(doc.data).toEqual([
+      [0, 0, 5],
+      [0, 1, 2]
+    ]);
+  });
+
+  it('BIOM 1.0: an empty table is still a valid document', () => {
+    const t = keepFeatures(table(), () => false);
+    const doc = JSON.parse([...biomJson(t, { id: 'x', generatedBy: 'q', date: new Date() })].join(''));
+    expect(doc.shape).toEqual([0, 3]);
+    expect(doc.data).toEqual([]);
   });
 
   it('FASTA: each feature’s sequence under its QF', () => {
@@ -196,8 +217,11 @@ const summary = (o: Partial<ExportSummary> = {}): ExportSummary => ({
       features: 4021,
       observations: 56984,
       leftOut: [{ biosample: 'QB1170', reason: 'not_processed' }],
-      taxonomies: [{ name: 'gg2-mini', version: '2024.09-b' }],
-      taxonomyFailures: [],
+      filtered: [
+        { reference: { name: 'gg2-mini', version: '2024.09-b' }, dir: 'gg2-mini_2024.09-b', asvs: 4021, matched: 1312, retained: 0.8214 },
+        { reference: { name: 'silva-88-otus', version: '1' }, dir: 'silva-88-otus_1', asvs: 4021, matched: 0, retained: 0 }
+      ],
+      filterFailures: [{ reference: { name: 'gtdb', version: '220' }, detail: 'HTTP 500: boom' }],
       biomError: null,
       tsvSkipped: null,
       sequences: 4021
@@ -226,7 +250,12 @@ describe('README.md', () => {
     expect(text).toContain('173 samples (173 biosamples) × 4,021 features');
     expect(text).toContain('- QB1170: not processed by this workflow');
     expect(text).toContain('`feature_tables/amplicon_trim150/feature-table.biom`');
-    expect(text).toContain('`feature_tables/amplicon_trim150/taxonomy_gg2-mini_2024.09-b.tsv`');
+    expect(text).toContain('`feature_tables/amplicon_trim150/gg2-mini_2024.09-b/feature-table.biom`');
+    expect(text).toContain('`feature_tables/amplicon_trim150/gg2-mini_2024.09-b/taxonomy.tsv`');
+    expect(text).not.toContain('silva-88-otus_1/');
+    expect(text).toContain('| gg2-mini 2024.09-b | 4,021 | 1,312 | 82.1% |');
+    expect(text).toContain('| silva-88-otus 1 | 4,021 | 0 | 0.0% |');
+    expect(text).toContain('Not filtered by gtdb 220: HTTP 500: boom.');
     expect(text).toContain('| silva-88-otus 1 | sortmerna reference of `amplicon_trim150` |');
     expect(text).toContain('| gg2-mini 2024.09-b | taxonomy of `amplicon_trim150` |');
   });
@@ -234,6 +263,8 @@ describe('README.md', () => {
     expect(text).toContain('- amplicon:orient_primer=true,trim=100: HTTP 403: not a reader');
     expect(text).toContain('one column per sequencing, each its own QM');
     expect(text).toContain("qiime tools import --type 'FeatureTable[Frequency]'");
+    expect(text).toContain('--input-format BIOMV100Format');
+    expect(text).toContain('--input-path feature_tables/amplicon_trim150/gg2-mini_2024.09-b/taxonomy.tsv');
     expect(text).toContain('read.delim(');
     expect(text).toContain('pd.read_csv(');
   });
@@ -250,12 +281,19 @@ describe('provenance.json', () => {
   it('holds runs, tables and versions with no idx key', () => {
     const doc = JSON.parse(provenance(summary()));
     expect(doc.study).toEqual({ id: 'QS1083', legacy_qiita_id: 15663, title: 'IBD CCFA' });
+    expect(doc.feature_tables[0].filtered[0]).toEqual({
+      reference: { name: 'gg2-mini', version: '2024.09-b' },
+      folder: 'feature_tables/amplicon_trim150/gg2-mini_2024.09-b',
+      asvs: 4021,
+      asvs_matched: 1312,
+      reads_retained: 0.8214
+    });
     expect(doc.feature_tables[0].parameters).toEqual({ trim: 150, orient_primer: false, sortmerna_reference: { name: 'silva-88-otus', version: '1' } });
     expect(JSON.stringify(doc)).not.toMatch(/_idx/);
   });
   it('refuses to write an idx key', () => {
     expect(() => assertNoIdxKeys({ a: [{ sequenced_pool_idx: 1 }] })).toThrow(/\$\.a\[0\]\.sequenced_pool_idx/);
     const t = summary().tables[0];
-    expect(() => provenance(summary({ tables: [{ ...t, taxonomies: [{ name: 'x', version: '1', reference_idx: 3 } as never] }] }))).toThrow();
+    expect(() => provenance(summary({ tables: [{ ...t, filtered: [{ ...t.filtered[0], reference: { name: 'x', version: '1', reference_idx: 3 } as never }] }] }))).toThrow();
   });
 });

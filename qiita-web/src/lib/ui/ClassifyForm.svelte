@@ -3,16 +3,14 @@
   // features it classifies. Nothing is submitted or stored: it adds a dashed view
   // node, read on demand (`taxonomy` on `POST /feature-table`).
   import { api, type Reference } from '$lib/api';
+  import { classifies } from '$lib/featureTable';
   import type { WorkflowFormProps } from '$lib/nodeWorkflows';
   import Select from './Select.svelte';
   import Button from './Button.svelte';
 
   let { onView, views }: WorkflowFormProps = $props();
 
-  // The references a table can be classified by: the ones the server serves. A
-  // reference does not say whether it carries a taxonomy, so nothing is preselected;
-  // one without leaves the view empty, which it says.
-  const SERVABLE = new Set(['active', 'indexing']);
+  // Nothing is preselected: a reference without a taxonomy leaves the view empty.
   let refs = $state<Reference[]>([]);
   let picked = $state('');
   let error = $state('');
@@ -22,7 +20,7 @@
         error = `references: ${r.detail}`;
         return;
       }
-      refs = r.data.filter((x) => SERVABLE.has(x.status) && !x.is_host);
+      refs = r.data.filter(classifies);
     });
   });
   const ref = $derived(refs.find((x) => String(x.reference_idx) === picked));

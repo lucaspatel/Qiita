@@ -1,7 +1,7 @@
 // The export's README.md and provenance.json, from a summary of what went into the
 // zip. Pure; `build.ts` fills the summary as it reads. Public handles only (see files.ts).
 import type { LeftOut, ReferenceHandle } from '$lib/featureTable';
-import { assertNoIdxKeys, leftOutReason, paramText, publicParameters, refName, taxonomyFile } from './files';
+import { assertNoIdxKeys, leftOutReason, paramText, publicParameters, refName } from './files';
 
 /** One feature table as exported. */
 export type ExportedTable = {
@@ -18,10 +18,11 @@ export type ExportedTable = {
   features: number;
   observations: number;
   leftOut: LeftOut[];
-  /** The references the features were classified by, each a `taxonomy_*.tsv`. */
-  taxonomies: ReferenceHandle[];
-  /** A view that could not be read, and why. */
-  taxonomyFailures: { reference: ReferenceHandle; detail: string }[];
+  /** The table filtered by each taxonomy reference: the ASVs that exactly match one,
+   *  in the folder `dir` (none written when `matched` is 0). */
+  filtered: { reference: ReferenceHandle; dir: string; asvs: number; matched: number; retained: number }[];
+  /** A reference the table could not be filtered by, and why. */
+  filterFailures: { reference: ReferenceHandle; detail: string }[];
   /** Why the BIOM is missing, when it is. */
   biomError: string | null;
   /** Why the dense TSV is missing, when it is. */
@@ -120,11 +121,24 @@ function tableSection(t: ExportedTable): string {
       : `| \`${p}/feature-table.tsv\` | the same table as tab-separated text: one row per feature, one column per sample |`,
     `| \`${p}/sample-metadata.tsv\` | one row per column of the table (its QM), with its biosample and that biosample's metadata |`,
     ...(t.sequences ? [`| \`${p}/dna-sequences.fasta\` | each feature's sequence (ASV), under its feature id |`] : []),
-    ...t.taxonomies.map((r) => `| \`${p}/${taxonomyFile(r)}\` | each feature's lineage under ${refName(r)} |`),
+    ...t.filtered.flatMap((r) =>
+      r.matched
+        ? [
+            `| \`${p}/${r.dir}/feature-table.biom\` | the ASVs that exactly match ${refName(r.reference)}, BIOM 1.0 (JSON), each with its lineage as \`taxonomy\` |`,
+            `| \`${p}/${r.dir}/taxonomy.tsv\` | those ASVs' lineage, QIIME 2 \`FeatureData[Taxonomy]\` |`
+          ]
+        : []
+    ),
     ...(t.leftOut.length ? [`| \`${p}/left_out.tsv\` | the study's sequenced samples this table has no column for, and why |`] : []),
     ''
   ];
-  for (const f of t.taxonomyFailures) lines.push(`Taxonomy under ${refName(f.reference)} could not be read: ${md(f.detail)}.`, '');
+  if (t.filtered.length) {
+    lines.push('| Reference | ASVs | Matched | Reads retained |', '| --- | --- | --- | --- |');
+    for (const r of t.filtered)
+      lines.push(`| ${md(refName(r.reference))} | ${r.asvs.toLocaleString('en-US')} | ${r.matched.toLocaleString('en-US')} | ${(100 * r.retained).toFixed(1)}% |`);
+    lines.push('');
+  }
+  for (const f of t.filterFailures) lines.push(`Not filtered by ${refName(f.reference)}: ${md(f.detail)}.`, '');
   if (t.leftOut.length) {
     lines.push(`Left out: ${plural(t.leftOut.length, 'sequenced sample')}.`, '');
     for (const l of t.leftOut.slice(0, LEFT_OUT_SHOWN)) lines.push(`- ${l.biosample}: ${leftOutReason(l.reason)}`);
@@ -136,7 +150,8 @@ function tableSection(t: ExportedTable): string {
 
 function howToLoad(t: ExportedTable | undefined): string {
   const p = t ? `feature_tables/${t.dir}` : 'feature_tables/<table>';
-  const tax = t?.taxonomies[0] ? taxonomyFile(t.taxonomies[0]) : 'taxonomy_<reference>.tsv';
+  const f = t?.filtered.find((r) => r.matched);
+  const q = f ? `${p}/${f.dir}` : `${p}/<reference>`;
   return [
     '## Loading the tables',
     '',
@@ -145,8 +160,10 @@ function howToLoad(t: ExportedTable | undefined): string {
     '```sh',
     `qiime tools import --type 'FeatureTable[Frequency]' --input-format BIOMV210Format \\`,
     `  --input-path ${p}/feature-table.biom --output-path table.qza`,
+    `qiime tools import --type 'FeatureTable[Frequency]' --input-format BIOMV100Format \\`,
+    `  --input-path ${q}/feature-table.biom --output-path table-classified.qza`,
     `qiime tools import --type 'FeatureData[Taxonomy]' --input-format TSVTaxonomyFormat \\`,
-    `  --input-path ${p}/${tax} --output-path taxonomy.qza`,
+    `  --input-path ${q}/taxonomy.tsv --output-path taxonomy.qza`,
     `qiime tools import --type 'FeatureData[Sequence]' \\`,
     `  --input-path ${p}/dna-sequences.fasta --output-path rep-seqs.qza`,
     `qiime feature-table summarize --i-table table.qza \\`,
@@ -158,7 +175,7 @@ function howToLoad(t: ExportedTable | undefined): string {
     '```r',
     `counts <- read.delim("${p}/feature-table.tsv", row.names = 1, check.names = FALSE, comment.char = "")`,
     `meta <- read.delim("${p}/sample-metadata.tsv", row.names = 1, check.names = FALSE)`,
-    `taxonomy <- read.delim("${p}/${tax}", row.names = 1)`,
+    `taxonomy <- read.delim("${q}/taxonomy.tsv", row.names = 1)`,
     `meta <- meta[colnames(counts), ]  # one row per column of the table`,
     '```',
     '',
@@ -168,7 +185,7 @@ function howToLoad(t: ExportedTable | undefined): string {
     'import pandas as pd',
     `counts = pd.read_csv("${p}/feature-table.tsv", sep="\\t", index_col=0)`,
     `meta = pd.read_csv("${p}/sample-metadata.tsv", sep="\\t", index_col=0, dtype=str)`,
-    `taxonomy = pd.read_csv("${p}/${tax}", sep="\\t", index_col=0)`,
+    `taxonomy = pd.read_csv("${q}/taxonomy.tsv", sep="\\t", index_col=0)`,
     '# or: import biom; table = biom.load_table("' + p + '/feature-table.biom")',
     '```',
     ''
@@ -178,11 +195,12 @@ function howToLoad(t: ExportedTable | undefined): string {
 /** README.md. */
 export function readme(s: ExportSummary): string {
   const date = s.exportedAt.toISOString().slice(0, 10);
-  const refs = new Map<string, string>();
+  const refs = new Map<string, string[]>();
+  const use = (r: string, u: string) => refs.set(r, [...(refs.get(r) ?? []), u]);
   for (const t of s.tables) {
     for (const [k, v] of Object.entries(publicParameters(t.parameters)))
-      if (v && typeof v === 'object') refs.set(paramText(v), `${k.replace(/_reference$/, '')} reference of \`${t.dir}\``);
-    for (const r of t.taxonomies) refs.set(refName(r), `taxonomy of \`${t.dir}\``);
+      if (v && typeof v === 'object') use(paramText(v), `${k.replace(/_reference$/, '')} reference of \`${t.dir}\``);
+    for (const r of t.filtered) if (r.matched) use(refName(r.reference), `taxonomy of \`${t.dir}\``);
   }
   const out = [
     `# ${md(s.title)}`,
@@ -206,7 +224,7 @@ export function readme(s: ExportSummary): string {
           } |`
         ]
       : []),
-    '| `feature_tables/<table>/` | one folder per feature table, below |',
+    '| `feature_tables/<table>/` | one folder per feature table, below; in it, a folder per taxonomy reference with the ASVs that match it |',
     '| `provenance.json` | the sequencing runs and pools, workflow versions and settings, and ticket outcomes |',
     '',
     '## Sample ids',
@@ -226,7 +244,7 @@ export function readme(s: ExportSummary): string {
   }
   if (refs.size) {
     out.push('## References', '', '| Reference | Used as |', '| --- | --- |');
-    for (const [r, use] of refs) out.push(`| ${md(r)} | ${use} |`);
+    for (const [r, uses] of refs) out.push(`| ${md(r)} | ${uses.join('; ')} |`);
     out.push('');
   }
   if (s.notes.length) out.push('## Notes', '', ...s.notes.map((n) => `- ${md(n)}`), '');
@@ -251,7 +269,13 @@ export function provenance(s: ExportSummary): string {
       biosamples: t.biosamples,
       features: t.features,
       left_out: t.leftOut.length,
-      taxonomy: t.taxonomies
+      filtered: t.filtered.map((r) => ({
+        reference: r.reference,
+        folder: `feature_tables/${t.dir}/${r.dir}`,
+        asvs: r.asvs,
+        asvs_matched: r.matched,
+        reads_retained: r.retained
+      }))
     })),
     not_included: s.skipped
   };

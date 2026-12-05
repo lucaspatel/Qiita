@@ -214,9 +214,9 @@ export function* featureTableTsv(table: FeatureTable, chunk = 500): Generator<st
   if (out.length) yield out.join('');
 }
 
-/** `taxonomy_<ref>.tsv`, as QIIME 2's `FeatureData[Taxonomy]` reads it: each classified
- *  feature's lineage. No Confidence column: the lineage is the reference's own record
- *  for an identical sequence, not a classifier's call. */
+/** A filtered table's `taxonomy.tsv`, as QIIME 2's `FeatureData[Taxonomy]` reads it:
+ *  each classified feature's lineage. No Confidence column: the lineage is the
+ *  reference's own record for an identical sequence, not a classifier's call. */
 export function taxonomyTsv(table: Pick<FeatureTable, 'features' | 'taxonomyOf'>): string {
   return tsv(
     ['Feature ID', 'Taxon'],
@@ -225,6 +225,39 @@ export function taxonomyTsv(table: Pick<FeatureTable, 'features' | 'taxonomyOf'>
       return t ? [[f, t]] : [];
     })
   );
+}
+
+/** The table as a BIOM 1.0 (JSON) file, each feature's lineage under `taxonomy` as a
+ *  list of ranks, the way biom-format and QIIME 2 read it; yielded in chunks so a
+ *  caller can pause between them. JSON because miint's `COPY … (FORMAT BIOM)` writes
+ *  no metadata (duckdb-miint#303). */
+export function* biomJson(
+  table: Pick<FeatureTable, 'samples' | 'features' | 'taxonomyOf' | 's' | 'f' | 'c'>,
+  { id, generatedBy, date }: { id: string; generatedBy: string; date: Date },
+  chunk = 5000
+): Generator<string> {
+  const ints = table.c.every(Number.isInteger);
+  const head = {
+    id,
+    format: 'Biological Observation Matrix 1.0.0',
+    format_url: 'http://biom-format.org',
+    type: 'OTU table',
+    generated_by: generatedBy,
+    date: date.toISOString(),
+    matrix_type: 'sparse',
+    matrix_element_type: ints ? 'int' : 'float',
+    shape: [table.features.length, table.samples.length]
+  };
+  const rows = table.features.map((f) => ({ id: f, metadata: { taxonomy: table.taxonomyOf.get(f)?.split(';') ?? [] } }));
+  const columns = table.samples.map((s) => ({ id: s, metadata: null }));
+  yield `${JSON.stringify(head).slice(0, -1)},"rows":${JSON.stringify(rows)},"columns":${JSON.stringify(columns)},"data":[`;
+  for (let i = 0; i < table.c.length; i += chunk) {
+    const end = Math.min(table.c.length, i + chunk);
+    const out: string[] = [];
+    for (let k = i; k < end; k++) out.push(`[${table.f[k]},${table.s[k]},${table.c[k]}]`);
+    yield (i ? ',' : '') + out.join(',');
+  }
+  yield ']}\n';
 }
 
 /** `dna-sequences.fasta`: each feature's sequence under its QF. */
@@ -285,7 +318,8 @@ export function tableDir(method: string, parameters: Record<string, unknown>): s
 }
 
 export const refName = (r: ReferenceHandle) => `${r.name} ${r.version}`;
-export const taxonomyFile = (r: ReferenceHandle) => `taxonomy_${slug(r.name)}_${slug(r.version)}.tsv`;
+/** A filtered table's folder under its table's: the reference and its version. */
+export const refDir = (r: ReferenceHandle) => `${slug(r.name)}_${slug(r.version)}`;
 
 // --- guards -------------------------------------------------------------------
 

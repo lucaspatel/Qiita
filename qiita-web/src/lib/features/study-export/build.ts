@@ -6,22 +6,23 @@
 // step checks `signal` so the export can be cancelled.
 import { Zip, ZipDeflate, ZipPassThrough, strToU8 } from 'fflate';
 import { api, type Biosample, type Schemas } from '$lib/api';
-import type { FeatureTable, ReferenceHandle } from '$lib/featureTable';
+import { classifies, keepFeatures, type FeatureTable, type ReferenceHandle } from '$lib/featureTable';
 import { tableKey, tableRef, TABLE_PARAMETERS, type TableRef } from '$lib/lineage/model';
 import { studyTable } from '$lib/lineage/sources';
 import { writeBiom } from '$lib/miint/biom';
 import {
+  biomJson,
   biosampleLabel,
   DENSE_TSV_MAX_CELLS,
   featureTableTsv,
   hasPrepFields,
   leftOutTsv,
   prepMetadataTsv,
+  refDir,
   sampleMetadataTsv,
   sequencesFasta,
   tableDir,
   tableSampleMetadataTsv,
-  taxonomyFile,
   taxonomyTsv,
   zipName,
   type ExportPrep
@@ -43,8 +44,6 @@ export type ExportInput = {
   record: Record<string, unknown>;
   /** The study's biosamples, metadata included (the page's shared load). */
   samples: () => Promise<Biosample[]>;
-  /** The references a table (by `tableKey`) has been classified by in this browser. */
-  views: (key: string) => ReferenceHandle[];
   /** The PI's name, where this browser knows it. */
   pi: string | null;
   signal: AbortSignal;
@@ -245,8 +244,10 @@ export async function buildStudyExport(input: ExportInput): Promise<ExportResult
   // Feature tables: one per distinct setting of a table method's active runs; a setting
   // no run of which covered this study answers 404 and is not the study's.
   say('Feature tables…', 0.42);
-  const runs = await api.processing({});
+  const [runs, references] = await Promise.all([api.processing({}), api.references()]);
   signal.throwIfAborted();
+  if (!references.ok) notes.push(`The references could not be listed (HTTP ${references.status}); no table is filtered by one.`);
+  const taxonomies: ReferenceHandle[] = references.ok ? references.data.filter(classifies).map(({ name, version }) => ({ name, version })) : [];
   const skipped: ExportSummary['skipped'] = [];
   if (!runs.ok) skipped.push({ name: 'feature tables', detail: `the processing runs could not be listed (HTTP ${runs.status})` });
   const tableRuns = runs.ok ? runs.data.processing.filter((r) => r.workflow in TABLE_PARAMETERS && r.status === 'active') : [];
@@ -276,18 +277,24 @@ export async function buildStudyExport(input: ExportInput): Promise<ExportResult
     dirs.add(dir);
     const p = `feature_tables/${dir}`;
     const entry = await writeTable(zip, p, t, samples, signal, (label, f) => say(`Table ${k}/${refs.size}: ${label}`, at + span * f));
-    const taxonomies: ReferenceHandle[] = [];
-    const taxonomyFailures: ExportedTable['taxonomyFailures'] = [];
-    for (const reference of input.views(key)) {
-      say(`Table ${k}/${refs.size}: taxonomy ${reference.name}…`, at + span * 0.9);
+    const filtered: ExportedTable['filtered'] = [];
+    const filterFailures: ExportedTable['filterFailures'] = [];
+    for (const [i, reference] of taxonomies.entries()) {
+      say(`Table ${k}/${refs.size}: ${reference.name} ${reference.version}…`, at + span * (0.6 + (0.4 * i) / taxonomies.length));
       const v = await studyTable(qs, ref, reference);
       signal.throwIfAborted();
       if (!v.ok) {
-        taxonomyFailures.push({ reference, detail: `HTTP ${v.status}: ${v.detail}` });
+        filterFailures.push({ reference, detail: `HTTP ${v.status}: ${v.detail}` });
         continue;
       }
-      zip.text(`${p}/${taxonomyFile(reference)}`, taxonomyTsv(v.data));
-      taxonomies.push(reference);
+      const kept = keepFeatures(v.data, (f) => v.data.taxonomyOf.has(f));
+      const sum = (c: Float64Array) => c.reduce((a, b) => a + b, 0);
+      const total = sum(v.data.c);
+      const sub = refDir(reference);
+      filtered.push({ reference, dir: sub, asvs: v.data.features.length, matched: kept.features.length, retained: total ? sum(kept.c) / total : 0 });
+      if (!kept.features.length) continue;
+      await zip.chunks(`${p}/${sub}/feature-table.biom`, biomJson(kept, { id: `${dir}/${sub}`, generatedBy: 'qiita-web', date: now }), signal);
+      zip.text(`${p}/${sub}/taxonomy.tsv`, taxonomyTsv(kept));
     }
     tables.push({
       dir,
@@ -300,8 +307,8 @@ export async function buildStudyExport(input: ExportInput): Promise<ExportResult
       features: t.features.length,
       observations: t.c.length,
       leftOut: t.leftOut,
-      taxonomies,
-      taxonomyFailures,
+      filtered,
+      filterFailures,
       ...entry
     });
   }
