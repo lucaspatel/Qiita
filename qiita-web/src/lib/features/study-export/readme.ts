@@ -271,7 +271,7 @@ export function provenance(s: ExportSummary): string {
       left_out: t.leftOut.length,
       filtered: t.filtered.map((r) => ({
         reference: r.reference,
-        folder: `feature_tables/${t.dir}/${r.dir}`,
+        folder: r.matched ? `feature_tables/${t.dir}/${r.dir}` : null,
         asvs: r.asvs,
         asvs_matched: r.matched,
         reads_retained: r.retained

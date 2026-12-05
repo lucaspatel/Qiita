@@ -288,6 +288,7 @@ describe('provenance.json', () => {
       asvs_matched: 1312,
       reads_retained: 0.8214
     });
+    expect(doc.feature_tables[0].filtered[1].folder).toBeNull();
     expect(doc.feature_tables[0].parameters).toEqual({ trim: 150, orient_primer: false, sortmerna_reference: { name: 'silva-88-otus', version: '1' } });
     expect(JSON.stringify(doc)).not.toMatch(/_idx/);
   });
