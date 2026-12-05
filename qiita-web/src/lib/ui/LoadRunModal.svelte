@@ -23,7 +23,7 @@
     barcodeProblems,
     failureText,
     base64,
-    guessProtocol,
+    protocolOf,
     legacyStudyId,
     LOAD_WORDS,
     loadTickets,
@@ -227,23 +227,16 @@
   // --- the run, protocol and processing ---
   let runId = $state('');
   let model = $state('');
-  let protocols = $state.raw<PrepProtocol[]>([]);
-  let protocolIdx = $state<number | undefined>(undefined);
+  /** The non-retired prep protocols, or why they can't be read. */
+  let protocols = $state.raw<PrepProtocol[] | string | undefined>(undefined);
   /** The ASV reference, once found among the loaded ones; null when it isn't loaded. */
   let asvRef = $state<number | null | undefined>(undefined);
   $effect(() => {
     if (!auth.isSet) return;
-    api.prepProtocols().then((r) => (protocols = r.ok ? (r.data as PrepProtocol[]).filter((p) => !p.retired) : []));
+    api.prepProtocols().then((r) => (protocols = r.ok ? (r.data as PrepProtocol[]).filter((p) => !p.retired) : r.detail));
   });
-  $effect(() => {
-    if (!read || protocolIdx != null || !protocols.length) return;
-    const name = guessProtocol(
-      read.kind,
-      read.sheet_type,
-      protocols.map((p) => p.name)
-    );
-    protocolIdx = protocols.find((p) => p.name === name)?.prep_protocol_idx;
-  });
+  const protocol = $derived(read ? protocolOf(read.kind, read.sheet_type) : '');
+  const protocolIdx = $derived(Array.isArray(protocols) ? protocols.find((p) => p.name === protocol)?.prep_protocol_idx : undefined);
   $effect(() => {
     if (read?.kind !== 'amplicon' || asvRef !== undefined) return;
     api.references().then((r) => {
@@ -452,7 +445,6 @@
     if (!runId.trim()) out.push('enter the run ID');
     else if (run.state === 'error') out.push('fix the run ID');
     if (read.kind === 'pacbio' && !model.trim()) out.push('enter the instrument model');
-    if (protocolIdx == null) out.push('pick the prep protocol');
     if (asvs && asvRef === null) out.push(`the ${ASVS.reference.name} reference isn’t loaded (ask a Qiita admin)`);
     if (bams && (bams.missing.length || bams.ambiguous.length)) out.push('samples without a BAM');
     return out;
@@ -467,6 +459,7 @@
       pool.state === 'ok' &&
       toLoad > 0 &&
       !blockers.length &&
+      protocolIdx != null &&
       !(pool.state === 'ok' && pool.value.verdict.kind === 'overlap') &&
       !busy &&
       !(asvs && asvRef === undefined) &&
@@ -820,9 +813,11 @@
           <p class="text-gray-700">
             {read.run.platform} · {read.sheet_type ?? read.kind} · {read.samples.length} samples{read.projects.length
               ? ` · ${read.projects.map((p) => p.name).join(', ')}`
-              : ''}
+              : ''} · {protocol}
             <TextLink class="ml-2 text-xs" onclick={download}>Download pre-flight</TextLink>
           </p>
+          {#if typeof protocols === 'string'}<Alert tone="error">The prep protocols can’t be read: {protocols}</Alert>
+          {:else if protocols && protocolIdx == null}<Alert tone="error">The {protocol} prep protocol isn’t set up (ask a Qiita admin).</Alert>{/if}
           {#if base?.converted}<p class="text-xs text-gray-500">Legacy sheet: converted to a pre-flight here; your file is unchanged.</p>{/if}
           {#if tubesTwice.length}
             <Alert tone="warn">
@@ -869,10 +864,6 @@
           <div class="flex flex-wrap items-center gap-2">
             <TextInput mono class="w-96 max-w-full text-xs" placeholder="Run ID, e.g. 20260925_SL00377_0008_ASC2267726-SC3" aria-label="Run ID" bind:value={runId} invalid={run.state === 'error'} />
             {#if read.kind === 'pacbio'}<TextInput class="w-40 max-w-full" placeholder="Instrument model" aria-label="Instrument model" bind:value={model} />{/if}
-            <Select class="w-60 max-w-full" bind:value={protocolIdx} aria-label="Prep protocol">
-              <option value={undefined}>Prep protocol…</option>
-              {#each protocols as p (p.prep_protocol_idx)}<option value={p.prep_protocol_idx}>{p.name}</option>{/each}
-            </Select>
           </div>
           {#if run.state === 'busy'}<Spinner label="Looking for the run folder…" />
           {:else if run.state === 'error'}<Alert tone="error">{run.message}</Alert>

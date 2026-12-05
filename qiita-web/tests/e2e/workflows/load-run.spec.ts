@@ -77,8 +77,9 @@ async function dropped(page: Page) {
 
 /** Open the dialog and load the sheet; its samples are matched to the study its legacy
  *  id names, the run is found. Returns the dialog and the roster requests. */
-async function prepared(page: Page, api: FakeApi, { runKnownAs }: { runKnownAs?: number } = {}) {
+async function prepared(page: Page, api: FakeApi, { runKnownAs, protocols }: { runKnownAs?: number; protocols?: unknown[] } = {}) {
   stubStudy(api);
+  if (protocols) api.reply('get', '/api/v1/prep-protocol', protocols);
   const rosters: Roster[] = (lastRosters = []);
   api.on('post', '/api/v1/biosample/resolve-roster', (ctx) => {
     const body = ctx.body as Roster;
@@ -101,6 +102,7 @@ test.beforeEach(({ page }) => cachePyodide(page));
 test('the sheet is registered as a new run, pool and samples, and one bcl-convert ticket loads it', async ({ page, api }) => {
   const posts: { what: string; params?: Record<string, string>; body: unknown }[] = [];
   const { dialog, rosters } = await prepared(page, api);
+  await expect(dialog.getByText(/ · 2 samples · MyProject_99999 · short_read_metagenomics/)).toBeVisible();
   expect(rosters).toEqual([
     {
       rows: [
@@ -278,6 +280,15 @@ test('a run ID with no run folder is named, and Load waits for a good one', asyn
   await expect(dialog.getByRole('button', { name: /^Load/ })).toBeDisabled();
   await dialog.getByLabel('Run ID').fill(RUN_ID);
   await expect(dialog.getByRole('button', { name: 'Load 2 samples' })).toBeEnabled();
+});
+
+test('a sheet whose prep protocol isn’t set up says so, and nothing can load', async ({ page, api }) => {
+  const { dialog } = await prepared(page, api, {
+    protocols: [prepProtocol({ prep_protocol_idx: 4, name: 'short_read_metagenomics', retired: true }), prepProtocol({ prep_protocol_idx: 6, name: 'short_read_amplicon' })]
+  });
+  await expect(dialog.getByText('The short_read_metagenomics prep protocol isn’t set up (ask a Qiita admin).')).toBeVisible();
+  await expect(dialog.getByRole('combobox', { name: /protocol/i })).toHaveCount(0);
+  await expect(dialog.getByRole('button', { name: /^Load/ })).toBeDisabled();
 });
 
 test('samples Qiita doesn’t know are listed by name, and nothing can load', async ({ page, api }) => {

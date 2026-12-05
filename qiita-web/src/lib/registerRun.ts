@@ -338,17 +338,15 @@ export const LOADER: Record<
   pacbio: { command: 'submit-pacbio-ingest', action_id: 'bam-to-parquet', action_version: '1.0.0', perSample: true }
 };
 
-/** The prep protocol a sheet most likely is, by name, for the picker's default. */
-export function guessProtocol(kind: LoadKind, sheetType: string | null, names: string[]): string | null {
-  const want =
-    kind === 'pacbio'
+/** The prep protocol a sheet is, by name. */
+export function protocolOf(kind: LoadKind, sheetType: string | null): string {
+  return kind === 'pacbio'
       ? 'long_read_metagenomics'
       : kind === 'amplicon'
         ? 'short_read_amplicon'
         : sheetType?.includes('metat')
           ? 'short_read_transcriptomics'
           : 'short_read_metagenomics';
-  return names.includes(want) ? want : null;
 }
 
 export type BamPairing = {
