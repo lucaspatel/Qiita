@@ -86,6 +86,6 @@ test('a value cannot be cleared: it stays changed, with the term to use', async 
 
 test('without member access the sheet is read-only and has no Save', async ({ page, api }) => {
   await openSamples(page, api, { member: false });
-  await expect(page.getByRole('button', { name: 'Validator' })).toBeVisible();
+  await expect(page.getByRole('button', { name: /^(Validate|Revalidate)$/ })).toBeVisible();
   await expect(saveButton(page)).toHaveCount(0);
 });

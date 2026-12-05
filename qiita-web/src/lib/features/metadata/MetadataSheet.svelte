@@ -238,7 +238,7 @@
   const shownProblems = $derived<Problem[]>([
     ...(outcome?.errors ?? []).map((e): Problem => ({ level: 'error', message: `Couldn't validate: ${lastLine(e)}` })),
     ...(outcome?.needsType
-      ? [{ level: 'warning', message: `Not checked: pick a ${[!types?.context.host && 'host', !types?.context.sample && 'sample type'].filter(Boolean).join(' and ')} beside Validator` } as Problem]
+      ? [{ level: 'warning', message: `Not checked: pick a ${[!types?.context.host && 'host', !types?.context.sample && 'sample type'].filter(Boolean).join(' and ')}` } as Problem]
       : []),
     ...(['host', 'sample'] as const).flatMap((axis): Problem[] => {
       const n = types?.context[axis]?.unrecognized?.length ?? 0;
@@ -298,6 +298,15 @@
   }
 </script>
 
+<!-- The changes not yet written: in the findings band once there is one, which keeps
+     the toolbar to one row. -->
+{#snippet changed()}
+  {#if changes.size}
+    <span class="text-sm text-teal-700" title="Not saved">{changes.size} changed</span>
+    <TextLink tone="muted" class="text-sm" onclick={undoAll}>Undo</TextLink>
+  {/if}
+{/snippet}
+
 <div class="border-b border-gray-200 px-4 py-3 sm:px-6">
   <div class="flex w-full flex-col gap-2">
     <div class="flex w-full flex-wrap items-center gap-x-3 gap-y-2">
@@ -318,7 +327,7 @@
               <path d="M22 12a10 10 0 0 0-10-10" stroke="currentColor" stroke-width="3" stroke-linecap="round" />
             </svg>
           {/if}
-          Validator
+          {outcome || types ? 'Revalidate' : 'Validate'}
         </Button>
         {#if types}
           {@const hostValue = types.context.host?.mode === 'value' ? types.context.host.value : undefined}
@@ -329,7 +338,7 @@
             context={types.context.host}
             rows={resolution.host?.rows ?? types.context.host?.rows ?? {}}
             guess={!resolution.host}
-            class="-ml-px focus-within:z-10 [&>select]:rounded-none"
+            class="-ml-px focus-within:z-10 [&_select]:rounded-none"
             onchange={(r) => resolve('host', r)}
           />
           <TypePicker
@@ -339,27 +348,13 @@
             context={types.context.sample}
             rows={resolution.sample?.rows ?? types.context.sample?.rows ?? {}}
             guess={!resolution.sample}
-            class="-ml-px focus-within:z-10 [&>select]:rounded-l-none"
+            class="-ml-px focus-within:z-10 [&_select]:rounded-l-none"
             onchange={(r) => resolve('sample', r)}
           />
         {/if}
       </span>
       <span class="ml-auto flex flex-wrap items-center gap-2">
-        {#if changes.size}
-          <span class="text-sm text-teal-700" title="Not saved">{changes.size} changed</span>
-          <TextLink tone="muted" class="text-sm" onclick={undoAll}>Undo</TextLink>
-        {/if}
-        <!-- The metadata assistant (Settings → Metadata assistant), once there's a check. -->
-        {#if settings.llm.enabled && outcome?.reviewed}
-          <Button variant="outline" onclick={runSuggest} disabled={suggesting || validating} title="Ask your AI endpoint for the rest">
-            {suggesting ? 'Suggesting…' : 'Suggest fixes'}
-          </Button>
-        {/if}
-        {#if autoFixable.length}
-          <Button variant="outline" title="Fill in the {autoFixable.length} values metameq's standard gives" onclick={() => applyFixes(autoFixable)}
-            >Fill {autoFixable.length} defaults</Button
-          >
-        {/if}
+        {#if !outcome}{@render changed()}{/if}
         <TextInput
           type="search"
           placeholder="Search…"
@@ -374,6 +369,27 @@
   </div>
 </div>
 {@render notice?.()}
+<!-- What the check found, and its fixes: between the toolbar and the grid, set apart. -->
+{#if outcome}
+  <div class="max-h-[35vh] overflow-y-auto border-b border-gray-200 bg-gray-50 px-4 py-3 sm:px-6">
+    <ProblemList problems={shownProblems} onpick={pick} onfix={applyFixes}>
+      {#snippet actions()}
+        {@render changed()}
+        <!-- The metadata assistant (Settings → Metadata assistant), once there's a check. -->
+        {#if settings.llm.enabled && outcome?.reviewed}
+          <Button variant="outline" onclick={runSuggest} disabled={suggesting || validating} title="Ask your AI endpoint for the rest">
+            {suggesting ? 'Suggesting…' : 'Suggest fixes'}
+          </Button>
+        {/if}
+        {#if autoFixable.length}
+          <Button variant="outline" title="Fill in the {autoFixable.length} values metameq's standard gives" onclick={() => applyFixes(autoFixable)}
+            >Fill {autoFixable.length} defaults</Button
+          >
+        {/if}
+      {/snippet}
+    </ProblemList>
+  </div>
+{/if}
 <Grid
   bind:this={grid}
   columns={gridColumns}
@@ -391,8 +407,3 @@
   count={false}
   columnMenu={false}
 />
-{#if outcome}
-  <div class="border-t border-gray-200 px-4 py-3 sm:px-6">
-    <ProblemList problems={shownProblems} onpick={pick} onfix={applyFixes} />
-  </div>
-{/if}

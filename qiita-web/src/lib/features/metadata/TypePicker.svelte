@@ -38,12 +38,12 @@
   const nRows = $derived(Object.keys(rows).length);
   const base = (): AxisResolution =>
     context?.mode === 'value' ? { value: context.value } : context?.column ? { column: context.column } : {};
-  const shown = $derived(
-    !current ? `${label}: pick…` : `${label}: ${context?.mode === 'value' ? current : `from ${current}`}${guess ? ' (guess)' : ''}`
-  );
+  const shown = $derived(current ?? `${label}…`);
   const title = $derived(
     [
-      shown,
+      current
+        ? `${label}${context?.mode === 'value' ? '' : ' from column'}: ${current}${guess ? ' (guess)' : ''}`
+        : `${label}: pick one`,
       untyped.length && `${untyped.length} ${untyped.length === 1 ? 'row' : 'rows'} untyped`,
       nRows && `${nRows} set by row`
     ]
@@ -51,6 +51,8 @@
       .join(' · ')
   );
 
+  const MAX_TEXT = 96; // px of shown text before it ends in an ellipsis
+  let natural = $state(0);
   // The closed dropdown always shows `shown`, so a pick of the current option fires too.
   let choice = $state('');
   async function pick(e: Event) {
@@ -65,37 +67,46 @@
   }
 </script>
 
-<Select
-  bind:value={choice}
-  aria-label={label}
-  {title}
-  class={cn(
-    'max-w-72 [&_option]:text-gray-900 [&_option]:not-italic [&>select]:truncate',
-    guess && '[&>select]:text-gray-500 [&>select]:italic',
-    !current && '[&>select]:text-amber-700',
-    className
-  )}
-  onchange={pick}
->
-  <option value="" disabled hidden>{shown}</option>
-  {#if columns.length}
-    <optgroup label="From a column">
-      {#each columns as c (c.column)}
-        <option value="c:{c.column}">{c.column} · {c.recognized}/{c.total}</option>
-      {/each}
+<!-- As wide as what it shows (to a cap), not as its longest option: the shown text is
+     laid over a transparent select, so a long one ends in an ellipsis. -->
+<span class={cn('relative inline-flex', className)}>
+  <span bind:offsetWidth={natural} class="invisible absolute text-sm whitespace-nowrap" aria-hidden="true">{shown}</span>
+  <Select
+    bind:value={choice}
+    aria-label={label}
+    {title}
+    style="width: calc({Math.min(natural, MAX_TEXT)}px + 2.75rem)"
+    class="[&_option]:text-gray-900 [&>select]:pr-8 [&>select]:pl-2.5 [&>select]:text-transparent"
+    onchange={pick}
+  >
+    <option value="" disabled hidden>{shown}</option>
+    {#if columns.length}
+      <optgroup label="From a column">
+        {#each columns as c (c.column)}
+          <option value="c:{c.column}">{c.column} · {c.recognized}/{c.total}</option>
+        {/each}
+      </optgroup>
+    {/if}
+    <optgroup label="Same for all">
+      {#each types as t (t)}<option value="v:{t}">{t}</option>{/each}
     </optgroup>
-  {/if}
-  <optgroup label="Same for all">
-    {#each types as t (t)}<option value="v:{t}">{t}</option>{/each}
-  </optgroup>
-  {#if untyped.length}
-    <optgroup label="{untyped.length} untyped as">
-      {#each types as t (t)}<option value="u:{t}">{t}</option>{/each}
-    </optgroup>
-  {/if}
-  {#if nRows}
-    <optgroup label="Set by row">
-      <option value="x">Clear {nRows}</option>
-    </optgroup>
-  {/if}
-</Select>
+    {#if untyped.length}
+      <optgroup label="{untyped.length} untyped as">
+        {#each types as t (t)}<option value="u:{t}">{t}</option>{/each}
+      </optgroup>
+    {/if}
+    {#if nRows}
+      <optgroup label="Set by row">
+        <option value="x">Clear {nRows}</option>
+      </optgroup>
+    {/if}
+  </Select>
+  <span
+    class={cn(
+      'pointer-events-none absolute inset-0 flex items-center pr-8 pl-2.5 text-sm text-gray-900',
+      guess && current && 'text-gray-500 italic',
+      !current && 'text-amber-700'
+    )}
+    aria-hidden="true"><span class="truncate">{shown}</span></span
+  >
+</span>
