@@ -69,22 +69,36 @@
   let { studyIdx, studyHandle }: { studyIdx: number; studyHandle: string } = $props();
 
   let inputs = $state.raw<LoadedLineage | null>(null);
-  // Each table's columns, as they load (see `loadTables`).
+  // Each table's columns, as they load (see `loadTables`), and the ones that failed.
   let tables = $state.raw<Map<string, TableColumns>>(new Map());
+  let tableErrors = $state.raw<string[]>([]);
+  let tablesPending = $state(0);
   // Sample labels are their biosamples' public names, which arrive with the study's
   // metadata; the graph draws before them. A table's columns are keyed by those
   // names, so the tables join only once they are in.
+  // A failed metadata load leaves the samples unnamed rather than the graph waiting.
+  const namesError = $derived(studyMetadata.studyIdx === studyIdx ? studyMetadata.error : '');
   const names = $derived(
     studyMetadata.ready(studyIdx)
       ? new Map(studyMetadata.samples.map((b) => [b.biosample_idx, biosampleName(b)]))
-      : null
+      : namesError
+        ? new Map<number, ReturnType<typeof biosampleName>>()
+        : null
   );
-  const data = $derived(
-    inputs
-      ? { groups: buildLineage({ ...inputs, names: names ?? new Map(), tables: names ? tables : new Map() }) }
-      : null
+  // The graph draws once, whole: after its inputs, the sample names and every
+  // table have answered, so no node pops in later.
+  const fresh = $derived(
+    inputs && names && tablesPending === 0 ? { groups: buildLineage({ ...inputs, names, tables }) } : null
   );
-  let loading = $state(false);
+  // A reload (after a submit) keeps the last whole graph on screen until the new one is.
+  let shown = $state.raw<{ idx: number; groups: LineageGroup[] } | null>(null);
+  $effect(() => {
+    if (fresh) shown = { idx: studyIdx, groups: fresh.groups };
+  });
+  const data = $derived(fresh ?? (shown?.idx === studyIdx ? shown : null));
+  const loadingStep = $derived(
+    !inputs ? 'Reading sequenced samples…' : !names ? 'Reading sample names…' : 'Reading feature tables…'
+  );
   let progress = $state<{ done: number; total: number } | null>(null);
   let error = $state('');
   // Selected node per group (keyed by prep protocol).
@@ -215,7 +229,6 @@
   });
 
   async function load(idx: number) {
-    loading = true;
     error = '';
     progress = null;
     studyMetadata.load(idx);
@@ -223,7 +236,6 @@
       if (idx === studyIdx) progress = { done, total };
     });
     if (idx !== studyIdx) return;
-    loading = false;
     if (!r.ok) {
       error = `HTTP ${r.status} — ${r.detail}`;
       inputs = null;
@@ -251,15 +263,21 @@
     continuousFor = cont;
   }
 
-  /** Read every table the graph has a node for, filling in its samples as each
-   *  arrives. A table that fails leaves its samples blank; its node says why when
-   *  opened. */
+  /** Read every table the graph has a node for. A table that fails is left out of
+   *  the graph, and named above it. */
   function loadTables(idx: number) {
     const refs = new Map(inputs!.tableRuns.map((run) => [tableKey(tableRef(run)), tableRef(run)]));
+    tables = new Map();
+    tableErrors = [];
+    tablesPending = refs.size;
     for (const [key, ref] of refs)
       studyTable(studyHandle, ref).then((r) => {
+        if (idx !== studyIdx) return;
         // eslint-disable-next-line svelte/prefer-svelte-reactivity -- a copy that is assigned whole, never mutated once state
-        if (r.ok && idx === studyIdx) tables = new Map(tables).set(key, tableColumns(r.data));
+        if (r.ok) tables = new Map(tables).set(key, tableColumns(r.data));
+        // 404: no run of that setting covered this study, so it has no such table.
+        else if (r.status !== 404) tableErrors = [...tableErrors, `${key}: ${r.detail}`];
+        tablesPending--;
       });
   }
 
@@ -798,20 +816,28 @@
   </dl>
 {/snippet}
 
-{#if loading && !data}
-  <Card title="Processing lineage">
-    <Spinner label="Loading lineage…" progress={progress?.total ? progress.done / progress.total : undefined} />
-  </Card>
-{:else if error}
+{#if error}
   <Card title="Processing lineage"><PanelMessage tone="error">{error}</PanelMessage></Card>
-{:else if data && data.groups.length === 0}
+{:else if !data}
+  <Card title="Processing lineage">
+    <Spinner label={loadingStep} progress={!inputs && progress?.total ? progress.done / progress.total : undefined} />
+  </Card>
+{:else if data.groups.length === 0}
   <Card title="Processing lineage">
     <PanelMessage>No sequenced samples in this study yet.</PanelMessage>
   </Card>
-{:else if data}
+{:else}
   <!-- One card, a row per prep protocol. The graphs are left-aligned so the same
        stage sits in the same column on every row. -->
   <Card bodyClass="divide-y divide-gray-200" title="Processing lineage">
+    {#if namesError}
+      <Alert tone="warn" variant="banner" class="border-b-0">Sample names unavailable ({namesError}); feature tables can't be matched to samples.</Alert>
+    {/if}
+    {#if tableErrors.length}
+      <Alert tone="error" variant="banner" class="border-b-0">
+        Feature table{tableErrors.length === 1 ? '' : 's'} could not be read, so {tableErrors.length === 1 ? 'it is' : 'they are'} left out: {tableErrors.join('; ')}
+      </Alert>
+    {/if}
     {#if inputs?.unreadable}
       <Alert tone="warn" variant="banner" class="border-b-0">
         {inputs.unreadable.toLocaleString()} sequenced sample{inputs.unreadable === 1 ? '' : 's'} could not be read
