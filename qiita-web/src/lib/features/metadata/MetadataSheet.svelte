@@ -3,8 +3,9 @@
   // Add samples' sheet are both this. The check runs when the rows arrive and again on
   // every type pick, fix and edit; its findings mark the grid's cells and list below it.
   // A fix or an edit is a change, held here (bound out) until the caller writes it:
-  // tinted, its old value in its tooltip. metameq is the only judge; the fixes offered
-  // are the values its extension fills in and, on request, the metadata assistant's.
+  // tinted, its old value in its tooltip. metameq is the judge; the fixes offered are
+  // the values its extension fills in, and, with the LLM on in Settings, its checks'
+  // suggestions (src/lib/llm), applied the same way.
   import type { Snippet } from 'svelte';
   import { tick, untrack } from 'svelte';
   import { settings } from '$lib/settings.svelte';
@@ -38,7 +39,10 @@
     type Placed,
     type Sheet
   } from './validate';
-  import { collectRepairTargets, proposeRepairs, mergeRepairs } from './repair';
+  import { CHECKS } from '$lib/llm/checks';
+  import { runChecks, type CheckReport } from '$lib/llm/runner';
+  import LlmChecks from './LlmChecks.svelte';
+  import { sheetChecks } from './sheetChecks';
   import TypePicker from './TypePicker.svelte';
   import ConfirmDialog from '$lib/ui/ConfirmDialog.svelte';
   import { SheetHistory } from './history';
@@ -132,13 +136,12 @@
   let outcome = $state<Outcome | null>(null);
   // Cells changed since the last check, whose findings are stale until it reruns.
   let pending = $state(new Set<string>());
-  // Kept from the last check, so "Suggest fixes" can run without checking again.
-  // `lastReview` is mutated in place by mergeRepairs.
-  let lastReview: Review | null = null;
-  let lastInput: MetameqInput | null = null;
-  let lastTaxonomy: TypeTaxonomy | null = null;
   let lastExtension: Problem[] = [];
-  let suggesting = $state(false);
+  // The plain sheet checks', and the LLM's, findings on the last checked sheet.
+  let plain = $state<Problem[]>([]);
+  let ai = $state<{ problems: Problem[]; reports: CheckReport[]; running: boolean }>({ problems: [], reports: [], running: false });
+  let dismissed = $state(new Set<string>());
+  let aiRun: AbortController | null = null;
   // What each row is checked as: the caller's picks, the best column for an axis the
   // check couldn't infer (a guess, until picked), and the last check's account of it.
   let resolution = $state<TypeResolution>({});
@@ -164,7 +167,11 @@
     if (namesKey === checkedNames) return;
     checkedNames = namesKey;
     outcome = null;
-    lastReview = null;
+    aiRun?.abort();
+    aiRun = null;
+    plain = [];
+    ai = { problems: [], reports: [], running: false };
+    dismissed = new Set();
     changes = new Map();
     pending = new Set();
     resolution = {};
@@ -212,10 +219,9 @@
       }
       const review = result.review;
       const errors = (review?.errors ?? result.errors ?? []).map((e) => e.message);
-      lastReview = review ?? null;
-      lastInput = input;
-      lastTaxonomy = result.taxonomy;
       lastExtension = extensionFixes(input, result.extendedMetadata);
+      plain = sheetChecks(input);
+      runAi(input, review ?? null, result.taxonomy);
       outcome = review ? { ...placed(review, input), errors, reviewed: true } : { issues: new Map(), problems: [], errors, reviewed: false };
       pending = new Set([...pending].filter((k) => !checking.has(k) && changes.has(k)));
     } catch (e) {
@@ -248,7 +254,9 @@
         ? [{ level: 'warning', message: `${n} ${n === 1 ? 'row has' : 'rows have'} no ${axis === 'host' ? 'host' : 'sample'} type, so ${n === 1 ? 'it was' : 'they were'} not checked` }]
         : [];
     }),
-    ...(outcome?.problems ?? []).filter((p) => !p.at || !pending.has(`${p.at.row}:${p.at.column}`))
+    ...[...(outcome?.problems ?? []), ...plain, ...(settings.llm.enabled ? ai.problems : [])].filter(
+      (p) => (!p.at || !pending.has(`${p.at.row}:${p.at.column}`)) && !(p.ai && dismissed.has(dismissKey(p)))
+    )
   ]);
   const shownIssues = $derived(
     new Map([...(outcome?.issues ?? new Map<string, string>())].filter(([k]) => !pending.has(k)))
@@ -322,23 +330,27 @@
     else undo();
   }
 
-  // Ask the user's endpoint about the values metameq's rules reject, and fold its guesses
-  // into the same findings. Advisory: a failure leaves metameq's findings untouched.
-  async function runSuggest() {
-    const review = lastReview;
-    const input = lastInput;
-    if (!review || !input || suggesting) return;
-    suggesting = true;
-    try {
-      const targets = collectRepairTargets(review, lastTaxonomy);
-      if (targets.length) mergeRepairs(review, await proposeRepairs(targets, settings.llm));
-      outcome = { ...placed(review, input), errors: outcome?.errors ?? [], reviewed: true };
-    } catch {
-      /* the assistant is advisory */
-    } finally {
-      suggesting = false;
+  // The LLM checks, after each metameq check, when Settings turns them on. A newer check
+  // aborts an older run; answers are cached, so a recheck re-asks only what changed.
+  function runAi(input: MetameqInput, review: Review | null, taxonomy: TypeTaxonomy | null) {
+    aiRun?.abort();
+    aiRun = null;
+    const llm = settings.llm;
+    if (!llm.enabled || !llm.baseUrl || !llm.model) {
+      ai = { problems: [], reports: [], running: false };
+      return;
     }
+    const run = (aiRun = new AbortController());
+    ai = { problems: ai.problems, reports: ai.reports, running: true };
+    const ctx = { headers: input.headers, rows: input.rows, identifiers: new Set([...names, ...idColumn.values].filter(Boolean)), review, taxonomy };
+    runChecks(CHECKS, ctx, { ...llm }, { signal: run.signal })
+      .then((r) => aiRun === run && (ai = { ...r, running: false }))
+      .catch(() => aiRun === run && (ai = { problems: [], reports: [], running: false }));
   }
+  /** An AI finding, dismissed, stays so for the same value on a later check. */
+  const dismissKey = (p: Problem) => [p.ai?.check, p.message, p.at?.column, p.at?.value, p.fix?.value].join('\u0000');
+  const dismiss = (ps: Problem[]) => (dismissed = new Set([...dismissed, ...ps.map(dismissKey)]));
+  let llmChecks = $state<{ show: (check?: string | null) => void }>();
 
   let grid = $state<{ focusCell: (row: number, column: string) => boolean; filter: (q: string) => void } | undefined>();
   let query = $state('');
@@ -436,14 +448,17 @@
 <!-- What the check found, and its fixes: between the toolbar and the grid, set apart. -->
 {#if outcome}
   <div class="max-h-[35vh] overflow-y-auto border-b border-gray-200 bg-gray-50 px-4 py-3 sm:px-6">
-    <ProblemList problems={shownProblems} onpick={pick} onfix={applyFixes}>
+    <ProblemList problems={shownProblems} onpick={pick} onfix={applyFixes} ondismiss={dismiss} onai={(c) => llmChecks?.show(c)}>
       {#snippet actions()}
         {@render changed()}
-        <!-- The metadata assistant (Settings → Metadata assistant), once there's a check. -->
-        {#if settings.llm.enabled && outcome?.reviewed}
-          <Button variant="outline" onclick={runSuggest} disabled={suggesting || validating} title="Ask your AI endpoint for the rest">
-            {suggesting ? 'Suggesting…' : 'Suggest fixes'}
-          </Button>
+        {#if settings.llm.enabled}
+          <LlmChecks
+            bind:this={llmChecks}
+            reports={ai.reports}
+            running={ai.running}
+            found={shownProblems.filter((p) => p.ai).length}
+            endpoint={settings.llm.baseUrl}
+          />
         {/if}
         {#if autoFixable.length}
           <Button variant="outline" title="Fill in the {autoFixable.length} values metameq's standard gives" onclick={() => applyFixes(autoFixable)}

@@ -57,10 +57,12 @@ export type Problem = {
   };
   /** A replacement value for the cell, when the validator has one. */
   fix?: Fix;
+  /** Set on an LLM check's finding (src/lib/llm): never authoritative, dismissable. */
+  ai?: { check: string; confidence: number; reason: string };
 };
 
 /** A proposed cell value. `auto` needs no judgment; `suggested` is the validator's
- *  guess; `llm` the metadata assistant's. */
+ *  guess; `llm` an LLM check's (src/lib/llm). */
 export type Fix = { value: string; label: string; source: 'auto' | 'suggested' | 'llm' };
 
 /** A TSV whose header can't be read as columns: two columns share a name, so which

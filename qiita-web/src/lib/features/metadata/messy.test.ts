@@ -6,7 +6,7 @@ import { describe, expect, it } from 'vitest';
 import type { Biosample, MetaField } from '$lib/api';
 import { isMissingTerm, sniffType } from './fields';
 import type { Issue, Review } from './review';
-import { collectRepairTargets } from './repair';
+import { metameqTargets } from '$lib/llm/checks';
 import { patchesOf } from './save';
 import { extensionFixes, metameqInput, placeReview, withEdits, withFixes, type Changes, type Sheet } from './validate';
 
@@ -53,15 +53,13 @@ describe('a finding on a value Excel damaged', () => {
     expect(problems).toEqual([{ level: 'error', message: "'3-Jan' is not a number.", at: { row: 0, column: 'host_age', label: 'a', value: '3-Jan' } }]);
   });
 
-  it('is offered to the metadata assistant as a value to turn into a number', () => {
+  it('is offered to the LLM as a value to turn into a number', () => {
     const r = review([issue('a', 'host_age', '3-Jan', 'must be of number type')]);
-    expect(collectRepairTargets(r, null)).toEqual([
-      expect.objectContaining({ field: 'host_age', values: ['3-Jan'], instruction: expect.stringContaining('number') })
-    ]);
+    expect(metameqTargets(r, null)).toEqual([{ field: 'host_age', values: ['3-Jan'], number: true }]);
   });
 
-  it('is not offered to the assistant when it is empty: there is nothing to repair', () => {
-    expect(collectRepairTargets(review([issue('a', 'host_age', '', 'must be of number type')]), null)).toEqual([]);
+  it('is not offered to the LLM when it is empty: there is nothing to repair', () => {
+    expect(metameqTargets(review([issue('a', 'host_age', '', 'must be of number type')]), null)).toEqual([]);
   });
 });
 

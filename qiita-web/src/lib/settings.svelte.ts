@@ -5,9 +5,8 @@ const KEY = 'qiita-web:settings';
 
 /** A user-supplied, OpenAI-compatible chat endpoint (the `/chat/completions` wire
  *  shape — any provider that speaks it: OpenAI, Anthropic's compat endpoint, a local
- *  Ollama/LM Studio, a proxy). Used only to suggest value→vocabulary fixes for
- *  metadata metameq flags as unknown; off by default, and the key lives only in this
- *  browser. */
+ *  Ollama/LM Studio, a proxy). Used only by the metadata page's LLM checks
+ *  (src/lib/llm); off by default, and the key lives only in this browser. */
 export type LlmSettings = {
   enabled: boolean;
   /** Base URL including the version segment, e.g. `https://api.openai.com/v1`. */

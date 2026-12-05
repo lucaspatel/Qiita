@@ -1,7 +1,7 @@
 <script lang="ts">
   import { onMount } from 'svelte';
   import { settings, saveSettings } from '$lib/settings.svelte';
-  import { listModels } from '$lib/llm/normalize';
+  import { listModels } from '$lib/llm/client';
   import PageHeading from '$lib/ui/PageHeading.svelte';
   import Button from '$lib/ui/Button.svelte';
   import Card from '$lib/ui/Card.svelte';
@@ -106,7 +106,7 @@
 
   <Card title="LLM">
     <div class="flex flex-col gap-3">
-      <Checkbox bind:checked={settings.llm.enabled} onchange={saveSettings} label="Enable LLM assisted metadata curation" description='Adds a "Suggest fixes" button on the metadata page. It sends only field names and values to your endpoint.' />
+      <Checkbox bind:checked={settings.llm.enabled} onchange={saveSettings} label="Enable LLM assisted metadata curation" description="Adds AI checks to the metadata page. Sends column names and sampled values to your endpoint; never sample names or rows." />
 
       {#if settings.llm.enabled}
         <label class="flex flex-col gap-1">

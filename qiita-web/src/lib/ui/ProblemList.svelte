@@ -12,19 +12,26 @@
   // line, with every instance a click away from its cell. With `onfix`, the cells that
   // carry a fix list one per line with their own Apply; cells with the same change
   // (same old value, same new one) run together, and the first of a run applies it to
-  // the whole run at once.
+  // the whole run at once. An LLM check's findings (`ai`) group apart, tagged AI, and
+  // with `ondismiss` each group of them can be dismissed.
   let {
     problems,
     sheetTitle = (k: string) => k,
     onpick,
     onfix,
     note,
-    actions
+    actions,
+    ondismiss,
+    onai
   }: {
     problems: Problem[];
     sheetTitle?: (key: string) => string;
     onpick?: (p: Problem) => void;
     onfix?: (fixable: Problem[]) => void;
+    /** Dismiss a group of AI findings. */
+    ondismiss?: (ps: Problem[]) => void;
+    /** The AI tag of a check's finding was clicked: show what that check sent. */
+    onai?: (check: string) => void;
     /** A short line at the right of the header (e.g. what the check ran against). */
     note?: string | null;
     /** Buttons at the right of the header. */
@@ -36,7 +43,7 @@
 
   const SHOWN = 8; // chips, or fix lines, shown per group before "+N more"
   type Run = { key: string; items: Problem[] };
-  type Group = { key: string; level: Problem['level']; column?: string; message: string; items: Problem[] };
+  type Group = { key: string; level: Problem['level']; column?: string; message: string; items: Problem[]; ai?: Problem['ai'] };
 
   let show = $state<Record<Problem['level'], boolean>>({ error: true, warning: true });
   let open = $state<Record<string, boolean>>({});
@@ -45,8 +52,8 @@
     // eslint-disable-next-line svelte/prefer-svelte-reactivity -- local to the derived, rebuilt on each run and never mutated after
     const by = new Map<string, Group>();
     for (const p of problems) {
-      const key = `${p.level}|${p.at?.column ?? ''}|${p.message}`;
-      const g = by.get(key) ?? { key, level: p.level, column: p.at?.column, message: p.message, items: [] };
+      const key = `${p.level}|${p.at?.column ?? ''}|${p.message}|${p.ai?.check ?? ''}`;
+      const g = by.get(key) ?? { key, level: p.level, column: p.at?.column, message: p.message, items: [], ai: p.ai };
       g.items.push(p);
       by.set(key, g);
     }
@@ -129,8 +136,16 @@
         <div class="flex shrink-0 items-baseline gap-2 sm:w-72">
           <span class="relative top-[-1px] size-1.5 shrink-0 rounded-full {g.level === 'error' ? 'bg-red-400' : 'bg-amber-400'}"></span>
           <span class="min-w-0 text-gray-700">
-            {#if g.column}<span class="font-mono text-gray-900">{g.column}</span>&nbsp;·&nbsp;{/if}{g.message}
+            {#if g.ai}<button
+                type="button"
+                class="mr-1 rounded bg-violet-50 px-1 text-[10px] font-medium text-violet-700 ring-1 ring-violet-600/20 ring-inset hover:bg-violet-100"
+                title="AI suggestion · {Math.round(g.ai.confidence * 100)}% · {g.ai.reason}"
+                onclick={() => onai?.(g.ai!.check)}>AI</button
+              >{/if}{#if g.column}<span class="font-mono text-gray-900">{g.column}</span>&nbsp;·&nbsp;{/if}{g.message}
           </span>
+          {#if g.ai && ondismiss}
+            <button type="button" class="text-gray-400 hover:text-gray-900" title="Dismiss" aria-label="Dismiss" onclick={() => ondismiss(g.items)}>×</button>
+          {/if}
           {#if cells.length}<span class="ml-auto text-gray-400 tabular-nums">{g.items.length}</span>{/if}
         </div>
         {#if cells.length}
