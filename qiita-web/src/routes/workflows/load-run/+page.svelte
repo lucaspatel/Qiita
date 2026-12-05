@@ -1,0 +1,891 @@
+<script lang="ts">
+  // Load a sequenced run from its pre-flight or legacy pre-prep sheet: what
+  // `submit-bcl-convert`, `submit-golay-demux` and `submit-pacbio-ingest` do, with
+  // the sheet's type choosing which. Everything before Load only reads, so the
+  // plan is checked live against the server as the form fills in. A load's state
+  // lives on the server, so `?run=&pool=` follows it across a reload.
+  import { page } from '$app/state';
+  import { goto, beforeNavigate } from '$app/navigation';
+  import { auth } from '$lib/auth.svelte';
+  import {
+    api,
+    type PrepProtocol,
+    type Reference,
+    type RosterFailure,
+    type Schemas,
+    type StudySummary,
+    type WorkTicketSummary as WorkTicket
+  } from '$lib/api';
+  import { pyworker, type PreflightRead } from '$lib/pyodide/pyodide.svelte';
+  import {
+    ASVS,
+    firstSentence,
+    base64,
+    guessProtocol,
+    legacyStudyId,
+    LOAD_WORDS,
+    loadTickets,
+    LOADER,
+    matchBiosamples,
+    missingScopes,
+    pairBams,
+    platformOf,
+    poolLabel,
+    poolVerdict,
+    runFolderErrorText,
+    sharedTubes,
+    sheetErrorText,
+    type BamPairing,
+    type ExistingPool,
+    type KnownBiosample,
+    type PoolVerdict
+  } from '$lib/registerRun';
+  import { isAdminRole } from '$lib/roles';
+  import PageHeading from '$lib/ui/PageHeading.svelte';
+  import LoginPrompt from '$lib/ui/LoginPrompt.svelte';
+  import Card from '$lib/ui/Card.svelte';
+  import Alert from '$lib/ui/Alert.svelte';
+  import Badge from '$lib/ui/Badge.svelte';
+  import DropZone from '$lib/ui/DropZone.svelte';
+  import Spinner from '$lib/ui/Spinner.svelte';
+  import Select from '$lib/ui/Select.svelte';
+  import Button from '$lib/ui/Button.svelte';
+  import TextInput from '$lib/ui/TextInput.svelte';
+  import TextLink from '$lib/ui/TextLink.svelte';
+  import { STATE_TONE } from '$lib/tickets';
+  import { loadFeatureTable, richness } from '$lib/featureTable';
+  import Grid from '$lib/ui/grid/Grid.svelte';
+  import type { Col } from '$lib/ui/grid/types';
+
+  // --- who is loading ---
+  type Me = { principal_idx: number; system_role: string; scopes: string[] };
+  let me = $state.raw<Me | null | 'unreachable'>(null);
+  $effect(() => {
+    if (!auth.isSet) return;
+    api.whoami().then((r) => (me = r.ok ? (r.data as Me) : 'unreachable'));
+  });
+  const gate = $derived.by(() => {
+    if (me === null) return 'Checking your access…';
+    if (me === 'unreachable') return 'Qiita can’t be reached. Try again in a minute.';
+    if (!isAdminRole(me.system_role)) return 'Loading runs needs the wet-lab role. Ask a Qiita admin to grant it.';
+    const missing = missingScopes(me.scopes);
+    if (missing.length) return `Your sign-in token is missing ${missing.join(', ')}. Make a new token with these, or ask a Qiita admin.`;
+    return '';
+  });
+
+  // --- the sheet ---
+  let fileName = $state('');
+  /** The sheet as read (converted, before any study was written into it). */
+  let base = $state.raw<PreflightRead | null>(null);
+  /** The sheet with its projects' studies (and name-matched samples) written in. */
+  let read = $state.raw<PreflightRead | null>(null);
+  let busy = $state('');
+  let sheetErr = $state('');
+  /** The sheet the last Load loaded: loading it again would only converge. */
+  let loadedFrom = $state.raw<Uint8Array | null>(null);
+  let err = $state('');
+
+  async function onfile(f: File) {
+    base = read = null;
+    sheetErr = err = '';
+    studyFor = {};
+    named = {};
+    roster = idle;
+    rosterFor = null;
+    fileName = f.name;
+    busy = 'Reading the sheet…';
+    try {
+      base = read = await pyworker.preflight({ op: 'read', data: new Uint8Array(await f.arrayBuffer()), name: f.name });
+      if (!runId) runId = read.run.external_run_id ?? '';
+      model = read.kind === 'pacbio' ? read.run.instrument_type.replace(/^pacbio_/i, '') : '';
+      if (read.problem) await suggestStudies();
+    } catch (e) {
+      sheetErr = sheetErrorText(e instanceof Error ? e.message : String(e));
+    } finally {
+      busy = '';
+    }
+  }
+  // A converted pre-flight is named for the file it came from.
+  const poolFileName = $derived(base?.converted ? `${fileName.replace(/\.[^.]+$/, '')}.preflight.db` : fileName);
+  const loader = $derived(read ? LOADER[read.kind] : null);
+  const nameOf = $derived(new Map((read?.samples ?? []).map((s) => [s.item_id, s.sample_name ?? s.item_id])));
+  const tubesTwice = $derived(read ? sharedTubes(read.samples) : []);
+
+  // --- each project's study (a legacy sheet names none) ---
+  type Readable = StudySummary & { study_idx: number };
+  let studies = $state.raw<Readable[]>([]);
+  let studyFor = $state<Record<string, number | undefined>>({});
+  /** Per project: samples matched by name, and those not found. */
+  let named = $state<Record<string, { matched: number; missing: string[] }>>({});
+
+  async function suggestStudies() {
+    if (!studies.length) {
+      const r = await api.studies({ limit: 200 });
+      studies = r.ok ? r.data.studies.filter((x): x is Readable => 'study_idx' in x) : [];
+    }
+    // A project's legacy Qiita id names its study: by idx in the reserved range,
+    // else by the id the study's record carries.
+    const records = await Promise.all(studies.map((s) => api.studyRecord(s.study_idx)));
+    // eslint-disable-next-line svelte/prefer-svelte-reactivity -- local, built before it is read; never state
+    const byLegacy = new Map<string, number>();
+    for (const r of records)
+      if (r.ok && 'study_idx' in r.data) {
+        const d = r.data as { study_idx: number; extra_metadata?: unknown };
+        const id = legacyStudyId(d);
+        if (id) byLegacy.set(id, d.study_idx);
+      }
+    for (const p of base?.projects ?? [])
+      if (!p.export_entity_id) studyFor[p.name] = (p.external_project_id && byLegacy.get(p.external_project_id)) || undefined;
+    await applyStudies();
+  }
+
+  /** Write each picked study into the sheet, and match the samples it names only by
+   *  name to that study's biosamples. Always from the sheet as read, so picking
+   *  another study undoes the last pick. */
+  async function applyStudies() {
+    const b = base;
+    if (!b) return;
+    const picks = Object.entries(studyFor).filter((e): e is [string, number] => e[1] != null);
+    if (!picks.length) {
+      read = b;
+      return;
+    }
+    busy = 'Matching the sheet to the study…';
+    err = '';
+    try {
+      const projects: [string, 'study_export_entity_id', string][] = [];
+      const biosamples: [string, 'biosample_export_entity_id', string][] = [];
+      for (const [project, s] of picks) {
+        const rec = await api.studyRecord(s);
+        if (!rec.ok) throw new Error(`The study can’t be read (${rec.detail}).`);
+        projects.push([project, 'study_export_entity_id', rec.data.export_entity_id]);
+        const mine = b.samples.filter((x) => x.project === project);
+        // Only samples the sheet names by nothing but a name need the study's biosamples.
+        if (!mine.some((x) => !x.biosample_accession && !x.export_entity_id && !x.matrix_tube_id)) continue;
+        const m = matchBiosamples(mine, await biosamplesOf(s), legacyStudyId(rec.data as { study_idx: number; extra_metadata?: unknown }));
+        named[project] = { matched: m.fills.length, missing: [...m.unmatched, ...m.ambiguous] };
+        for (const [name, qb] of m.fills) biosamples.push([name, 'biosample_export_entity_id', qb]);
+      }
+      read = await pyworker.preflight({ op: 'fill', data: b.blob, biosamples, projects, reason: 'matched to the Qiita study' });
+    } catch (e) {
+      err = e instanceof Error ? e.message : String(e);
+    } finally {
+      busy = '';
+    }
+  }
+
+  async function biosamplesOf(s: number): Promise<KnownBiosample[]> {
+    const idxs = await api.biosampleIdxs(s);
+    if (!idxs.ok) throw new Error(`The study’s samples can’t be read (${idxs.detail}).`);
+    const known: KnownBiosample[] = [];
+    for (let k = 0; k < idxs.data.idxs.length; k += 12) {
+      const got = await Promise.all(idxs.data.idxs.slice(k, k + 12).map((b) => api.studyBiosample(s, b)));
+      for (const g of got)
+        if (g.ok) {
+          const name = (g.data.local_metadata as Record<string, { value?: unknown }> | undefined)?.sample_name?.value;
+          known.push({ export_entity_id: g.data.export_entity_id, sample_name: typeof name === 'string' ? name : null });
+        }
+    }
+    return known;
+  }
+
+  function download() {
+    if (!read) return;
+    const url = URL.createObjectURL(new Blob([read.blob as BlobPart], { type: 'application/vnd.sqlite3' }));
+    Object.assign(document.createElement('a'), { href: url, download: poolFileName }).click();
+    URL.revokeObjectURL(url);
+  }
+
+  // --- the run, protocol and processing ---
+  let runId = $state('');
+  let model = $state('');
+  let protocols = $state.raw<PrepProtocol[]>([]);
+  let protocolIdx = $state<number | undefined>(undefined);
+  /** The ASV reference, once found among the loaded ones; null when it isn't loaded. */
+  let asvRef = $state<number | null | undefined>(undefined);
+  $effect(() => {
+    if (!auth.isSet || protocols.length) return;
+    api.prepProtocols().then((r) => (protocols = r.ok ? (r.data as PrepProtocol[]).filter((p) => !p.retired) : []));
+  });
+  $effect(() => {
+    if (!read || protocolIdx != null || !protocols.length) return;
+    const name = guessProtocol(
+      read.kind,
+      read.sheet_type,
+      protocols.map((p) => p.name)
+    );
+    protocolIdx = protocols.find((p) => p.name === name)?.prep_protocol_idx;
+  });
+  $effect(() => {
+    if (read?.kind !== 'amplicon' || asvRef !== undefined) return;
+    api.references().then((r) => {
+      const hit = r.ok
+        ? (r.data as Reference[]).find(
+            (x) => x.name === ASVS.reference.name && x.version === ASVS.reference.version && x.status === 'active'
+          )
+        : undefined;
+      asvRef = hit?.reference_idx ?? null;
+    });
+  });
+
+  type Part<T> = { state: 'idle' | 'busy' } | { state: 'ok'; value: T } | { state: 'error'; message: string };
+  const idle = { state: 'idle' } as const;
+
+  // The samples: each one's biosample and studies.
+  let roster = $state.raw<
+    Part<{ rows: Schemas['RosterResolvedRow'][]; studies: Map<number, string> }> | { state: 'refused'; failure: RosterFailure }
+  >(idle);
+  let rosterFor: Uint8Array | null = null;
+  $effect(() => {
+    const r = read;
+    if (!r || r.problem || !r.samples.length || rosterFor === r.blob) return;
+    rosterFor = r.blob;
+    roster = { state: 'busy' };
+    api.resolveRoster(r.samples.map((s) => ({ item_id: s.item_id, ...s.refs! }))).then(async (res) => {
+      if (rosterFor !== r.blob) return;
+      if (res.ok) {
+        const ids = [...new Set(res.data.rows.flatMap((x) => [x.primary_study_idx, ...x.secondary_study_idxs]))];
+        const recs = await Promise.all(ids.map((i) => api.studyRecord(i)));
+        const studies = new Map(
+          ids.map((i, k) => [i, recs[k].ok ? (recs[k].data as { export_entity_id: string }).export_entity_id : `study ${i}`])
+        );
+        roster = { state: 'ok', value: { rows: res.data.rows, studies } };
+      } else if ('roster' in res) roster = { state: 'refused', failure: res.roster };
+      else roster = { state: 'error', message: `The samples can’t be checked (${res.detail}). Try again, or ask a Qiita admin.` };
+    });
+  });
+  const byStudy = $derived.by(() => {
+    if (roster.state !== 'ok') return [];
+    // eslint-disable-next-line svelte/prefer-svelte-reactivity -- local to the derived
+    const n = new Map<number, number>();
+    for (const x of roster.value.rows) n.set(x.primary_study_idx, (n.get(x.primary_study_idx) ?? 0) + 1);
+    return [...n].map(([s, k]) => ({ label: roster.state === 'ok' ? (roster.value.studies.get(s) ?? '') : '', n: k }));
+  });
+  const pickedStudy = (p: string) => studies.find((s) => s.study_idx === studyFor[p]);
+
+  // The run: its folder on the ingest roots, and whether the registry holds it.
+  type RunFound = {
+    folder: string;
+    instrument_run_id: string;
+    instrument_model: string | null;
+    pacbio: Schemas['PacbioRunIndex'] | null;
+    run: number | null;
+  };
+  let run = $state.raw<Part<RunFound>>(idle);
+  let runTimer: ReturnType<typeof setTimeout> | undefined;
+  let runSeq = 0;
+  $effect(() => {
+    const id = runId.trim();
+    const kind = read?.kind;
+    clearTimeout(runTimer);
+    if (!kind || !id) {
+      run = idle;
+      return;
+    }
+    run = { state: 'busy' };
+    const seq = ++runSeq;
+    runTimer = setTimeout(async () => {
+      const found = await api.inspectRunFolder({ run_id: id, platform: platformOf(kind) });
+      if (seq !== runSeq) return;
+      if (!found.ok) {
+        run = { state: 'error', message: runFolderErrorText(id, found) };
+        return;
+      }
+      // Illumina names itself in RunInfo.xml; a PacBio run is named as given.
+      const instrument_run_id = found.data.illumina?.instrument_run_id ?? id;
+      const known = await api.lookupRuns([instrument_run_id]);
+      if (seq !== runSeq) return;
+      if (!known.ok) {
+        run = { state: 'error', message: `Qiita’s run list can’t be read (${known.detail}). Try again.` };
+        return;
+      }
+      run = {
+        state: 'ok',
+        value: {
+          folder: found.data.path,
+          instrument_run_id,
+          instrument_model: found.data.illumina?.instrument_model ?? null,
+          pacbio: found.data.pacbio ?? null,
+          run: (known.data.resolved as Record<string, number>)[instrument_run_id] ?? null
+        }
+      };
+    }, 500);
+  });
+
+  // The pool: new, this sheet's again, or a second pool of the same samples; and
+  // for this sheet's, how far its load got.
+  type Loaded = { state: 'none' } | { state: 'done' | 'running' | 'failed'; ticket: WorkTicket } | { state: 'per-sample'; done: number; running: number };
+  type PoolPlan = { verdict: PoolVerdict; loaded: Set<string>; status: Loaded };
+  let pool = $state.raw<Part<PoolPlan>>(idle);
+  let poolSeq = 0;
+  let poolRefresh = $state(0);
+  $effect(() => {
+    void poolRefresh;
+    const rs = roster;
+    const rn = run;
+    const r = read;
+    if (!r || rs.state !== 'ok' || rn.state !== 'ok') {
+      pool = idle;
+      return;
+    }
+    const seq = ++poolSeq;
+    pool = { state: 'busy' };
+    (async (): Promise<PoolPlan> => {
+      const items = new Map(rs.value.rows.map((x) => [x.item_id, x.biosample_idx]));
+      const pools: ExistingPool[] = [];
+      // eslint-disable-next-line svelte/prefer-svelte-reactivity -- local, built before it is read; never state
+      const preps = new Map<number, Map<string, number>>();
+      const runIdx = rn.value.run;
+      if (runIdx != null) {
+        const ps = await api.runPools(runIdx);
+        if (!ps.ok) throw new Error(ps.detail);
+        for (const p of ps.data.sequenced_pool) {
+          const l = await api.poolSamples(runIdx, p.sequenced_pool_idx);
+          if (!l.ok) throw new Error(l.detail);
+          pools.push({
+            sequenced_pool_idx: p.sequenced_pool_idx,
+            filename: p.run_preflight_filename,
+            created_at: p.created_at,
+            items: new Map(l.data.samples.map((s) => [s.sequenced_pool_item_id, s.biosample_idx]))
+          });
+          preps.set(p.sequenced_pool_idx, new Map(l.data.samples.map((s) => [s.sequenced_pool_item_id, s.prep_sample_idx])));
+        }
+      }
+      const verdict = poolVerdict(items, poolFileName, pools);
+      // eslint-disable-next-line svelte/prefer-svelte-reactivity -- local, built before it is read; never state
+      const loaded = new Set<string>();
+      let status: Loaded = { state: 'none' };
+      if (verdict.kind === 'same' && runIdx != null) {
+        const poolIdx = verdict.pool.sequenced_pool_idx;
+        if (LOADER[r.kind].perSample) {
+          // A sample whose reads a completed ingest loaded is skipped, as the CLI
+          // skips it; one whose ingest is still running would be refused (409).
+          let done = 0;
+          let running = 0;
+          for (const [item, prep] of preps.get(poolIdx) ?? []) {
+            const t = await api.tickets({ all: true, prep_sample_idx: prep, action_id: LOADER[r.kind].action_id, limit: 1 });
+            const state = t.ok ? t.data.tickets[0]?.state : undefined;
+            if (state === 'completed') done++;
+            else if (state === 'pending' || state === 'queued' || state === 'processing') running++;
+            else continue;
+            loaded.add(item);
+          }
+          if (done || running) status = { state: 'per-sample', done, running };
+        } else {
+          const t = await api.tickets({ all: true, sequenced_pool_idx: poolIdx, action_id: LOADER[r.kind].action_id, limit: 5 });
+          const ts = t.ok ? t.data.tickets.filter((x) => x.scope_target.kind === 'sequenced_pool') : [];
+          const live = (x: WorkTicket) => x.state === 'pending' || x.state === 'queued' || x.state === 'processing';
+          // A completed load holds even when a later attempt failed.
+          const done = ts.find((x) => x.state === 'completed');
+          const running = ts.find(live);
+          if (done) status = { state: 'done', ticket: done };
+          else if (running) status = { state: 'running', ticket: running };
+          else if (ts[0]) status = { state: 'failed', ticket: ts[0] };
+          if (status.state === 'done' || status.state === 'running') for (const item of items.keys()) loaded.add(item);
+        }
+      }
+      return { verdict, loaded, status };
+    })().then(
+      (value) => seq === poolSeq && (pool = { state: 'ok', value }),
+      (e) =>
+        seq === poolSeq &&
+        (pool = { state: 'error', message: `The run’s samples can’t be read (${e instanceof Error ? e.message : e}). Try again.` })
+    );
+  });
+
+  // PacBio: each sample's BAM, as submit-pacbio-ingest pairs them.
+  const bams = $derived<BamPairing | null>(
+    read?.kind === 'pacbio' && run.state === 'ok' && run.value.pacbio ? pairBams(read.samples, run.value.pacbio) : null
+  );
+  const toLoad = $derived.by(() => {
+    const p = pool;
+    return read && p.state === 'ok' ? read.samples.filter((s) => !p.value.loaded.has(s.item_id)).length : 0;
+  });
+  const asvs = $derived(read?.kind === 'amplicon');
+  const blockers = $derived.by(() => {
+    const out: string[] = [];
+    if (!read) return out;
+    if (read.problem) out.push('pick the study');
+    if (!read.samples.length) out.push('the sheet has no samples');
+    if (roster.state === 'refused' || roster.state === 'error') out.push('fix the samples');
+    if (!runId.trim()) out.push('enter the run ID');
+    else if (run.state === 'error') out.push('fix the run ID');
+    if (read.kind === 'pacbio' && !model.trim()) out.push('enter the instrument model');
+    if (protocolIdx == null) out.push('pick the prep protocol');
+    if (asvs && asvRef === null) out.push(`the ${ASVS.reference.name} reference isn’t loaded (ask a Qiita admin)`);
+    if (pool.state === 'ok' && pool.value.verdict.kind === 'overlap') out.push('the run already holds these samples');
+    if (bams && (bams.missing.length || bams.ambiguous.length)) out.push('samples without a BAM');
+    return out;
+  });
+  const checking = $derived(roster.state === 'busy' || run.state === 'busy' || pool.state === 'busy' || !!busy);
+  const ready = $derived(
+    !!read &&
+      roster.state === 'ok' &&
+      run.state === 'ok' &&
+      pool.state === 'ok' &&
+      toLoad > 0 &&
+      !blockers.length &&
+      !busy &&
+      !(asvs && asvRef === undefined) &&
+      loadedFrom !== read.blob
+  );
+
+  // --- loading ---
+  let progress = $state('');
+  async function load() {
+    if (!ready || !read || roster.state !== 'ok' || run.state !== 'ok' || pool.state !== 'ok' || protocolIdx == null) return;
+    if (!me || me === 'unreachable') return;
+    const r0 = read;
+    const found = run.value;
+    const plan = pool.value;
+    const rows = roster.value.rows;
+    err = '';
+    busy = 'Loading…';
+    try {
+      progress = 'registering the run';
+      const madeRun = await api.createRun({
+        instrument_run_id: found.instrument_run_id,
+        platform: platformOf(r0.kind),
+        ...((found.instrument_model ?? model.trim()) ? { instrument_model: found.instrument_model ?? model.trim() } : {})
+      });
+      if (!madeRun.ok) throw new Error(`The run can’t be registered: ${madeRun.detail}`);
+      const runIdx = madeRun.data.sequencing_run_idx;
+      // This sheet's pool, if an earlier load registered it; else a new one.
+      let poolIdx: number;
+      if (plan.verdict.kind === 'same') poolIdx = plan.verdict.pool.sequenced_pool_idx;
+      else {
+        progress = 'registering the pool';
+        const madePool = await api.createPool(runIdx, { run_preflight_blob: base64(r0.blob), run_preflight_filename: poolFileName });
+        if (!madePool.ok) throw new Error(`The pool can’t be registered: ${madePool.detail}`);
+        poolIdx = madePool.data.sequenced_pool_idx;
+      }
+      // From here a reload follows this load.
+      await goto(`?run=${runIdx}&pool=${poolIdx}&study=${rows[0].primary_study_idx}`, { replaceState: true, keepFocus: true, noScroll: true });
+      // Create-missing, as the CLI does: a re-run converges on the samples made.
+      const have = await api.poolSamples(runIdx, poolIdx);
+      if (!have.ok) throw new Error(`The pool’s samples can’t be read: ${have.detail}`);
+      const existing = new Map(have.data.samples.map((s) => [s.sequenced_pool_item_id, s]));
+      // eslint-disable-next-line svelte/prefer-svelte-reactivity -- local, built before it is read; never state
+      const prepOf = new Map<string, number>();
+      let n = 0;
+      for (const row of rows) {
+        n++;
+        const was = existing.get(row.item_id);
+        if (was) {
+          if (was.biosample_idx !== row.biosample_idx)
+            throw new Error(`Sample ${nameOf.get(row.item_id)} is already registered as a different biosample. Ask a Qiita admin.`);
+          prepOf.set(row.item_id, was.prep_sample_idx);
+          continue;
+        }
+        progress = `registering sample ${n} of ${rows.length}`;
+        const s = await api.createSequencedSample(runIdx, poolIdx, {
+          biosample_idx: row.biosample_idx,
+          owner_idx: me.principal_idx,
+          prep_protocol_idx: protocolIdx,
+          sequenced_pool_item_id: row.item_id,
+          primary_study_idx: row.primary_study_idx,
+          secondary_study_idxs: row.secondary_study_idxs
+        });
+        if (!s.ok) throw new Error(`Sample ${nameOf.get(row.item_id)} can’t be registered: ${s.detail}`);
+        prepOf.set(row.item_id, s.data.prep_sample_idx);
+      }
+      const all = r0.samples.map((s) => ({
+        item_id: s.item_id,
+        prep_sample_idx: prepOf.get(s.item_id)!,
+        barcode: s.barcode,
+        barcodes_are_rc: s.barcodes_are_rc
+      }));
+      const pending = all.filter((s) => !plan.loaded.has(s.item_id));
+      // A pool-scoped load carries the whole roster; a per-sample one, the samples still to load.
+      const at = { run: runIdx, pool: poolIdx, folder: found.folder, bams: bams?.paths };
+      const bodies = pending.length ? loadTickets(r0.kind, at, LOADER[r0.kind].perSample ? pending : all) : [];
+      if (asvs && asvRef)
+        for (const b of bodies)
+          b.on_success = {
+            action_id: ASVS.action_id,
+            action_version: ASVS.action_version,
+            action_context: { sortmerna_reference_idx: asvRef, trim: ASVS.trim }
+          };
+      for (const [k, body] of bodies.entries()) {
+        progress = bodies.length > 1 ? `submitting ${k + 1} of ${bodies.length}` : 'submitting';
+        const t = await api.submitWorkTicket(body);
+        // A 409 is a load already in flight or done: converged, not failed.
+        if (!t.ok && t.status !== 409) throw new Error(`The load can’t be started: ${t.detail}`);
+      }
+      loadedFrom = r0.blob;
+      poolRefresh++;
+    } catch (e) {
+      const m = e instanceof Error ? e.message : String(e);
+      err = `${/[.!?]$/.test(m) ? m : `${m}.`} Samples registered so far are kept; Load again to continue.`;
+    } finally {
+      busy = '';
+      progress = '';
+    }
+  }
+
+  // Leaving mid-registration loses nothing (Load again converges), but say so.
+  beforeNavigate((nav) => {
+    if (busy === 'Loading…' && nav.type !== 'goto' && !confirm('The load is still registering samples. Leave anyway? Load the sheet again later to finish.'))
+      nav.cancel();
+  });
+  $effect(() => {
+    if (busy !== 'Loading…') return;
+    const warn = (e: BeforeUnloadEvent) => e.preventDefault();
+    addEventListener('beforeunload', warn);
+    return () => removeEventListener('beforeunload', warn);
+  });
+
+  // --- following a load: `?run=&pool=` ---
+  const tracked = $derived.by(() => {
+    const r = Number(page.url.searchParams.get('run'));
+    const p = Number(page.url.searchParams.get('pool'));
+    const st = Number(page.url.searchParams.get('study'));
+    return r > 0 && p > 0 ? { run: r, pool: p, study: st > 0 ? st : null } : null;
+  });
+  type Track = { samples: number; tickets: WorkTicket[]; run: string | null };
+  let track = $state.raw<Track | null>(null);
+  $effect(() => {
+    const t = tracked;
+    void poolRefresh;
+    if (!t || !auth.isSet) {
+      track = null;
+      return;
+    }
+    let stop = false;
+    let timer: ReturnType<typeof setTimeout> | undefined;
+    const poll = async () => {
+      const [c, tk, rn] = await Promise.all([
+        api.poolCompletion(t.run, t.pool),
+        api.tickets({ all: true, sequenced_pool_idx: t.pool, limit: 50 }),
+        api.sequencingRun(t.run)
+      ]);
+      if (stop) return;
+      // One line per stage: its completed ticket if any, else its running one, else its latest.
+      const rank = (x: WorkTicket) => (x.state === 'completed' ? 2 : ['pending', 'queued', 'processing'].includes(x.state) ? 1 : 0);
+      // eslint-disable-next-line svelte/prefer-svelte-reactivity -- local, built before it is read; never state
+      const best = new Map<string, WorkTicket>();
+      for (const x of tk.ok ? tk.data.tickets : [])
+        if (x.scope_target.kind === 'sequenced_pool' && (!best.has(x.action_id) || rank(x) > rank(best.get(x.action_id)!)))
+          best.set(x.action_id, x);
+      const tickets = [...best.values()].sort((a, b) => a.work_ticket_idx - b.work_ticket_idx);
+      track = {
+        samples: c.ok ? c.data.sample_count : 0,
+        tickets,
+        run: rn.ok ? rn.data.instrument_run_id : null
+      };
+      const live = tickets.some((x) => ['pending', 'queued', 'processing'].includes(x.state) || (x.state === 'completed' && x.on_success && !x.follow_on_work_ticket_idx && !x.follow_on_error));
+      if (live) timer = setTimeout(poll, 5000);
+      else if (tickets.length && tickets.every((x) => x.state === 'completed')) outcomes(t, tickets);
+    };
+    poll();
+    return () => {
+      stop = true;
+      clearTimeout(timer);
+    };
+  });
+
+  // What each sample came to, once the load (and its ASVs) finished: the wet lab's
+  // per-sample QC, sample by sample, worst first.
+  type Outcome = { sample: string; reads: number | null; asvs: number | null; outcome: string };
+  let outcome = $state.raw<{ rows: Outcome[]; withAsvs: number; noReads: number } | { error: string } | null>(null);
+  async function outcomes(t: { run: number; pool: number; study: number | null }, tickets: WorkTicket[]) {
+    const asv = tickets.find((x) => x.action_id === ASVS.action_id && x.state === 'completed');
+    if (!asv || t.study == null) return;
+    const ps = await api.poolSamples(t.run, t.pool);
+    if (!ps.ok) return void (outcome = { error: ps.detail });
+    const idxs = ps.data.samples.map((x) => String(x.biosample_idx));
+    const [qb, ref, study] = await Promise.all([
+      api.lookupStudyBiosamples(t.study, 'idx', idxs, 'export_entity_id'),
+      api.reference(Number(asv.action_context?.sortmerna_reference_idx)),
+      api.studyRecord(t.study)
+    ]);
+    if (!qb.ok || !ref.ok || !study.ok)
+      return void (outcome = { error: !qb.ok ? qb.detail : !ref.ok ? ref.detail : !study.ok ? study.detail : '' });
+    // The study's table: a sample it leaves out had no reads to denoise. (Asked by
+    // biosample, the server refuses a sample with no processed reads outright.)
+    const table = await loadFeatureTable({
+      method: ASVS.action_id,
+      parameters: { sortmerna_reference: { name: ref.data.name, version: ref.data.version }, trim: Number(asv.action_context?.trim) },
+      study: { value: study.data.export_entity_id }
+    });
+    if (!table.ok) return void (outcome = { error: table.detail });
+    const ft = table.data;
+    const reads = new Float64Array(ft.samples.length);
+    for (let i = 0; i < ft.s.length; i++) reads[ft.s[i]] += ft.c[i];
+    const rich = richness(ft);
+    // eslint-disable-next-line svelte/prefer-svelte-reactivity -- local, built before it is read; never state
+    const byQb = new Map<string, { reads: number; asvs: number }>();
+    ft.samples.forEach((col, k) => byQb.set(ft.biosampleOf[col], { reads: reads[k], asvs: rich.get(col) ?? 0 }));
+    const resolved = qb.data.resolved as Record<string, string>;
+    const rows = ps.data.samples.map((x) => {
+      const q = resolved[String(x.biosample_idx)];
+      const got = byQb.get(q);
+      return {
+        sample: nameOf.get(x.sequenced_pool_item_id) ?? q ?? x.sequenced_pool_item_id,
+        reads: got ? got.reads : null,
+        asvs: got ? got.asvs : null,
+        outcome: got ? 'ASVs' : 'no reads'
+      };
+    });
+    // Without the sheet (after a reload), name each sample as its study does.
+    if (!nameOf.size)
+      for (let k = 0; k < ps.data.samples.length; k += 12)
+        await Promise.all(
+          ps.data.samples.slice(k, k + 12).map(async (x, j) => {
+            const b = await api.studyBiosample(t.study!, x.biosample_idx);
+            if (!b.ok) return;
+            const name = (b.data.local_metadata as Record<string, { value?: unknown }> | undefined)?.sample_name?.value;
+            rows[k + j].sample = typeof name === 'string' ? name : (b.data.matrix_tube_id ?? rows[k + j].sample);
+          })
+        );
+    rows.sort((a, b) => (a.reads ?? -1) - (b.reads ?? -1));
+    outcome = { rows, withAsvs: rows.filter((r) => r.reads != null).length, noReads: rows.filter((r) => r.reads == null).length };
+  }
+  const OUTCOME_COLS: Col<Outcome>[] = [
+    { name: 'sample', label: 'Sample', mono: true },
+    { name: 'outcome', label: 'Outcome', filter: 'select' },
+    { name: 'reads', label: 'Reads in ASVs', align: 'right', sortable: true },
+    { name: 'asvs', label: 'ASVs', align: 'right', sortable: true }
+  ];
+
+  const ACTION_WORDS: Record<string, string> = {
+    'bcl-convert': 'Convert and demultiplex',
+    'golay-demux': 'Demultiplex',
+    'bam-to-parquet': 'Load HiFi reads',
+    amplicon: 'Denoise into ASVs'
+  };
+  const STATE_WORDS: Record<string, string> = {
+    pending: 'waiting',
+    queued: 'queued',
+    processing: 'running',
+    completed: 'done',
+    failed: 'failed',
+    cancelled: 'cancelled',
+    no_data: 'no reads found'
+  };
+</script>
+
+<svelte:head><title>Load a run · Qiita</title></svelte:head>
+
+<PageHeading title="Load a run">
+  {#snippet actions()}
+    <TextLink href="/workflows" class="py-1 text-sm">← Workflows</TextLink>
+  {/snippet}
+</PageHeading>
+
+{#snippet stateBadge(t: WorkTicket)}
+  <Badge tone={STATE_TONE[t.state]}>{STATE_WORDS[t.state] ?? t.state}</Badge>
+{/snippet}
+
+{#if !auth.isSet}
+  <LoginPrompt what="load runs" />
+{:else if gate}
+  <Alert tone={me === null ? 'neutral' : 'warn'}>{gate}</Alert>
+{:else}
+  <div class="max-w-4xl space-y-4">
+    {#if tracked}
+      <Card title={track?.run ? `Loading ${track.run}` : 'Loading'}>
+        {#snippet actions()}
+          <TextLink href="/sequencing/pool/{tracked.run}/{tracked.pool}" class="text-sm">Pool</TextLink>
+        {/snippet}
+        {#if !track}
+          <Spinner label="Reading the load’s progress…" />
+        {:else}
+          <ul class="space-y-2 text-sm">
+            <li class="flex items-center gap-2">
+              <span class="w-48 text-gray-600">Samples registered</span>{track.samples}
+            </li>
+            {#each track.tickets as t (t.work_ticket_idx)}
+              <li class="flex flex-wrap items-center gap-2">
+                <span class="w-48 text-gray-600">{ACTION_WORDS[t.action_id] ?? t.action_id}</span>
+                {@render stateBadge(t)}
+                {#if t.state === 'processing' && t.current_step_name}<span class="text-xs text-gray-500">{t.current_step_name}</span>{/if}
+                <TextLink href="/tickets/{t.work_ticket_idx}" class="text-xs">Job details</TextLink>
+                {#if t.state === 'failed'}
+                  <span class="basis-full text-xs text-red-700">{firstSentence(t.failure_reason ?? 'The job failed.')} Ask a Qiita admin, with the job details link.</span>
+                {/if}
+              </li>
+              {#if t.on_success && !t.follow_on_work_ticket_idx && !track.tickets.some((x) => x.action_id === t.on_success?.action_id)}
+                <li class="flex items-center gap-2">
+                  <span class="w-48 text-gray-600">{ACTION_WORDS[t.on_success.action_id] ?? t.on_success.action_id}</span>
+                  {#if t.follow_on_error}<span class="text-xs text-red-700">didn’t start: {t.follow_on_error}. Ask a Qiita admin.</span>
+                  {:else}<Badge tone="gray">starts after {(ACTION_WORDS[t.action_id] ?? t.action_id).toLowerCase()}</Badge>{/if}
+                </li>
+              {/if}
+            {:else}
+              <li class="text-amber-800">
+                Registration stopped before the reads were loaded. Drop the sheet below again and Load to finish; nothing is duplicated.
+              </li>
+            {/each}
+          </ul>
+          {#if outcome && 'error' in outcome}
+            <Alert tone="warn" class="mt-3">Done, but the per-sample results can’t be read ({outcome.error}). See the study’s page.</Alert>
+          {:else if outcome}
+            <p class="mt-3 text-sm">
+              Done: {outcome.withAsvs} samples with ASVs{outcome.noReads ? `, ${outcome.noReads} with no reads after demultiplexing` : ''}.
+            </p>
+          {/if}
+        {/if}
+        {#if outcome && 'rows' in outcome}
+          <div class="mt-3 -mx-4 border-t border-gray-100 sm:-mx-6">
+            <Grid columns={OUTCOME_COLS} rows={outcome.rows} pageSize={25} searchPlaceholder="Filter samples…" />
+          </div>
+        {/if}
+      </Card>
+    {/if}
+
+    <Card title="Sheet">
+      <div class="space-y-3 text-sm">
+        <DropZone accept=".txt,.tsv,.csv,.db,.sqlite" {fileName} hint="Drop the pre-prep sheet (.txt), or a pre-flight .db" {onfile} />
+        {#if busy && !progress}<Spinner label={busy} />{/if}
+        {#if sheetErr}<Alert tone="error">{sheetErr}</Alert>{/if}
+        {#if read}
+          <p class="text-gray-700">
+            {read.run.platform} · {read.sheet_type ?? read.kind} · {read.samples.length} samples{read.projects.length
+              ? ` · ${read.projects.map((p) => p.name).join(', ')}`
+              : ''}
+            <TextLink class="ml-2 text-xs" onclick={download}>Download pre-flight</TextLink>
+          </p>
+          {#if base?.converted}<p class="text-xs text-gray-500">Legacy sheet: converted to a pre-flight here; your file is unchanged.</p>{/if}
+          {#if tubesTwice.length}
+            <Alert tone="warn">
+              {tubesTwice.length === 1 ? 'A tube is' : `${tubesTwice.length} tubes are`} on the sheet under two sample names:
+              {tubesTwice
+                .slice(0, 4)
+                .map(([tube, ...names]) => `${tube} (${names.join(', ')})`)
+                .join('; ')}{tubesTwice.length > 4 ? '…' : ''}. Check the TubeCode column; if it’s a typo, fix the sheet and drop it again.
+            </Alert>
+          {/if}
+        {/if}
+      </div>
+    </Card>
+
+    {#if read}
+      {#if base?.projects.some((p) => !p.export_entity_id)}
+        <Card title="Study">
+          <div class="space-y-2 text-sm">
+            {#each base.projects.filter((p) => !p.export_entity_id) as p (p.name)}
+              {@const m = named[p.name]}
+              <div class="flex flex-wrap items-center gap-2">
+                <span class="w-40 truncate text-gray-700" title={p.name}>{p.name}</span>
+                <Select class="w-96 max-w-full" bind:value={studyFor[p.name]} onchange={applyStudies} disabled={!!busy} aria-label="Study for {p.name}">
+                  <option value={undefined}>Pick the study…</option>
+                  {#each studies as s (s.study_idx)}<option value={s.study_idx}>{s.export_entity_id} · {s.title}</option>{/each}
+                </Select>
+              </div>
+              {#if m?.missing.length}
+                <p class="text-xs text-amber-800" title={m.missing.join(', ')}>
+                  {m.missing.length} sample{m.missing.length === 1 ? '' : 's'} not found in {pickedStudy(p.name)?.export_entity_id} by name:
+                  {m.missing.slice(0, 6).join(', ')}{m.missing.length > 6 ? '…' : ''}
+                </p>
+              {/if}
+            {/each}
+            {#if read.problem && !busy && Object.values(studyFor).every((s) => s == null)}
+              <p class="text-xs text-gray-500">The sheet doesn’t name its Qiita study. Pick the one its samples are in.</p>
+            {/if}
+          </div>
+        </Card>
+      {/if}
+
+      <Card title="Run">
+        <div class="space-y-3 text-sm">
+          <div class="flex flex-wrap items-center gap-2">
+            <TextInput mono class="w-96 max-w-full text-xs" placeholder="Run ID, e.g. 20260925_SL00377_0008_ASC2267726-SC3" aria-label="Run ID" bind:value={runId} invalid={run.state === 'error'} />
+            {#if read.kind === 'pacbio'}<TextInput class="w-40" placeholder="Instrument model" aria-label="Instrument model" bind:value={model} />{/if}
+            <Select class="w-60" bind:value={protocolIdx} aria-label="Prep protocol">
+              <option value={undefined}>Prep protocol…</option>
+              {#each protocols as p (p.prep_protocol_idx)}<option value={p.prep_protocol_idx}>{p.name}</option>{/each}
+            </Select>
+          </div>
+          {#if run.state === 'busy'}<Spinner label="Looking for the run folder…" />
+          {:else if run.state === 'error'}<Alert tone="error">{run.message}</Alert>
+          {:else if run.state === 'ok'}
+            <p class="text-gray-700">
+              ✓ Found{run.value.instrument_model ? `: ${run.value.instrument_model}` : ''}{run.value.run == null ? '' : ' · already registered in Qiita'}
+            </p>
+          {/if}
+        </div>
+      </Card>
+
+      <Card title="Check">
+        {#snippet actions()}
+          <div class="flex items-center gap-3">
+            {#if busy && progress}<Spinner label={progress} />{/if}
+            <Button variant="primary" disabled={!ready} onclick={load}>
+              {read && loadedFrom === read.blob ? 'Loaded' : pool.state === 'ok' && pool.value.status.state === 'done' ? 'Already loaded' : toLoad ? `Load ${toLoad} sample${toLoad === 1 ? '' : 's'}` : 'Load'}
+            </Button>
+          </div>
+        {/snippet}
+        <div class="space-y-2 text-sm">
+          {#if read.problem}
+            <p class="text-gray-500">Pick the study to check the samples.</p>
+          {:else if roster.state === 'busy'}<Spinner label="Checking the samples…" />
+          {:else if roster.state === 'ok'}
+            <p>✓ {roster.value.rows.length} samples found in {byStudy.map((s) => (byStudy.length > 1 ? `${s.label} (${s.n})` : s.label)).join(', ')}</p>
+          {:else if roster.state === 'refused'}
+            {@const ps = roster.failure.problems}
+            {@const wrongStudy = ps.length === read.samples.length && ps.every((x) => x.message.includes('is not in the study'))}
+            <Alert tone="error">
+              {#if wrongStudy}
+                None of the sheet’s samples are in {Object.values(studyFor).map((i) => studies.find((x) => x.study_idx === i)?.export_entity_id).filter(Boolean).join(', ') || 'this study'}. Pick the study they were registered in.
+              {:else}
+                {ps.length} of {read.samples.length} samples aren’t registered in Qiita, so nothing can be loaded yet. Ask the study’s owner to add them, or remove those rows from the sheet:
+                <ul class="mt-1 list-disc pl-5 text-xs">
+                  {#each ps.slice(0, 8) as x (x.item_id)}<li>{nameOf.get(x.item_id)}: {x.message}</li>{/each}
+                  {#if ps.length > 8}<li>and {ps.length - 8} more</li>{/if}
+                </ul>
+              {/if}
+            </Alert>
+          {:else if roster.state === 'error'}<Alert tone="error">{roster.message}</Alert>{/if}
+
+          {#if pool.state === 'busy'}<Spinner label="Checking what the run already holds…" />
+          {:else if pool.state === 'error'}<Alert tone="error">{pool.message}</Alert>
+          {:else if pool.state === 'ok'}
+            {@const v = pool.value.verdict}
+            {@const st = pool.value.status}
+            {#if v.kind === 'overlap'}
+              <Alert tone="error">
+                This run already holds {v.pools.reduce((a, p) => a + p.biosamples, 0)} of these samples, loaded from
+                {v.pools.map((p) => poolLabel(p.pool)).join(', ')}. To load this sheet instead, ask a Qiita admin to remove that load first.
+                {#snippet actions()}{#each v.pools as p (p.pool.sequenced_pool_idx)}<TextLink href="/sequencing/pool/{run.state === 'ok' ? run.value.run : ''}/{p.pool.sequenced_pool_idx}" class="text-xs">View</TextLink>{/each}{/snippet}
+              </Alert>
+            {:else if v.kind === 'same'}
+              {@const href = `?run=${run.state === 'ok' ? run.value.run : ''}&pool=${v.pool.sequenced_pool_idx}${roster.state === 'ok' ? `&study=${roster.value.rows[0].primary_study_idx}` : ''}`}
+              {#if st.state === 'done'}
+                <Alert tone="success">Already loaded from {poolLabel(v.pool)}. Nothing to do. <TextLink {href}>Results</TextLink></Alert>
+              {:else if st.state === 'running'}
+                <Alert tone="info">This sheet is loading now. <TextLink {href}>Follow it</TextLink></Alert>
+              {:else if st.state === 'failed'}
+                <Alert tone="warn">
+                  The last load of this sheet failed: {firstSentence(st.ticket.failure_reason ?? st.ticket.state)} Load tries again; if it fails again, ask a Qiita admin.
+                  {#snippet actions()}<TextLink href="/tickets/{st.ticket.work_ticket_idx}" class="text-xs">Job details</TextLink>{/snippet}
+                </Alert>
+              {:else if st.state === 'per-sample'}
+                <p class="text-gray-700">{st.done} already loaded{st.running ? `, ${st.running} loading now` : ''}; the rest will load.</p>
+              {:else if v.pool.items.size < (roster.state === 'ok' ? roster.value.rows.length : 0)}
+                <Alert tone="info">An earlier load of this sheet stopped after {v.pool.items.size} samples. Load finishes it; nothing is duplicated.</Alert>
+              {/if}
+            {/if}
+            {#if toLoad && v.kind !== 'overlap' && loader && read}
+              <p class="text-gray-700">
+                Load will register {toLoad} sample{toLoad === 1 ? '' : 's'}, then {LOAD_WORDS[read.kind]}{asvs ? `, then denoise them into ASVs (${ASVS.reference.name}, trim ${ASVS.trim})` : ''}.
+              </p>
+            {/if}
+            {#if bams && (bams.missing.length || bams.ambiguous.length)}
+              <Alert tone="error">
+                {bams.missing.length ? `No BAM in the run folder for ${bams.missing.slice(0, 4).join(', ')}${bams.missing.length > 4 ? '…' : ''}. ` : ''}{bams.ambiguous.length
+                  ? `Barcode shared, so the reads can’t be told apart: ${bams.ambiguous.slice(0, 4).join(', ')}.`
+                  : ''}
+              </Alert>
+            {/if}
+          {/if}
+
+          {#if err}<Alert tone="error">{err}</Alert>{/if}
+          {#if !ready && !checking && blockers.length && !(pool.state === 'ok' && pool.value.status.state === 'done')}
+            <p class="text-xs text-gray-500">To load: {blockers.join(', ')}.</p>
+          {/if}
+        </div>
+      </Card>
+    {/if}
+  </div>
+{/if}

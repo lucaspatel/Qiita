@@ -73,30 +73,125 @@ export function matchBiosamples(
 }
 
 /** One existing pool of the run, with its samples' biosamples by pool item id. */
-export type ExistingPool = { sequenced_pool_idx: number; filename: string | null; items: Map<string, number> };
+export type ExistingPool = {
+  sequenced_pool_idx: number;
+  filename: string | null;
+  created_at?: string;
+  items: Map<string, number>;
+};
 
 export type PoolVerdict =
   /** No other pool of the run holds any of these biosamples. */
   | { kind: 'new' }
-  /** The same pre-flight file is already registered: registering converges on it. */
-  | { kind: 'same'; sequenced_pool_idx: number }
+  /** This sheet's pool is already registered (all of it, or the part an interrupted
+   *  load got to): loading converges on it. */
+  | { kind: 'same'; pool: ExistingPool }
   /** Another pool holds some of these biosamples: registering would duplicate them. */
-  | { kind: 'overlap'; pools: { sequenced_pool_idx: number; biosamples: number }[] };
+  | { kind: 'overlap'; pools: { pool: ExistingPool; biosamples: number }[] };
 
 /** Whether registering `items` (pool item id -> biosample idx) under `filename`
- *  adds a pool, converges on one, or would put a biosample in the run twice. */
+ *  adds a pool, converges on one, or would put a biosample in the run twice.
+ *
+ *  A pool is this sheet's when it holds exactly these items, each the same
+ *  biosample, whatever file it was registered from (a sheet converted again, or
+ *  loaded once from the CLI); or, under the same file name, a part of them (a load
+ *  stopped part-way). The server keys a pool on its pre-flight's bytes, and a
+ *  converted sheet's bytes change each time its study is written, so the bytes
+ *  cannot say this. */
 export function poolVerdict(items: Map<string, number>, filename: string, pools: ExistingPool[]): PoolVerdict {
+  const agrees = (p: ExistingPool) => [...p.items].every(([item, b]) => items.get(item) === b);
+  const same =
+    pools.find((p) => p.items.size === items.size && p.items.size > 0 && agrees(p)) ??
+    pools.find((p) => p.filename === filename && agrees(p));
+  if (same) return { kind: 'same', pool: same };
   const ours = new Set(items.values());
-  const same = pools.find((p) => p.filename === filename && [...p.items].every(([item, b]) => items.get(item) === b));
-  if (same) return { kind: 'same', sequenced_pool_idx: same.sequenced_pool_idx };
   const hits = pools
-    .map((p) => ({
-      sequenced_pool_idx: p.sequenced_pool_idx,
-      biosamples: new Set([...p.items.values()].filter((b) => ours.has(b))).size
-    }))
+    .map((pool) => ({ pool, biosamples: new Set([...pool.items.values()].filter((b) => ours.has(b))).size }))
     .filter((p) => p.biosamples > 0);
   return hits.length ? { kind: 'overlap', pools: hits } : { kind: 'new' };
 }
+
+/** A pool as a tech knows it: the sheet it was loaded from, and when. */
+export function poolLabel(p: Pick<ExistingPool, 'filename' | 'created_at'>): string {
+  const when = p.created_at ? ` on ${p.created_at.slice(0, 10)}` : '';
+  return `${p.filename ?? 'an earlier sheet'}${when}`;
+}
+
+/** The scopes the load-run flow calls with: reading studies, biosamples and runs,
+ *  registering runs, pools and samples, and picking a reference for processing.
+ *  Its routes also need the wet_lab_admin role (naming a run folder, listing a
+ *  pool's samples, submitting the load). */
+export const LOAD_RUN_SCOPES = [
+  'study:read',
+  'biosample:read',
+  'prep_sample:read',
+  'prep_sample:write',
+  'reference:read'
+] as const;
+
+/** `LOAD_RUN_SCOPES` the caller's token lacks. */
+export const missingScopes = (have: readonly string[]) => LOAD_RUN_SCOPES.filter((s) => !have.includes(s));
+
+/** The last line of a Pyodide error (a Python traceback), its exception's message. */
+function pythonMessage(raw: string): string {
+  const lines = raw.trim().split('\n').filter(Boolean);
+  const last = lines[lines.length - 1] ?? raw;
+  return last.replace(/^[A-Za-z_.]*(Error|Exception): /, '');
+}
+
+/** A sheet the converter refuses, said so a tech can fix it. */
+export function sheetErrorText(raw: string): string {
+  const m = pythonMessage(raw);
+  if (/No registered .* format matches/.test(m) || /could not determine|unrecognized/i.test(m))
+    return 'This isn’t a pre-prep sheet Qiita recognizes: its header row doesn’t match. Export it from Excel as “Text (Tab delimited)” and drop it again.';
+  const cols = /line (\d+) has (\d+) columns, expected (\d+)/.exec(m);
+  if (cols)
+    return `Row ${cols[1]} has ${cols[2]} columns but the header has ${cols[3]}. The file may be cut short or have stray tabs; export it again from Excel.`;
+  if (/file is not a database|malformed/i.test(m)) return 'This .db file is damaged or not a pre-flight. Drop the original sheet instead.';
+  return `This sheet can’t be read: ${m}`;
+}
+
+/** Why a run ID could not be checked, and what to do (POST /run-folder/inspect's refusal). */
+export function runFolderErrorText(runId: string, res: { status: number; detail: string }): string {
+  const d = res.detail;
+  if (d.includes('no run folder matches'))
+    return `No run folder named “${runId}”. Check the ID (the run folder’s name, e.g. 20260925_SL00377_0008_ASC2267726-SC3). If the run just finished, it may not be copied over yet.`;
+  if (d.includes('bare folder name')) return 'Enter just the run folder’s name, not a path.';
+  if (d.includes('more than one root')) return 'Two run folders have this name. Ask a Qiita admin which to use.';
+  if (res.status === 403 && !/RunInfo|Grant/.test(d)) return 'Your account can’t check run folders. Ask a Qiita admin for the wet-lab role.';
+  if (/RunInfo|Grant|could not be opened|not a directory/.test(d))
+    return 'The run folder is there but can’t be read yet. If it’s still copying, try again later; otherwise ask a Qiita admin.';
+  return `This run can’t be checked (${d}). Ask a Qiita admin.`;
+}
+
+/** Rows naming one biosample under different sample names: a tube typed twice. */
+export function sharedTubes(samples: { sample_name: string | null; matrix_tube_id: string | null }[]): string[][] {
+  const by = new Map<string, Set<string>>();
+  for (const s of samples)
+    if (s.matrix_tube_id && s.sample_name) by.set(s.matrix_tube_id, (by.get(s.matrix_tube_id) ?? new Set()).add(s.sample_name));
+  return [...by].filter(([, n]) => n.size > 1).map(([tube, n]) => [tube, ...n]);
+}
+
+/** What an amplicon load is followed by: Deblur ASVs, with the settings the
+ *  lab's 16S runs use (the CLI's `--then-action-id amplicon --then-action-version
+ *  1.1.0 --then-context-json`), so loading an amplicon run makes its ASVs. */
+export const ASVS = {
+  action_id: 'amplicon',
+  action_version: '1.1.0',
+  reference: { name: 'silva-88-otus', version: '1' },
+  trim: 150
+} as const;
+
+/** The first sentence of a server message: what happened, without the operator's
+ *  recovery notes that follow it. */
+export const firstSentence = (s: string) => /^.*?[.;](\s|$)/.exec(s)?.[0].replace(/[;.]\s*$/, '.') ?? s;
+
+/** Each load's work in a tech's words. */
+export const LOAD_WORDS: Record<LoadKind, string> = {
+  illumina: 'convert and demultiplex the reads',
+  amplicon: 'demultiplex the reads by Golay barcode',
+  pacbio: 'load each sample’s HiFi reads'
+};
 
 /** The API's platform for a pre-flight's kind. */
 export const platformOf = (kind: 'illumina' | 'pacbio' | 'amplicon') =>

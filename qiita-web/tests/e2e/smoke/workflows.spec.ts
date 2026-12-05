@@ -26,10 +26,14 @@ async function openDialog(page: Page, button: string, title: string) {
   return dialog;
 }
 
-const DIALOGS = [
-  { button: 'Import', title: 'Import from ENA', shows: 'Study accessions' },
-  { button: 'Load', title: 'Load a run', shows: /pre-flight \.db/ }
-];
+const DIALOGS = [{ button: 'Import', title: 'Import from ENA', shows: 'Study accessions' }];
+
+test('workflows: Load opens the load-run page', async ({ page }) => {
+  await page.goto('/workflows');
+  await page.getByRole('button', { name: 'Load', exact: true }).click();
+  await expect(page).toHaveURL(/\/workflows\/load-run$/);
+  await expect(page.getByRole('heading', { name: 'Load a run' })).toBeVisible();
+});
 
 for (const d of DIALOGS) {
   test(`workflows: the ${d.title} dialog fits the screen`, async ({ page }) => {

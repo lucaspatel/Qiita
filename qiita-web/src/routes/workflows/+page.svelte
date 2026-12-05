@@ -7,12 +7,11 @@
   import LoginPrompt from '$lib/ui/LoginPrompt.svelte';
   import TextLink from '$lib/ui/TextLink.svelte';
   import EnaImportModal from '$lib/ui/EnaImportModal.svelte';
-  import LoadRunModal from '$lib/ui/LoadRunModal.svelte';
+  import { goto } from '$app/navigation';
   import { isAdminRole } from '$lib/roles';
 
   // --- ENA import (admin-only; opens the batch submit/status modal) ---
   let enaOpen = $state(false);
-  let loadOpen = $state(false);
 
   // Always show the card (like the CLI's visible-but-403'd verb); disable it with a
   // reason, distinguishing "not admin" from "backend unreachable".
@@ -74,8 +73,8 @@
       {@render gateNote()}
     </Card>
     <Card title="Load a run">
-      {#snippet actions()}{@render gated('Load', () => (loadOpen = true))}{/snippet}
-      <p class="text-sm text-gray-600">Register a sequenced run's samples from its pre-flight and load their reads.</p>
+      {#snippet actions()}{@render gated('Load', () => goto('/workflows/load-run'))}{/snippet}
+      <p class="text-sm text-gray-600">Register a sequenced run's samples from its pre-prep sheet and load their reads.</p>
       {@render gateNote()}
     </Card>
   </div>
@@ -96,4 +95,3 @@
 {/if}
 
 <EnaImportModal bind:open={enaOpen} />
-<LoadRunModal bind:open={loadOpen} />

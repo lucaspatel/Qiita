@@ -1,5 +1,19 @@
 import { describe, expect, it } from 'vitest';
-import { base64, legacyStudyId, loadTickets, matchBiosamples, pairBams, poolVerdict, unprefixed } from './registerRun';
+import {
+  base64,
+  firstSentence,
+  legacyStudyId,
+  loadTickets,
+  matchBiosamples,
+  missingScopes,
+  pairBams,
+  poolVerdict,
+  runFolderErrorText,
+  sharedTubes,
+  sheetErrorText,
+  unprefixed,
+  type ExistingPool
+} from './registerRun';
 
 describe('legacyStudyId', () => {
   it('reads a reserved-range idx, else the record’s old id', () => {
@@ -51,28 +65,62 @@ describe('poolVerdict', () => {
     ['1', 10],
     ['2', 11]
   ]);
+  const pool = (o: Partial<ExistingPool>): ExistingPool => ({ sequenced_pool_idx: 5, filename: 'a.db', items: new Map(), ...o });
   it('is new when the run holds none of the biosamples', () => {
-    expect(
-      poolVerdict(items, 'a.db', [{ sequenced_pool_idx: 5, filename: 'b.db', items: new Map([['1', 99]]) }])
-    ).toEqual({
-      kind: 'new'
-    });
+    expect(poolVerdict(items, 'a.db', [pool({ filename: 'b.db', items: new Map([['1', 99]]) })])).toEqual({ kind: 'new' });
   });
-  it('converges on the same file', () => {
-    expect(
-      poolVerdict(items, 'a.db', [{ sequenced_pool_idx: 5, filename: 'a.db', items: new Map([['1', 10]]) }])
-    ).toEqual({
-      kind: 'same',
-      sequenced_pool_idx: 5
-    });
+  it('converges on the same file stopped part-way', () => {
+    const p = pool({ items: new Map([['1', 10]]) });
+    expect(poolVerdict(items, 'a.db', [p])).toEqual({ kind: 'same', pool: p });
   });
-  it('refuses a second pool of the same biosamples', () => {
+  it('converges on a pool of exactly these samples from another file', () => {
+    const p = pool({ filename: 'from_the_cli.db', items: new Map(items) });
+    expect(poolVerdict(items, 'a.db', [p])).toEqual({ kind: 'same', pool: p });
+  });
+  it('refuses a second pool of some of the same biosamples', () => {
+    const p = pool({ items: new Map([['1', 10]]) });
+    expect(poolVerdict(items, 'a-fixed.db', [p])).toEqual({ kind: 'overlap', pools: [{ pool: p, biosamples: 1 }] });
+  });
+  it('refuses a pool that names an item as another biosample', () => {
+    const p = pool({ items: new Map([['1', 11]]) });
+    expect(poolVerdict(items, 'a.db', [p]).kind).toBe('overlap');
+  });
+});
+
+describe('plain-language refusals', () => {
+  it('turns a converter traceback into what to do', () => {
+    const tb = "Traceback (most recent call last):\n  File x\nValueError: No registered amplicon format matches this prep template's header; columns were: ['a b']";
+    expect(sheetErrorText(tb)).toMatch(/^This isn’t a pre-prep sheet Qiita recognizes/);
+    expect(sheetErrorText('ValueError: prep template line 4 has 22 columns, expected 41')).toBe(
+      'Row 4 has 22 columns but the header has 41. The file may be cut short or have stray tabs; export it again from Excel.'
+    );
+  });
+  it('says what a missing run folder means, without host paths', () => {
+    const t = runFolderErrorText('X1', { status: 422, detail: 'no run folder matches this run id — path: X1, ingest_roots: ["/secret"]' });
+    expect(t).toMatch(/^No run folder named “X1”/);
+    expect(t).not.toContain('/secret');
+  });
+  it('keeps a server message’s first sentence', () => {
+    expect(firstSentence('the step stopped; ticket 11 may have stored the reads. Run qiita ticket run 11.')).toBe('the step stopped.');
+  });
+});
+
+describe('sharedTubes', () => {
+  it('names a tube typed under two sample names, not a replicate', () => {
     expect(
-      poolVerdict(items, 'a-fixed.db', [{ sequenced_pool_idx: 5, filename: 'a.db', items: new Map([['1', 10]]) }])
-    ).toEqual({
-      kind: 'overlap',
-      pools: [{ sequenced_pool_idx: 5, biosamples: 1 }]
-    });
+      sharedTubes([
+        { sample_name: 'a', matrix_tube_id: '1' },
+        { sample_name: 'a', matrix_tube_id: '1' },
+        { sample_name: 'b', matrix_tube_id: '2' },
+        { sample_name: 'c', matrix_tube_id: '2' }
+      ])
+    ).toEqual([['2', 'b', 'c']]);
+  });
+});
+
+describe('missingScopes', () => {
+  it('lists the load-run scopes a token lacks', () => {
+    expect(missingScopes(['study:read', 'biosample:read', 'prep_sample:read'])).toEqual(['prep_sample:write', 'reference:read']);
   });
 });
 
