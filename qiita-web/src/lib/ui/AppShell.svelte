@@ -23,6 +23,7 @@
   let loginError = $state('');
   let me = $state<Whoami | null>(null);
   let drawerOpen = $state(false);
+  let searchBar = $state<SearchBar>();
   const initials = $derived((me?.email ?? '?').slice(0, 1).toUpperCase());
 
   $effect(() => {
@@ -208,8 +209,14 @@
         </svg>
       </button>
       <a href="/" class="-m-1 p-1 lg:hidden">{@render brand(false)}</a>
-      {#if auth.isSet}<SearchBar pages={nav.flat().map((i) => ({ label: i.label, href: i.href }))} />{/if}
+      {#if auth.isSet}<SearchBar bind:this={searchBar} pages={nav.flat().map((i) => ({ label: i.label, href: i.href }))} />{/if}
       <div class="flex flex-1 items-center justify-end gap-x-3 text-sm">
+        {#if auth.isSet}
+          <button type="button" class="rounded-md p-1.5 text-gray-600 hover:bg-gray-100 sm:hidden" aria-label="Search" onclick={() => searchBar?.expand()}>
+            <Icon name="search" class="size-5" />
+          </button>
+          <span class="h-6 w-px bg-gray-200 sm:hidden" aria-hidden="true"></span>
+        {/if}
         <EnvSwitcher />
         <span class="h-6 w-px bg-gray-200" aria-hidden="true"></span>
         {#if exchanging}
