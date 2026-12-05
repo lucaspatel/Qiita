@@ -77,7 +77,7 @@ async function dropped(page: Page) {
 
 /** Open the dialog and load the sheet; its samples are matched to the study its legacy
  *  id names, the run is found. Returns the dialog and the roster requests. */
-async function prepared(page: Page, api: FakeApi, { runKnownAs, protocols }: { runKnownAs?: number; protocols?: unknown[] } = {}) {
+async function prepared(page: Page, api: FakeApi, { runKnownAs, protocols }: { runKnownAs?: number; protocols?: ReturnType<typeof prepProtocol>[] } = {}) {
   stubStudy(api);
   if (protocols) api.reply('get', '/api/v1/prep-protocol', protocols);
   const rosters: Roster[] = (lastRosters = []);
