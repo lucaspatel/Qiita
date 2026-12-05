@@ -364,7 +364,8 @@
     no_data: 'gray',
     not_started: 'gray'
   };
-  const stateLabel = (s: string) => s.replace('_', ' ');
+  // `no_data` -> "No data" (CSS `capitalize` would make it "No Data").
+  const stateLabel = (s: string) => s.charAt(0).toUpperCase() + s.slice(1).replace('_', ' ');
   // A banner between the plots and the samples table: its edge is on top.
   const EDGE = 'border-t border-b-0';
   // `short_read_metagenomics` → "Short read metagenomics".
@@ -390,7 +391,7 @@
       return `${k} sample${k === 1 ? '' : 's'}`;
     }
     return STATE_ORDER.filter((s) => n.counts[s])
-      .map((s) => `${n.counts[s]} ${stateLabel(s)}`)
+      .map((s) => `${n.counts[s]} ${s.replace('_', ' ')}`)
       .join(' · ');
   }
 
@@ -487,7 +488,7 @@
       const ref = `${taxonomy.name} ${taxonomy.version}`;
       const message = data.features.length
         ? `Only ${data.samples.length} sample${data.samples.length === 1 ? '' : 's'} hold a feature ${ref} classifies; a PCoA needs three.`
-        : `${ref} classifies none of this table's features: it has no taxonomy, or none of these features.`;
+        : `${ref} classifies none of these features.`;
       pcoaFor = { ...pcoaFor, [processingIdx]: { state: 'error', message } };
       return;
     }
@@ -1373,11 +1374,11 @@
                       checked={can && (chosen[g.prep_protocol] ?? []).includes(Number(r.__idx))}
                       onchange={(e) => toggleChosen(g, [Number(r.__idx)], e.currentTarget.checked)}
                     />
-                    {#if !can}<span class="text-xs text-gray-400 capitalize">{stateLabel(st)}</span>{/if}
+                    {#if !can}<span class="text-xs text-gray-400">{stateLabel(st)}</span>{/if}
                   </label>
                 {:else}
                   <span class="flex items-center gap-2 whitespace-nowrap">
-                    <Badge tone={STATE_TONE[st] ?? 'gray'} class="capitalize">{stateLabel(st)}</Badge>
+                    <Badge tone={STATE_TONE[st] ?? 'gray'}>{stateLabel(st)}</Badge>
                     {#if r.__note}<span class="text-xs text-gray-500">{r.__note}</span>{/if}
                     {#if r.__ticket != null}
                       <TextLink href="/tickets/{r.__ticket}" class="text-xs font-normal">#{r.__ticket}</TextLink>
