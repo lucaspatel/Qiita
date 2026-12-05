@@ -478,15 +478,18 @@
       values: (column: string) => model.map((m) => text(m.getValue(column)))
     };
   });
-  /** Select one cell by its index in `rows` and its column, and scroll to it. False
-   *  when a filter hides its row. */
+  /** Select one cell by its index in `rows` and its column, scroll to it, and take the
+   *  keyboard focus, so what is typed next goes into it. False when a filter hides its row. */
   export function focusCell(row: number, column: string): boolean {
     const r = rows[row];
     if (!r) return false;
     const i = model.findIndex((m) => m.id === rowIds()[row]);
     const j = leaf.findIndex((c) => c.id === column);
     if (i < 0 || j < 0) return false;
-    if (canSelect) table.setFocusedCell(model[i].id, leaf[j].id);
+    if (canSelect) {
+      table.setFocusedCell(model[i].id, leaf[j].id);
+      scrollEl?.focus({ preventScroll: true });
+    }
     reveal(i, j);
     return true;
   }

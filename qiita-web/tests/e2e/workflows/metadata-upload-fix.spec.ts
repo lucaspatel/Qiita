@@ -106,7 +106,6 @@ test("values that don't fit their field are marked on their cells and listed, ea
 });
 
 test("after picking a finding the user can type the fix straight into its cell", async ({ page, api }) => {
-  test.fail(true, 'the chip keeps the keyboard focus, so what the user types goes nowhere until they click the cell too');
   await openUploader(page, api);
   await load(page, tsv([{ sample_name: 'gut.1', ...HUMAN_STOOL, host_age: '3 months' }]));
   const list = await checked(page);
