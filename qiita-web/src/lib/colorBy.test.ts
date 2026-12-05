@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest';
 import type { MetaField } from './api';
-import { colorBy, fieldValue, MISSING_COLOR, natural, shapeBy, SHAPES } from './colorBy';
+import { colorBy, defaultColorVar, fieldValue, MISSING_COLOR, natural, shapeBy, SHAPES } from './colorBy';
 
 const field = (value: unknown): MetaField => ({ display_name: 'f', description: null, data_type: 'text', value }) as MetaField;
 
@@ -96,5 +96,22 @@ describe('shapeBy', () => {
   it('says when there are more categories than shapes', () => {
     const values = Object.fromEntries(Array.from({ length: SHAPES.length + 1 }, (_, i) => [`s${i}`, `v${i}`]));
     expect(shapeBy(values).repeats).toBe(true);
+  });
+});
+
+describe('defaultColorVar', () => {
+  const meta = (rows: Record<string, unknown>[]) =>
+    Object.fromEntries(rows.map((r, i) => [`s${i}`, Object.fromEntries(Object.entries(r).map(([k, v]) => [k, field(v)]))]));
+  it('prefers qiita_sample_type, but skips a variable with one value or one per sample', () => {
+    const m = meta([
+      { id: 'a', qiita_sample_type: 'feces', site: 'x' },
+      { id: 'b', qiita_sample_type: 'feces', site: 'y' },
+      { id: 'c', qiita_sample_type: null, site: 'x' }
+    ]);
+    expect(defaultColorVar(m, ['id', 'qiita_sample_type', 'site'])).toBe('site');
+    const typed = meta([{ id: 'a', qiita_sample_type: 'feces' }, { id: 'b', qiita_sample_type: 'saliva' }, { id: 'c', qiita_sample_type: 'feces' }]);
+    expect(defaultColorVar(typed, ['id', 'qiita_sample_type'])).toBe('qiita_sample_type');
+    expect(defaultColorVar(meta([{ id: 'a' }, { id: 'b' }]), ['id'])).toBe('id');
+    expect(defaultColorVar({}, [])).toBe('');
   });
 });

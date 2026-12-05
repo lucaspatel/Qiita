@@ -51,7 +51,7 @@
   import { workflowsFor } from '$lib/nodeWorkflows';
   import { dropEmptySamples, keepFeatures, type FeatureTable, type ReferenceHandle } from '$lib/featureTable';
   import ColorPanel from './ColorPanel.svelte';
-  import { colorBy, fieldValue, natural, shapeBy } from '$lib/colorBy';
+  import { colorBy, defaultColorVar, fieldValue, natural, shapeBy } from '$lib/colorBy';
   import { metadataFields } from '$lib/features/metadata/samples';
   import type { MetaField } from '$lib/api';
   import { studyMetadata } from '$lib/studyMetadata.svelte';
@@ -159,7 +159,6 @@
     setViews(key, [...(viewsFor[key] ?? []).filter((x) => viewId(x) !== id), view]);
     launch = { ...launch, [key]: null };
     selected = { ...selected, [key]: id };
-    if (!colorVar[key]) colorVar = { ...colorVar, [key]: 'qiita_sample_type' };
     if (from.table && !pcoaFor[id]) loadPcoa(id, from.table, key, view.taxonomy);
   }
 
@@ -584,8 +583,8 @@
     return shapeBy(Object.fromEntries(keys.map((k) => [k, fieldValue(m.byLabel[biosampleOf(k)]?.[v])])));
   }
 
-  // Settings restored from storage are checked once the metadata is in: a saved
-  // variable the study no longer has falls back to the default.
+  // Settings restored from storage are checked once the metadata is in: an unset
+  // color, or a saved variable the study no longer has, takes the default.
   $effect(() => {
     for (const g of groups) {
       const m = metaFor[g.prep_protocol];
@@ -593,8 +592,7 @@
       const vars = variablesOf(m.byLabel);
       const key = g.prep_protocol;
       const c = colorVar[key];
-      if (c && !vars.includes(c))
-        untrack(() => (colorVar = { ...colorVar, [key]: vars.includes('qiita_sample_type') ? 'qiita_sample_type' : (vars[0] ?? '') }));
+      if (!c || !vars.includes(c)) untrack(() => (colorVar = { ...colorVar, [key]: defaultColorVar(m.byLabel, vars) }));
       const sh = shapeVar[key];
       if (sh && !vars.includes(sh)) untrack(() => (shapeVar = { ...shapeVar, [key]: '' }));
     }
@@ -954,11 +952,6 @@
                   selected = { ...selected, [g.prep_protocol]: sel === p.node.id ? null : p.node.id };
                   const t = tableOf(g, p.node);
                   if (t && !pcoaFor[t.key]) loadPcoa(t.key, t.ref, g.prep_protocol, t.taxonomy);
-                  // A node with a plot (a feature table, or two counts) colors by metadata.
-                  if (t || valueChain(g, p.node).length >= 2) {
-                    if (!colorVar[g.prep_protocol])
-                      colorVar = { ...colorVar, [g.prep_protocol]: 'qiita_sample_type' };
-                  }
                 }}
               >
                 <span class="flex flex-1 flex-col items-center justify-center gap-0.5 px-2">
