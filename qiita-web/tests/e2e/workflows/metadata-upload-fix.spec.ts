@@ -370,7 +370,6 @@ test("a column named for a global field links to it; any other becomes the study
 });
 
 test('a numeric column with "NA" for a missing value is still created as a number', async ({ page, api }) => {
-  test.fail(true, '"NA" is not read as a missing value, so one NA makes a numeric column a text field, silently');
   const created: unknown[] = [];
   api.on('post', '/api/v1/study/{study_idx}/biosample-field', (ctx) => {
     created.push(ctx.body);

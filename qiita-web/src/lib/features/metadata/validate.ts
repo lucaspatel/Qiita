@@ -130,7 +130,7 @@ export function extensionFixes(input: MetameqInput, extended: Record<string, unk
 }
 
 /** `changes` plus each fixable problem's fix. A cell changed twice keeps its first
- *  `from`; a fix back to the stored value drops the change. */
+ *  `from`; a fix back to the stored value (but for surrounding spaces) drops the change. */
 export function withFixes(changes: Changes, problems: Problem[]): Changes {
   return withValues(
     changes,
@@ -151,7 +151,7 @@ function withValues(changes: Changes, writes: { row: number; column: string; val
   for (const w of writes) {
     const key = `${w.row}:${w.column}`;
     const from = changes.get(key)?.from ?? w.from;
-    if (w.value === from) next.delete(key);
+    if (w.value.trim() === from.trim()) next.delete(key);
     else next.set(key, { from, to: w.value, why: w.why });
   }
   return next;

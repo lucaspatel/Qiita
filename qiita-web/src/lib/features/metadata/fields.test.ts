@@ -11,7 +11,7 @@ describe('sniffType', () => {
     expect(sniffType(['7.1', '', 'not provided', 'missing: control sample', '-3'])).toBe('numeric');
   });
   it('reads anything else, or nothing at all, as text', () => {
-    expect(sniffType(['7.1', 'NA'])).toBe('text');
+    expect(sniffType(['7.1', 'high'])).toBe('text');
     expect(sniffType(['', 'not collected'])).toBe('text');
   });
 });

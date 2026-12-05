@@ -82,11 +82,11 @@ describe('sniffType, which types a new study field from its values', () => {
   it('reads a column of missing-value terms and blanks only as text: there is no number to go on', () => {
     expect(sniffType(['not collected', '', 'not provided'])).toBe('text');
   });
-  it.fails('reads the "NA" and "n/a" labs write for a missing number as missing, not as text', () => {
+  it('reads the "NA" and "n/a" labs write for a missing number as missing, not as text', () => {
     expect(sniffType(['22.5', 'NA', '23.1', 'n/a'])).toBe('numeric');
   });
   // JavaScript's Number() reads 0x1A as 26; the server's numeric field would refuse it.
-  it.fails('reads a hexadecimal-looking id as text, not as a number', () => {
+  it('reads a hexadecimal-looking id as text, not as a number', () => {
     expect(sniffType(['0x1A', '0x2B'])).toBe('text');
   });
 });
@@ -106,7 +106,7 @@ describe('edits that change nothing', () => {
     const once = withEdits(s, new Map(), [{ row: 0, column: 'host_age', value: '40' }]);
     expect(withEdits(s, once, [{ row: 0, column: 'host_age', value: '34' }]).size).toBe(0);
   });
-  it.fails('a value differing only by surrounding spaces is no change', () => {
+  it('a value differing only by surrounding spaces is no change', () => {
     expect(withEdits(s, new Map(), [{ row: 0, column: 'host_age', value: '34 ' }]).size).toBe(0);
   });
   it('a fix and then an edit keep the stored value as where the cell came from', () => {
