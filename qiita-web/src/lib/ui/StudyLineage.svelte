@@ -397,16 +397,21 @@
     }));
   }
 
-  /** One line under a node's label: a product says how many samples it holds;
-   *  a stage lists its non-zero states. */
-  function summary(n: LineageNode): string {
-    if (n.kind === 'product') {
-      const k = n.counts.completed ?? 0;
-      return `${k} sample${k === 1 ? '' : 's'}`;
-    }
-    return STATE_ORDER.filter((s) => n.counts[s])
-      .map((s) => `${n.counts[s]} ${s.replace('_', ' ')}`)
+  /** The split a node's bar draws, for its hover: the three states a tech acts on
+   *  always, any other only when some sample is in it. */
+  const ALWAYS: LineageState[] = ['completed', 'failed', 'not_started'];
+  const split = (n: LineageNode) =>
+    STATE_ORDER.filter((s) => n.counts[s] || (n.kind !== 'product' && ALWAYS.includes(s)))
+      .map((s) => `${stateLabel(s)} ${(n.counts[s] ?? 0).toLocaleString()}`)
       .join(' · ');
+
+  /** The node's second line: a view's reference, a table's sample count; none for a
+   *  stage, whose bar carries its counts. */
+  function subline(n: LineageNode): string {
+    if (isViewId(n.id)) return n.detail ?? '';
+    if (n.kind !== 'product') return '';
+    const k = n.counts.completed ?? 0;
+    return `${k.toLocaleString()} sample${k === 1 ? '' : 's'}`;
   }
 
   /** The nodes from a root down to `n` (inclusive) that measure a per-sample
@@ -921,9 +926,8 @@
                     {y1}
                     {x2}
                     {y2}
-                    stroke={edgeHover?.key === key ? '#0f766e' : isViewId(b.node.id) ? '#c4b5fd' : '#9ca3af'}
+                    stroke={edgeHover?.key === key ? '#0f766e' : '#9ca3af'}
                     stroke-width={edgeHover?.key === key ? 2.5 : 1.5}
-                    stroke-dasharray={isViewId(b.node.id) ? '4 3' : undefined}
                     marker-end="url(#lin-arrow-{g.prep_protocol})"
                   />
                   {#if action}
@@ -952,7 +956,7 @@
                   y1={y(l.from.r) + NODE_H / 2}
                   x2={x(l.c)}
                   y2={y(l.r) + NODE_H / 2}
-                  stroke={launch[g.prep_protocol]?.from === l.from.node.id ? '#0f766e' : '#cbd5e1'}
+                  stroke="#cbd5e1"
                   stroke-width="1.5"
                   stroke-dasharray="4 3"
                   marker-end="url(#lin-arrow-{g.prep_protocol})"
@@ -961,18 +965,16 @@
             </svg>
 
             {#each L.placed as p (p.node.id)}
-              {@const isProduct = p.node.kind === 'product'}
               {@const isView = isViewId(p.node.id)}
-              <!-- Solid: stored on the server (a feature table tinted teal). Dashed
-                   violet: computed in this browser. Faded: superseded. -->
+              <!-- One style for every node: a ring marks the selection, a superseded
+                   one is faded, and one computed in this browser has a dashed edge. -->
               <button
-                class="absolute flex flex-col overflow-hidden rounded-lg border text-center transition {isView
-                  ? 'border-dashed border-violet-300 bg-violet-50/40 hover:border-violet-400'
-                  : isProduct
-                    ? 'border-teal-300 bg-teal-50/40 hover:border-teal-400'
-                    : 'border-gray-200 bg-white hover:border-gray-300'} {sel === p.node.id
-                  ? 'ring-2 ring-teal-500'
-                  : ''} {p.node.superseded ? 'opacity-50 hover:opacity-100' : ''}"
+                class="absolute flex flex-col overflow-hidden rounded-lg border bg-white text-center transition {isView
+                  ? 'border-dashed border-gray-300 hover:border-gray-400'
+                  : 'border-gray-200 hover:border-gray-300'} {sel === p.node.id ? 'ring-2 ring-teal-500' : ''} {p.node
+                  .superseded
+                  ? 'opacity-50 hover:opacity-100'
+                  : ''}"
                 style="left:{x(p.c)}px;top:{y(p.r)}px;width:{NODE_W}px;height:{NODE_H}px"
                 title={p.node.superseded
                   ? `Superseded: ${p.node.superseded}`
@@ -987,11 +989,11 @@
               >
                 <span class="flex flex-1 flex-col items-center justify-center gap-0.5 px-2">
                   <span class="text-sm leading-tight font-medium text-gray-900">{p.node.label}</span>
-                  <span class="text-[11px] leading-tight text-gray-500"
-                    >{isView ? (p.node.detail ?? '') : summary(p.node)}</span
-                  >
+                  {#if subline(p.node)}
+                    <span class="text-[11px] leading-tight text-gray-500">{subline(p.node)}</span>
+                  {/if}
                 </span>
-                <div class="flex h-1.5 w-full bg-gray-100">
+                <div class="flex h-1 w-full bg-gray-100" title={split(p.node)}>
                   {#each segments(p.node) as seg (seg.state)}<div class={seg.cls} style="width:{seg.pct}%"></div>{/each}
                 </div>
               </button>
@@ -999,9 +1001,9 @@
             {#each L.launchers as l (l.from.node.id)}
               {@const open = launch[g.prep_protocol]?.from === l.from.node.id}
               <button
-                class="absolute flex items-center justify-center gap-1.5 rounded-lg border border-dashed text-sm font-medium transition {open
-                  ? 'border-teal-500 bg-teal-50 text-teal-800 ring-1 ring-teal-500'
-                  : 'border-gray-300 bg-white/60 text-gray-500 hover:border-teal-400 hover:text-teal-700'}"
+                class="absolute flex items-center justify-center gap-1.5 rounded-lg border border-dashed border-gray-300 bg-white text-sm font-medium transition {open
+                  ? 'text-gray-800 ring-2 ring-teal-500'
+                  : 'text-gray-500 hover:border-gray-400 hover:text-gray-800'}"
                 style="left:{x(l.c)}px;top:{y(l.r)}px;width:{NODE_W}px;height:{NODE_H}px"
                 aria-expanded={open}
                 onclick={() =>
@@ -1036,18 +1038,6 @@
               </div>
             {/if}
           </div>
-          <!-- Only the conventions this graph uses; a stored node is the default. -->
-          {#if g.nodes.some((n) => isViewId(n.id) || n.superseded)}
-            <p class="mt-3 flex flex-wrap items-center gap-x-4 gap-y-1 text-[11px] text-gray-500">
-              <span class="flex items-center gap-1.5"><span class="inline-block h-3 w-4 rounded-sm border border-gray-300 bg-white"></span>Stored</span>
-              {#if g.nodes.some((n) => isViewId(n.id))}
-                <span class="flex items-center gap-1.5"><span class="inline-block h-3 w-4 rounded-sm border border-dashed border-violet-400 bg-violet-50"></span>In this browser only</span>
-              {/if}
-              {#if g.nodes.some((n) => n.superseded)}
-                <span class="flex items-center gap-1.5"><span class="inline-block h-3 w-4 rounded-sm border border-gray-300 bg-white opacity-50"></span>Superseded</span>
-              {/if}
-            </p>
-          {/if}
         </div>
 
         {#if launched(g)}
