@@ -892,13 +892,9 @@
                     {y1}
                     {x2}
                     {y2}
-                    stroke={edgeHover?.key === key
-                      ? '#0f766e'
-                      : b.node.kind === 'product'
-                        ? '#cbd5e1'
-                        : '#9ca3af'}
+                    stroke={edgeHover?.key === key ? '#0f766e' : isViewId(b.node.id) ? '#c4b5fd' : '#9ca3af'}
                     stroke-width={edgeHover?.key === key ? 2.5 : 1.5}
-                    stroke-dasharray={b.node.kind === 'product' ? '4 3' : undefined}
+                    stroke-dasharray={isViewId(b.node.id) ? '4 3' : undefined}
                     marker-end="url(#lin-arrow-{g.prep_protocol})"
                   />
                   {#if action}
@@ -938,18 +934,22 @@
             {#each L.placed as p (p.node.id)}
               {@const isProduct = p.node.kind === 'product'}
               {@const isView = isViewId(p.node.id)}
+              <!-- Solid: stored on the server (a feature table tinted teal). Dashed
+                   violet: computed in this browser. Faded: superseded. -->
               <button
                 class="absolute flex flex-col overflow-hidden rounded-lg border text-center transition {isView
-                  ? `border-dashed bg-white/50 opacity-80 hover:opacity-100 ${sel === p.node.id ? 'border-violet-500 ring-1 ring-violet-400' : 'border-violet-300 hover:border-violet-400'}`
-                  : sel === p.node.id
-                    ? 'border-teal-500 ring-1 ring-teal-500'
-                    : isProduct
-                      ? 'border-dashed border-teal-300 bg-teal-50/40 hover:border-teal-400'
-                      : 'border-gray-200 bg-white hover:border-gray-300'} {p.node.superseded
-                  ? 'border-dashed opacity-50 hover:opacity-100'
-                  : ''}"
+                  ? 'border-dashed border-violet-300 bg-violet-50/40 hover:border-violet-400'
+                  : isProduct
+                    ? 'border-teal-300 bg-teal-50/40 hover:border-teal-400'
+                    : 'border-gray-200 bg-white hover:border-gray-300'} {sel === p.node.id
+                  ? 'ring-2 ring-teal-500'
+                  : ''} {p.node.superseded ? 'opacity-50 hover:opacity-100' : ''}"
                 style="left:{x(p.c)}px;top:{y(p.r)}px;width:{NODE_W}px;height:{NODE_H}px"
-                title={p.node.superseded ? `Superseded: ${p.node.superseded}` : undefined}
+                title={p.node.superseded
+                  ? `Superseded: ${p.node.superseded}`
+                  : isView
+                    ? 'Computed in this browser; not stored'
+                    : undefined}
                 onclick={() => {
                   selected = { ...selected, [g.prep_protocol]: sel === p.node.id ? null : p.node.id };
                   const t = tableOf(g, p.node);
@@ -1012,6 +1012,18 @@
               </div>
             {/if}
           </div>
+          <!-- Only the conventions this graph uses; a stored node is the default. -->
+          {#if g.nodes.some((n) => isViewId(n.id) || n.superseded)}
+            <p class="mt-3 flex flex-wrap items-center gap-x-4 gap-y-1 text-[11px] text-gray-500">
+              <span class="flex items-center gap-1.5"><span class="inline-block h-3 w-4 rounded-sm border border-gray-300 bg-white"></span>Stored</span>
+              {#if g.nodes.some((n) => isViewId(n.id))}
+                <span class="flex items-center gap-1.5"><span class="inline-block h-3 w-4 rounded-sm border border-dashed border-violet-400 bg-violet-50"></span>In this browser only</span>
+              {/if}
+              {#if g.nodes.some((n) => n.superseded)}
+                <span class="flex items-center gap-1.5"><span class="inline-block h-3 w-4 rounded-sm border border-gray-300 bg-white opacity-50"></span>Superseded</span>
+              {/if}
+            </p>
+          {/if}
         </div>
 
         {#if launched(g)}
