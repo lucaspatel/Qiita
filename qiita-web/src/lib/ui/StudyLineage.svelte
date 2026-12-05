@@ -36,7 +36,7 @@
   import { CHECK } from './styles';
   import Grid from './grid/Grid.svelte';
   import { untrack } from 'svelte';
-  import { labelHeader } from '$lib/features/metadata/samples';
+  import { labelHeader, sampleIdentity } from '$lib/features/metadata/samples';
   import ValueScatter from './ValueScatter.svelte';
   import PcoaPlot from './PcoaPlot.svelte';
   import SpikeIn from './SpikeIn.svelte';
@@ -418,9 +418,20 @@
       .sort((a, b) => depth(a.id) - depth(b.id));
   }
 
+  // The lab's own name for a sample, beside its public one, so a tech finds it.
+  const sampleName = (biosampleIdx: number) => {
+    const b = studyMetadata.studyIdx === studyIdx ? studyMetadata.byIdx.get(biosampleIdx) : undefined;
+    return b ? sampleIdentity(b, 'sample_name') : '';
+  };
+  const hasNames = (g: LineageGroup) => g.samples.some((s) => sampleName(s.biosample_idx));
+  // A group spread over pools names each sample's: one biosample can be in two.
+  const multiPool = (g: LineageGroup) => new Set(g.samples.map((s) => s.sequenced_pool_idx)).size > 1;
+
   function detailColumns(g: LineageGroup, n: LineageNode) {
     return [
       { key: 'sample', label: labelHeader(g.samples.map((s) => s.label_source)) },
+      ...(hasNames(g) ? [{ key: 'name', label: 'Sample name' }] : []),
+      ...(multiPool(g) ? [{ key: 'pool', label: 'Pool' }] : []),
       ...valueChain(g, n).map((v) => ({ key: `v:${v.id}`, label: v.value_label! })),
       ...statColumns(n)
     ];
@@ -650,6 +661,9 @@
       .map((s) => ({
         __idx: s.prep_sample_idx,
         sample: s.label,
+        name: sampleName(s.biosample_idx),
+        pool: s.sequenced_pool_idx,
+        __run: s.sequencing_run_idx,
         ...Object.fromEntries(chain.map((v) => [`v:${v.id}`, s.cells[v.id]?.value ?? '—'])),
         ...nodeStats(n, s, run),
         __state: s.cells[n.id]?.state ?? 'not_started',
@@ -1209,6 +1223,10 @@
                 table={pc.table}
                 idHeader={labelHeader(g.samples.map((s) => s.label_source))}
                 name={`${studyHandle}.${g.prep_protocol}`}
+                nameOf={(b) => {
+                  const s = g.samples.find((x) => x.label === b);
+                  return s ? sampleName(s.biosample_idx) : '';
+                }}
                 bind:visibleLabels={
                   () => (visible[g.prep_protocol] ?? []).map((r) => String(r.sample)),
                   (v) => untrack(() => (visible = { ...visible, [g.prep_protocol]: v.map((l) => ({ sample: l })) }))
@@ -1263,8 +1281,17 @@
                 >
               {/if}
             {/snippet}
+            {#snippet poolCell(r: Record<string, unknown>)}
+              {#if r.pool != null && r.__run != null}
+                <TextLink href="/sequencing/pool/{r.__run}/{r.pool}" class="font-normal">#{r.pool}</TextLink>
+              {:else}—{/if}
+            {/snippet}
             <Grid
-              columns={detailColumns(g, selNode).map((c) => ({ name: c.key, label: c.label, cell: c.key === 's:trace' ? traceCell : undefined }))}
+              columns={detailColumns(g, selNode).map((c) => ({
+                name: c.key,
+                label: c.label,
+                cell: c.key === 's:trace' ? traceCell : c.key === 'pool' ? poolCell : undefined
+              }))}
               rows={detailRows(g, selNode)}
               pageSize={25}
               pinFirst

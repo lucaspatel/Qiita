@@ -16,12 +16,15 @@
     table,
     idHeader,
     name,
+    nameOf = () => '',
     visibleLabels = $bindable([])
   }: {
     table: FeatureTable;
     idHeader: string;
     /** The downloaded BIOM's id and file name. */
     name: string;
+    /** A biosample's lab sample name, shown beside it and matched by the filter. */
+    nameOf?: (biosample: string) => string;
     /** Out: the samples passing the filter, for a companion plot. */
     visibleLabels?: string[];
   } = $props();
@@ -42,8 +45,13 @@
     return { bySample, order };
   });
 
-  type SampleRow = { name: string; s: number; biosample: string };
-  const rows = $derived<SampleRow[]>(table.samples.map((name, s) => ({ name, s, biosample: table.biosampleOf[name] ?? name })));
+  type SampleRow = { name: string; s: number; biosample: string; label: string };
+  const rows = $derived<SampleRow[]>(
+    table.samples.map((name, s) => {
+      const biosample = table.biosampleOf[name] ?? name;
+      return { name, s, biosample, label: nameOf(biosample) };
+    })
+  );
 
   const short = (f: number) => {
     const taxon = table.taxonomyOf.get(table.features[f])?.split(';').at(-1);
@@ -63,7 +71,7 @@
   });
 
   const columns = $derived<Col<SampleRow>[]>([
-    { name: 'sample', label: idHeader, width: ID_W, mono: true, value: (r) => (r.name === r.biosample ? r.biosample : `${r.biosample} ${r.name}`), cell: sampleCell },
+    { name: 'sample', label: idHeader, width: ID_W, mono: true, value: (r) => [r.biosample, r.name === r.biosample ? '' : r.name, r.label].filter(Boolean).join(' '), cell: sampleCell },
     ...shownFeatures.map(
       (f): Col<SampleRow> => ({
         name: String(f),
@@ -87,7 +95,11 @@
 </script>
 
 {#snippet sampleCell(r: SampleRow)}
-  {r.biosample}{#if r.name !== r.biosample}<span class="ml-1.5 text-gray-400">{r.name}</span>{/if}
+  <span title={r.label || undefined}
+    >{r.biosample}{#if r.name !== r.biosample}<span class="ml-1.5 text-gray-400">{r.name}</span>{/if}{#if r.label}<span
+        class="ml-1.5 font-sans text-gray-500">{r.label}</span
+      >{/if}</span
+  >
 {/snippet}
 
 {#snippet featureFilter()}
