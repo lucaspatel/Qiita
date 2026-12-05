@@ -567,3 +567,18 @@ test('a link whose pool isn’t on its run says so, and Close leaves', async ({ 
   await expect(dialog).toBeHidden();
   await expect(page).toHaveURL(/\/workflows$/);
 });
+
+test('the dialog opens at its size while access is checked; only Load waits for it', async ({ page, api }) => {
+  stubStudy(api);
+  const { gate, release } = held();
+  api.on('get', '/api/v1/auth/whoami', async () => {
+    await gate;
+    return { kind: 'human' as const, principal_idx: 1, email: 't@example.org', system_role: 'wet_lab_admin', scopes: [], profile_complete: true };
+  });
+  await page.goto('/workflows?load=run');
+  const dialog = page.getByRole('dialog', { name: 'Load a run' });
+  await expect(dialog.getByText('Drop the pre-prep sheet')).toBeVisible();
+  release();
+  // The token lacks the scopes: said once the check answers, in place of the form.
+  await expect(dialog.getByText(/^Your sign-in token is missing/)).toBeVisible();
+});

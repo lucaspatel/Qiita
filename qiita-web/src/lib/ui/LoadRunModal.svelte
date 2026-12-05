@@ -71,8 +71,10 @@
     if (!auth.isSet) return;
     api.whoami().then((r) => (me = r.ok ? (r.data as Me) : 'unreachable'));
   });
+  // The form shows while access is checked (the page opening it already knows the
+  // role), so the dialog opens at its size; only Load waits for the check.
   const gate = $derived.by(() => {
-    if (me === null) return 'Checking your access…';
+    if (me === null) return '';
     if (me === 'unreachable') return 'Qiita can’t be reached. Try again in a minute.';
     if (!isAdminRole(me.system_role)) return 'Loading runs needs the wet-lab role. Ask a Qiita admin to grant it.';
     const missing = missingScopes(me.scopes);
@@ -454,7 +456,9 @@
   });
   const checking = $derived(roster.state === 'busy' || run.state === 'busy' || pool.state === 'busy' || !!busy);
   const ready = $derived(
-    !!read &&
+    !!me &&
+      me !== 'unreachable' &&
+      !!read &&
       roster.state === 'ok' &&
       run.state === 'ok' &&
       pool.state === 'ok' &&
@@ -738,7 +742,7 @@
   {#if !auth.isSet}
     <LoginPrompt what="load runs" />
   {:else if gate}
-    <Alert tone={me === null ? 'neutral' : 'warn'}>{gate}</Alert>
+    <Alert tone="warn">{gate}</Alert>
   {:else}
     <div class="space-y-6 text-sm">
       {#if tracked && track?.mismatch}
