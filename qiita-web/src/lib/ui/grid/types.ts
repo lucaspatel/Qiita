@@ -2,6 +2,13 @@ import type { Snippet } from 'svelte';
 
 /** One column of a Grid. `name` is the column's id and, without `value`, the row key
  *  its cells read. Everything else is optional. */
+/** A column's own right-click menu on its header: one choice per item, `checked`
+ *  marking the current one where the items are alternatives. */
+export type HeaderMenu = {
+  title?: string;
+  items: { label: string; checked?: boolean; disabled?: boolean; onselect: () => void }[];
+};
+
 export type Col<R = Record<string, unknown>> = {
   name: string;
   /** Header text; defaults to `name`. */
@@ -30,6 +37,8 @@ export type Col<R = Record<string, unknown>> = {
   /** More in the header, after the name (a control, or details shown on demand); it
    *  gets the column's name, so one snippet can serve many columns. */
   headerExtra?: Snippet<[string]>;
+  /** Right-clicking the header opens this menu (before an editable grid's own). */
+  headerMenu?: HeaderMenu;
   /** Not shown at first (the column menu can show it); still filters and searches. */
   hidden?: boolean;
   /** A study's own field ('local') reads a shade darker than a shared one. */
