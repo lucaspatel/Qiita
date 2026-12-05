@@ -104,6 +104,7 @@
     depths={points.map((p) => p.x)}
     value={depth}
     allowOff
+    offLabel="off"
     unit={xLabel.toLowerCase()}
     onCommit={(d) => {
       depth = d;
