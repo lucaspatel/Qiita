@@ -48,6 +48,7 @@
   <Menu
     bind:open
     width="w-96"
+    panelClass="max-sm:fixed max-sm:inset-x-6 max-sm:top-[4.5rem] max-sm:mt-0 max-sm:w-auto"
     class="flex"
     triggerClass="flex items-center rounded-r-md border-l border-teal-600 bg-teal-700 px-2 text-white hover:bg-teal-600"
   >
