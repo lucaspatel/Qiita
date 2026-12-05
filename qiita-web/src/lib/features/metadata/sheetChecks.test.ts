@@ -22,6 +22,29 @@ describe('sheetChecks', () => {
     expect(sheetChecks(metameqInput(s))).toEqual([]);
   });
 
+  it('does not count missing-value terms or empty cells as values in common', () => {
+    const NA = 'not applicable';
+    const s = sheet([
+      { control: NA, visit: NA, score: '', diet: 'Vegan', phase: 'vegan', tube: 'T1', copy: 'T1' },
+      { control: NA, visit: '', score: 'not provided', diet: 'missing: control sample', phase: 'not collected', tube: 'restricted access', copy: '' },
+      { control: '', visit: NA, score: NA, diet: 'Omnivore', phase: 'omnivore', tube: 'T2', copy: 'T2' },
+      { control: 'Not Provided', visit: NA, score: '3', diet: 'Vegan', phase: 'vegan', tube: 'T1', copy: 'T1' },
+      { control: NA, visit: 'Missing: lab stock', score: '3', diet: '', phase: '', tube: 'T3', copy: 'T3' }
+    ]);
+    // control/visit hold no value at all; score holds one; diet/phase and tube/copy share
+    // two or more once the missing cells are set aside.
+    expect(sheetChecks(metameqInput(s)).map((p) => p.message)).toEqual(['diet, phase: identical but for case', 'tube, copy: identical columns']);
+  });
+
+  it('keeps apart columns where one holds a value and the other is missing', () => {
+    const s = sheet([
+      { a: 'x', b: 'x' },
+      { a: 'y', b: 'y' },
+      { a: 'z', b: 'not provided' }
+    ]);
+    expect(sheetChecks(metameqInput(s))).toEqual([]);
+  });
+
   it('flags a PII-named column once, and PII-shaped values on their cells', () => {
     const s = sheet([
       { patient_name: 'x', contact: '(858) 534-2230', note: 'ok' },

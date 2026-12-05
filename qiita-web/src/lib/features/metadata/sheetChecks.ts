@@ -6,22 +6,29 @@
 
 import { piiName, piiPatterns } from '$lib/llm/profile';
 import type { Problem } from '$lib/table/model';
+import { isMissingTerm } from './fields';
 import { SAMPLE_NAME, type MetameqInput } from './validate';
 
 /** Rows two columns must both fill before they are compared. */
 const MIN_ROWS = 3;
 
+/** A value, not empty or a missing-value term: only these make two columns alike. */
+const real = (v: string) => !!v && !isMissingTerm(v.toLowerCase());
+
 export function sheetChecks(input: MetameqInput): Problem[] {
   const out: Problem[] = [];
   const cols = input.headers.map((h, c) => ({ h, values: input.rows.map((r) => (r[c] ?? '').trim()) })).filter((x) => x.h !== SAMPLE_NAME);
 
-  // Identical columns, or identical but for case: one is probably redundant.
-  const worth = cols.filter((x) => x.values.filter(Boolean).length >= MIN_ROWS && new Set(x.values).size >= 2);
+  // Identical columns, or identical but for case: one is probably redundant. Only real
+  // values count: rows both leave missing are skipped, and each column needs two.
+  const worth = cols.filter((x) => new Set(x.values.filter(real)).size >= 2);
   for (let i = 0; i < worth.length; i++)
     for (let j = i + 1; j < worth.length; j++) {
       const [a, b] = [worth[i], worth[j]];
-      if (a.values.every((v, r) => v === b.values[r])) out.push({ level: 'warning', message: `${a.h}, ${b.h}: identical columns` });
-      else if (a.values.every((v, r) => v.toLowerCase() === b.values[r].toLowerCase()))
+      const pairs = a.values.map((v, r) => [v, b.values[r]]).filter(([x, y]) => real(x) || real(y));
+      if (pairs.length < MIN_ROWS) continue;
+      if (pairs.every(([x, y]) => x === y)) out.push({ level: 'warning', message: `${a.h}, ${b.h}: identical columns` });
+      else if (pairs.every(([x, y]) => x.toLowerCase() === y.toLowerCase()))
         out.push({ level: 'warning', message: `${a.h}, ${b.h}: identical but for case` });
     }
 
