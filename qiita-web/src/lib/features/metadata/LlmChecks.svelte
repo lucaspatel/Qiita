@@ -24,7 +24,7 @@
         : [`${r.findings} found`, r.cached && `${r.cached} cached`, r.dropped.length && `${r.dropped.length} dropped`].filter(Boolean).join(' · ');
 </script>
 
-<span class="flex items-center gap-1.5 text-xs text-violet-700" aria-label="AI checks">
+<span class="flex items-center gap-1.5 text-xs text-gray-500" aria-label="AI checks">
   {#if running}
     <Spinner inline label="AI checking" /><span>AI checking…</span>
   {:else if reports.length}

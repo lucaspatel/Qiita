@@ -39,7 +39,6 @@
   } = $props();
 
   const FIX_VARIANT = { auto: 'primary', suggested: 'outline', llm: 'outline' } as const;
-  const FIX_CLASS = { auto: '', suggested: '', llm: 'text-violet-700 ring-violet-600/30 hover:bg-violet-50' } as const;
 
   const SHOWN = 8; // chips, or fix lines, shown per group before "+N more"
   type Run = { key: string; items: Problem[] };
@@ -138,7 +137,7 @@
           <span class="min-w-0 text-gray-700">
             {#if g.ai}<button
                 type="button"
-                class="mr-1 rounded bg-violet-50 px-1 text-[10px] font-medium text-violet-700 ring-1 ring-violet-600/20 ring-inset hover:bg-violet-100"
+                class="mr-1 rounded bg-gray-50 px-1 text-[10px] font-medium text-gray-600 ring-1 ring-gray-500/20 ring-inset hover:bg-gray-100"
                 title="AI suggestion · {Math.round(g.ai.confidence * 100)}% · {g.ai.reason}"
                 onclick={() => onai?.(g.ai!.check)}>AI</button
               >{/if}{#if g.column}<span class="font-mono text-gray-900">{g.column}</span>&nbsp;·&nbsp;{/if}{g.message}
@@ -159,14 +158,13 @@
                     {#if run}{quote(p.at!.value)} → <span class="text-gray-900">{quote(f.value)}</span>{/if}
                   </span>
                   <span class="flex items-center gap-1.5">
-                    <Button size="xs" variant="outline" class={FIX_CLASS[f.source]} title={f.label} onclick={() => onfix?.([p])}
+                    <Button size="xs" variant="outline" title={f.label} onclick={() => onfix?.([p])}
                       >Apply</Button
                     >
                     {#if run && run.items.length > 1}
                       <Button
                         size="xs"
                         variant={FIX_VARIANT[f.source]}
-                        class={FIX_CLASS[f.source]}
                         title="{f.label} · all {run.items.length}"
                         onclick={() => onfix?.(run.items)}>Apply to {run.items.length}</Button
                       >
