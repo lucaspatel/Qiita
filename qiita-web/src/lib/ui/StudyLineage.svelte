@@ -8,6 +8,7 @@
     ASSEMBLY_STATS,
     assemblyStats,
     buildLineage,
+    canRerun,
     liveOnly,
     MASK_STATS,
     type AssemblyStat,
@@ -119,6 +120,7 @@
   }
 
   function openLauncher(g: LineageGroup, node: LineageNode) {
+    rerunOf = { ...rerunOf, [g.prep_protocol]: null };
     const ws = workflowsFor(node, g);
     const wf = ws.find((w) => w.form) ?? ws[0];
     launch = { ...launch, [g.prep_protocol]: { from: node.id, workflow: wf.id } };
@@ -187,35 +189,50 @@
     chosen = { ...chosen, [g.prep_protocol]: [...cur] };
   }
 
-  // A sample whose reads failed carries the ticket that failed them; re-running it
-  // re-fetches what is missing.
-  let retryFor = $state<Record<string, { busy: boolean; text: string; ok: boolean } | null>>({});
+  // Re-run (see `canRerun`): picks the failed samples of a node and re-drives their
+  // tickets.
+  let rerunOf = $state<Record<string, string | null>>({});
+  let rerunResult = $state<Record<string, { busy: boolean; text: string; ok: boolean } | null>>({});
+  const visibleTickets = $derived(new Set([...(inputs?.poolTickets.values() ?? [])].flat().map((t) => t.work_ticket_idx)));
 
-  async function retryFailedReads(g: LineageGroup, node: LineageNode) {
+  const rerunnable = (s: LineageSample, node: LineageNode) => canRerun(s, node, visibleTickets);
+
+  function startRerun(g: LineageGroup, node: LineageNode) {
     const key = g.prep_protocol;
+    launch = { ...launch, [key]: null };
+    rerunOf = { ...rerunOf, [key]: node.id };
+    rerunResult = { ...rerunResult, [key]: null };
+    chosen = { ...chosen, [key]: g.samples.filter((x) => rerunnable(x, node)?.ok).map((x) => x.prep_sample_idx) };
+  }
+
+  async function rerun(g: LineageGroup, node: LineageNode) {
+    const key = g.prep_protocol;
+    const pick = new Set(chosen[key] ?? []);
     const tickets = [
-      ...new Set(g.samples.flatMap((s) => (s.cells[node.id]?.state === 'failed' ? [s.cells[node.id].ticket] : [])))
+      ...new Set(
+        g.samples.flatMap((x) => {
+          const r = pick.has(x.prep_sample_idx) ? rerunnable(x, node) : null;
+          return r?.ok ? [r.ticket] : [];
+        })
+      )
     ];
-    retryFor = { ...retryFor, [key]: { busy: true, text: '', ok: true } };
+    rerunResult = { ...rerunResult, [key]: { busy: true, text: '', ok: true } };
     const done: string[] = [];
     const failed: string[] = [];
     for (const t of tickets) {
-      if (t == null) {
-        failed.push('a failed sample names no ticket');
-        continue;
-      }
       const r = await api.runWorkTicket(t);
       if (r.ok) done.push(`#${t}`);
       else failed.push(`#${t}: ${r.detail}`);
     }
-    retryFor = {
-      ...retryFor,
+    rerunResult = {
+      ...rerunResult,
       [key]: {
         busy: false,
         ok: failed.length === 0,
-        text: [done.length ? `restarted ${done.join(', ')}` : '', ...failed].filter(Boolean).join('; ')
+        text: [done.length ? `Restarted ${done.join(', ')}` : '', ...failed].filter(Boolean).join('; ')
       }
     };
+    rerunOf = { ...rerunOf, [key]: null };
     if (done.length) load(studyIdx);
   }
   let loadedFor = -1;
@@ -343,7 +360,6 @@
     'pending',
     'failed',
     'invalidated',
-    'no_data',
     'not_started'
   ];
   const STATE_BAR: Record<LineageState, string> = {
@@ -352,8 +368,7 @@
     pending: 'bg-amber-400',
     failed: 'bg-red-500',
     invalidated: 'bg-red-300',
-    no_data: 'bg-gray-400',
-    not_started: 'bg-gray-200'
+    not_started: 'bg-gray-300'
   };
   const STATE_TONE: Record<LineageState, BadgeTone> = {
     completed: 'green',
@@ -361,10 +376,9 @@
     pending: 'amber',
     failed: 'red',
     invalidated: 'red',
-    no_data: 'gray',
     not_started: 'gray'
   };
-  // `no_data` -> "No data" (CSS `capitalize` would make it "No Data").
+  // `not_started` -> "Not started" (CSS `capitalize` would make it "Not Started").
   const stateLabel = (s: string) => s.charAt(0).toUpperCase() + s.slice(1).replace('_', ' ');
   // A banner between the plots and the samples table: its edge is on top.
   const EDGE = 'border-t border-b-0';
@@ -434,7 +448,9 @@
       ...(hasNames(g) ? [{ key: 'name', label: 'Sample name' }] : []),
       ...(multiPool(g) ? [{ key: 'pool', label: 'Pool' }] : []),
       ...valueChain(g, n).map((v) => ({ key: `v:${v.id}`, label: v.value_label! })),
-      ...statColumns(n)
+      ...statColumns(n),
+      // Why a completed step yielded nothing ("0 reads after demux"), and the like.
+      ...(g.samples.some((s) => s.cells[n.id]?.note) ? [{ key: 'note', label: 'Detail' }] : [])
     ];
   }
 
@@ -668,7 +684,7 @@
         ...Object.fromEntries(chain.map((v) => [`v:${v.id}`, s.cells[v.id]?.value ?? '—'])),
         ...nodeStats(n, s, run),
         __state: s.cells[n.id]?.state ?? 'not_started',
-        __note: s.cells[n.id]?.note ?? '',
+        note: s.cells[n.id]?.note ?? '',
         __ticket: s.cells[n.id]?.ticket ?? null
       }));
   }
@@ -1234,15 +1250,23 @@
                 }
               />
             {:else}
-            {@const picking =
-              launched(g)?.node.id === selNode.id && launched(g)!.workflow?.takes
-                ? { takes: launched(g)!.workflow!.takes! }
+            {@const rerunning = rerunOf[g.prep_protocol] === selNode.id}
+            {@const picking = rerunning
+              ? {
+                  takes: (s: LineageSample, n: LineageNode) => !!rerunnable(s, n)?.ok,
+                  why: (s: LineageSample, n: LineageNode) => {
+                    const r = rerunnable(s, n);
+                    return r && !r.ok ? r.why : '';
+                  }
+                }
+              : launched(g)?.node.id === selNode.id && launched(g)!.workflow?.takes
+                ? { takes: launched(g)!.workflow!.takes!, why: () => '' }
                 : null}
-            {@const failedReads =
-              selNode.kind === 'reads' && !picking
-                ? g.samples.filter((s) => s.cells[selNode.id]?.state === 'failed').length
-                : 0}
-            {@const retry = retryFor[g.prep_protocol]}
+            <!-- What a re-run could take here, and, when none, the commonest reason. -->
+            {@const candidates = g.samples.map((s) => rerunnable(s, selNode)).filter((r) => r != null)}
+            {@const rerunOk = candidates.filter((r) => r.ok).length}
+            {@const rerunWhy = rerunOk ? '' : (candidates.find((r) => !r.ok) as { why: string } | undefined)?.why ?? ''}
+            {@const result = rerunResult[g.prep_protocol]}
             {@const conf = settingsOf(selNode.params)}
             {#if selNode.superseded}
               <Alert tone="warn" variant="banner" class={EDGE}>Superseded: {selNode.superseded}</Alert>
@@ -1254,20 +1278,19 @@
                   : ''}
               </Alert>
             {/if}
-            {#if failedReads || retry?.text}
-              <Alert tone={failedReads ? 'error' : retry?.ok ? 'success' : 'warn'} variant="banner" class={sc ? 'border-y-0' : EDGE}>
+            {#if rerunning}
+              {@const n = (chosen[g.prep_protocol] ?? []).length}
+              <Alert tone="info" variant="banner" class={sc ? 'border-y-0' : EDGE}>
                 {#snippet actions()}
-                  {#if failedReads}
-                    <Button size="xs" disabled={retry?.busy} onclick={() => retryFailedReads(g, selNode)}
-                      >{retry?.busy ? 'Retrying…' : 'Retry failed'}</Button
-                    >
-                  {/if}
+                  <Button size="xs" onclick={() => (rerunOf = { ...rerunOf, [g.prep_protocol]: null })}>Cancel</Button>
+                  <Button size="xs" variant="primary" disabled={!n || result?.busy} onclick={() => rerun(g, selNode)}
+                    >{result?.busy ? 'Re-running…' : `Re-run ${n}`}</Button
+                  >
                 {/snippet}
-                {#if failedReads}{failedReads} sample{failedReads === 1 ? '' : 's'} failed to produce reads.{/if}
-                {#if retry?.text}
-                  <span class="text-xs {retry.ok ? 'text-teal-700' : 'text-amber-800'}">{retry.text}</span>
-                {/if}
+                Pick the failed samples to re-run; each re-runs its ticket.
               </Alert>
+            {:else if result?.text}
+              <Alert tone={result.ok ? 'success' : 'error'} variant="banner" class={sc ? 'border-y-0' : EDGE}>{result.text}</Alert>
             {/if}
             {#snippet traceCell(r: Record<string, unknown>)}
               {@const on = traced[g.prep_protocol] === r.__idx}
@@ -1308,6 +1331,12 @@
               }
             >
               {#snippet toolbar()}
+                {#if candidates.length && !picking}
+                  <Button size="xs" disabled={!rerunOk} title={rerunWhy || undefined} onclick={() => startRerun(g, selNode)}
+                    >Re-run…</Button
+                  >
+                  {#if rerunWhy}<span class="text-xs text-gray-400">{rerunWhy}</span>{/if}
+                {/if}
                 {#if conf.length}
                   <button
                     type="button"
@@ -1355,7 +1384,7 @@
                       disabled={takeable.length === 0}
                       onchange={(e) => toggleChosen(g, takeable, e.currentTarget.checked)}
                     />
-                    Run
+                    {rerunning ? 'Re-run' : 'Run'}
                   </label>
                 {:else}
                   Status
@@ -1366,7 +1395,8 @@
                 {#if picking}
                   {@const sample = g.samples.find((s) => s.prep_sample_idx === r.__idx)}
                   {@const can = !!sample && picking.takes(sample, selNode)}
-                  <label class="flex items-center gap-2" title={can ? '' : `Can't run: ${stateLabel(st)}`}>
+                  {@const why = !can && sample ? picking.why(sample, selNode) || stateLabel(st) : ''}
+                  <label class="flex items-center gap-2" title={why || undefined}>
                     <input
                       type="checkbox"
                       class={cn(CHECK, 'disabled:opacity-40')}
@@ -1374,12 +1404,11 @@
                       checked={can && (chosen[g.prep_protocol] ?? []).includes(Number(r.__idx))}
                       onchange={(e) => toggleChosen(g, [Number(r.__idx)], e.currentTarget.checked)}
                     />
-                    {#if !can}<span class="text-xs text-gray-400">{stateLabel(st)}</span>{/if}
+                    {#if !can}<span class="text-xs text-gray-400">{why}</span>{/if}
                   </label>
                 {:else}
                   <span class="flex items-center gap-2 whitespace-nowrap">
                     <Badge tone={STATE_TONE[st] ?? 'gray'}>{stateLabel(st)}</Badge>
-                    {#if r.__note}<span class="text-xs text-gray-500">{r.__note}</span>{/if}
                     {#if r.__ticket != null}
                       <TextLink href="/tickets/{r.__ticket}" class="text-xs font-normal">#{r.__ticket}</TextLink>
                     {/if}

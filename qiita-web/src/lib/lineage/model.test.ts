@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { assemblyStats, buildLineage, liveOnly, READS_NODE, tableKey, tableRef, type LineageInputs, type PoolTicket } from './model';
+import { assemblyStats, buildLineage, canRerun, liveOnly, READS_NODE, tableKey, tableRef, type LineageInputs, type PoolTicket } from './model';
 import type { Processing } from './sources';
 
 const amplicon = { processing_idx: 5, workflow: 'amplicon', version: '1.1.0', status: 'active', params: { trim: 150, nested: { a: 1 } } } as unknown as Processing;
@@ -75,7 +75,9 @@ describe('buildLineage', () => {
   it("explains a sample's missing reads by its pool's demux, when readable", () => {
     const g = group(buildLineage(inputs()), 'rapid_16s');
     const reads = g.nodes.find((n) => n.id === READS_NODE)!;
-    expect(reads.counts).toEqual({ completed: 2, no_data: 1 });
+    // A finished demux that gave it nothing: completed, with 0 reads.
+    expect(reads.counts).toEqual({ completed: 3 });
+    expect(g.samples.find((s) => s.label === 'QB13')!.cells[READS_NODE]).toEqual({ state: 'completed', value: 0, note: '0 reads after demux' });
     // Alone in its pool, with no demux state or ticket to read: unknown.
     const base = inputs();
     const alone = group(buildLineage({ ...base, samples: [base.samples[2]], demux: new Map() }), 'rapid_16s');
@@ -89,14 +91,14 @@ describe('buildLineage', () => {
         (s) => s.label === 'QB13'
       )!.cells[READS_NODE];
     // Its pool-mates' reads landed: the demux gave it none.
-    expect(at({})).toEqual({ state: 'no_data', value: null, note: 'No reads after demux' });
+    expect(at({})).toEqual({ state: 'completed', value: 0, note: '0 reads after demux' });
     const only = { samples: [base.samples[2]] };
     const t = (work_ticket_idx: number, state: PoolTicket['state']) => ({ work_ticket_idx, action_id: 'golay-demux', state });
     // A later refused ticket doesn't undo the one that completed.
     expect(at({ ...only, poolTickets: new Map([[10, [t(11, 'completed'), t(12, 'failed')]]]) })).toEqual({
-      state: 'no_data',
-      value: null,
-      note: 'No reads after demux',
+      state: 'completed',
+      value: 0,
+      note: '0 reads after demux',
       ticket: 11
     });
     expect(at({ ...only, poolTickets: new Map([[10, [t(12, 'failed')]]]) })).toEqual({ state: 'failed', value: null, ticket: 12 });
@@ -128,8 +130,8 @@ describe('buildLineage', () => {
     const cell = (label: string) => g.samples.find((s) => s.label === label)!.cells[`asvs:${key}`];
     expect(cell('SAMEA1')).toEqual({ state: 'completed', value: 42 });
     // Reads but no column: the pool's run is done (it reached the table), and made none.
-    expect(cell('QB12')).toEqual({ state: 'no_data', value: null, note: 'No ASVs from 400 reads' });
-    expect(cell('QB13')).toEqual({ state: 'no_data', value: null, note: 'No reads' });
+    expect(cell('QB12')).toEqual({ state: 'completed', value: 0, note: 'No ASVs from 400 reads' });
+    expect(cell('QB13')).toEqual({ state: 'completed', value: 0, note: 'No reads' });
     // Unless the pool's run is still going, or failed.
     const run = (state: PoolTicket['state']) =>
       group(
@@ -143,7 +145,18 @@ describe('buildLineage', () => {
       ).samples.find((s) => s.label === 'QB12')!.cells[`asvs:${key}`];
     expect(run('processing')).toEqual({ state: 'pending', value: null, ticket: 13 });
     expect(run('failed')).toEqual({ state: 'failed', value: null, ticket: 13 });
-    expect(run('completed')).toEqual({ state: 'no_data', value: null, note: 'No ASVs from 400 reads', ticket: 13 });
+    expect(run('completed')).toEqual({ state: 'completed', value: 0, note: 'No ASVs from 400 reads', ticket: 13 });
+    // A sample whose reads aren't in hasn't started there.
+    const waiting = group(
+      buildLineage(
+        inputs({
+          tables: new Map([[key, new Map([['SAMEA1', 42]])]]),
+          poolTickets: new Map([[10, [{ work_ticket_idx: 14, action_id: 'golay-demux', state: 'processing' }]]])
+        })
+      ),
+      'rapid_16s'
+    );
+    expect(waiting.samples.find((s) => s.label === 'QB13')!.cells[`asvs:${key}`]).toEqual({ state: 'not_started', value: null, note: 'Reads not in' });
     expect(g.nodes.find((n) => n.id === `table:${key}`)!.counts).toEqual({ completed: 1 });
     // A group none of whose samples are in the table gets no node.
     expect(group(buildLineage(inputs({ tables: new Map([[key, new Map([['SAMEA1', 42]])]]) })), 'long_read_metagenomics').nodes.some((n) => n.kind === 'product')).toBe(false);
@@ -216,5 +229,19 @@ describe('assemblyStats', () => {
         { kind: 'UNBINNED', bin_id: 'u2' }
       ])
     ).toEqual({ contigs: 6, mags: 2, lcgs: 1, unbinned: 2 });
+  });
+});
+
+describe('canRerun', () => {
+  const node = { id: 'reads' } as never;
+  const at = (cell: object | undefined) => ({ cells: cell ? { reads: cell } : {} }) as never;
+  it('re-runs a failed sample by its ticket, when the caller can see it', () => {
+    expect(canRerun(at({ state: 'failed', value: null, ticket: 12 }), node, new Set([12]))).toEqual({ ok: true, ticket: 12 });
+    expect(canRerun(at({ state: 'failed', value: null, ticket: 12 }), node, new Set())).toEqual({ ok: false, why: 'Not your ticket' });
+    expect(canRerun(at({ state: 'failed', value: null }), node, new Set())).toEqual({ ok: false, why: 'No ticket to re-run' });
+  });
+  it("says a never-started sample starts with its pool, and passes over the rest", () => {
+    expect(canRerun(at(undefined), node, new Set())).toEqual({ ok: false, why: "Starts with its pool's run" });
+    expect(canRerun(at({ state: 'completed', value: 0 }), node, new Set())).toBeNull();
   });
 });
