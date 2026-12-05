@@ -21,6 +21,7 @@ export type KnownBiosample = {
   /** Its QB: every biosample has one. */
   export_entity_id: string;
   sample_name: string | null;
+  matrix_tube_id?: string | null;
 };
 
 export type BiosampleMatch = {
@@ -30,6 +31,8 @@ export type BiosampleMatch = {
   unmatched: string[];
   /** Sheet samples more than one biosample matches, by name. */
   ambiguous: string[];
+  /** [sheet sample name, its tube] for each tube no biosample of the study holds. */
+  tubes: [string, string][];
 };
 
 /** The legacy Qiita id a study holds: its idx when created in the reserved legacy
@@ -50,7 +53,8 @@ export const unprefixed = (name: string, legacyId: string | null) =>
 /** Match the sheet samples the pre-flight names by no identifier (an accession, a
  *  tube or a QB, which the server resolves itself) to `known` biosamples by sample
  *  name, the sheet's with its legacy `<id>.` prefix dropped. Replicates share a
- *  name, so a name is filled once. */
+ *  name, so a name is filled once. A tube is checked against `known` too: until every
+ *  name matches the server cannot check it, so it would otherwise go unnamed. */
 export function matchBiosamples(
   samples: SheetSample[],
   known: KnownBiosample[],
@@ -58,9 +62,13 @@ export function matchBiosamples(
 ): BiosampleMatch {
   const byName = new Map<string, KnownBiosample[]>();
   for (const b of known) if (b.sample_name) byName.set(b.sample_name, [...(byName.get(b.sample_name) ?? []), b]);
-  const out: BiosampleMatch = { fills: [], unmatched: [], ambiguous: [] };
+  const out: BiosampleMatch = { fills: [], unmatched: [], ambiguous: [], tubes: [] };
   const seen = new Set<string>();
+  const tube = (t: string) => t.replace(/^0+/, '');
+  const tubes = new Set(known.flatMap((b) => (b.matrix_tube_id ? [tube(b.matrix_tube_id)] : [])));
   for (const s of samples) {
+    if (s.matrix_tube_id && !s.biosample_accession && !s.export_entity_id && !tubes.has(tube(s.matrix_tube_id)))
+      out.tubes.push([s.sample_name ?? s.item_id, s.matrix_tube_id]);
     if (s.biosample_accession || s.export_entity_id || s.matrix_tube_id || !s.sample_name || seen.has(s.sample_name))
       continue;
     seen.add(s.sample_name);
@@ -139,16 +147,43 @@ function pythonMessage(raw: string): string {
   return last.replace(/^[A-Za-z_.]*(Error|Exception): /, '');
 }
 
-/** A sheet the converter refuses, said so a tech can fix it. */
-export function sheetErrorText(raw: string): string {
+/** A sheet the converter refuses, said so a tech can fix it. `tabbed`: the file is
+ *  already tab-delimited, so re-exporting it as such is no fix. */
+export function sheetErrorText(raw: string, tabbed = false): string {
+  const checks = /Validation errors:\n([\s\S]*)$/.exec(raw.trim());
+  if (checks) return validationText(checks[1]);
   const m = pythonMessage(raw);
+  const missing = /missing required column\(s\): (.+)/.exec(m);
+  if (missing) {
+    const cols = missing[1].split(', ');
+    return `The sheet has no ${cols.join(', ')} column${cols.length > 1 ? 's' : ''}. Add ${cols.length > 1 ? 'them' : 'it'} and drop the sheet again.`;
+  }
   if (/No registered .* format matches/.test(m) || /could not determine|unrecognized/i.test(m))
-    return 'This isn’t a pre-prep sheet Qiita recognizes: its header row doesn’t match. Export it from Excel as “Text (Tab delimited)” and drop it again.';
+    return tabbed
+      ? 'This isn’t a pre-prep sheet Qiita recognizes: its header row doesn’t match one.'
+      : 'This isn’t a pre-prep sheet Qiita recognizes: its header row doesn’t match. Export it from Excel as “Text (Tab delimited)” and drop it again.';
   const cols = /line (\d+) has (\d+) columns, expected (\d+)/.exec(m);
   if (cols)
     return `Row ${cols[1]} has ${cols[2]} columns but the header has ${cols[3]}. The file may be cut short or have stray tabs; export it again from Excel.`;
   if (/file is not a database|malformed/i.test(m)) return 'This .db file is damaged or not a pre-flight. Drop the original sheet instead.';
   return `This sheet can’t be read: ${m}`;
+}
+
+/** The converter's validation errors (one per line, `[Section] …`) as sentences. */
+function validationText(lines: string): string {
+  const said = lines
+    .split('\n')
+    .map((l) => l.trim().replace(/^\[\w+\]\s*/, ''))
+    .filter(Boolean)
+    .map((l) => {
+      const ctl = [...l.matchAll(/'([^']*)' says '([^']*)' but its name implies '([^']*)'/g)];
+      if (/control_description disagrees/.test(l) && ctl.length)
+        return ctl
+          .map(([, name, says, implies]) => `${name} is named as a ${implies.replace(/_/g, ' ')} but its control_description is ${says ? `“${says}”` : 'blank'}.`)
+          .join(' ');
+      return /[.!?]$/.test(l) ? l : `${l}.`;
+    });
+  return `${said.join(' ')} Fix the sheet and drop it again.`;
 }
 
 /** Why a run ID could not be checked, and what to do (POST /run-folder/inspect's refusal). */
@@ -185,6 +220,90 @@ export const ASVS = {
 /** The first sentence of a server message: what happened, without the operator's
  *  recovery notes that follow it. */
 export const firstSentence = (s: string) => /^.*?[.;](\s|$)/.exec(s)?.[0].replace(/[;.]\s*$/, '.') ?? s;
+
+/** A failed job's reason, cut to the line that says what went wrong. A tool's
+ *  failure carries its stderr tail after a first line that only says it exited
+ *  (`container exited 1; stderr tail:`); its error line, else its last line, is the
+ *  cause. Any other reason is said by its first sentence. */
+export function failureText(reason?: string | null): string {
+  if (!reason) return 'The job failed.';
+  const [head, ...tail] = reason.trim().split('\n');
+  const lines = tail.map((l) => l.trim()).filter(Boolean);
+  if (!lines.length) return firstSentence(head);
+  const error = lines.findLast((l) => /^(ERROR|FATAL|Error|Fatal|[\w.]*(Error|Exception))\b:?/.test(l));
+  const line = (error ?? lines.findLast((l) => !/^WARN/i.test(l)) ?? lines[lines.length - 1]).replace(/^(ERROR|FATAL|Error|Fatal)\b:?\s*/, '');
+  return /[.!?]$/.test(line) ? line : `${line}.`;
+}
+
+/** Sheet samples whose Golay barcodes can't demultiplex: a barcode two samples share
+ *  (after `barcodes_are_rc`), and one that is blank or not plain A/C/G/T. */
+export function barcodeProblems(
+  samples: { item_id: string; sample_name: string | null; barcode: string | null; barcodes_are_rc: boolean | null }[]
+): { shared: [string, string[]][]; bad: [string, string | null][] } {
+  const COMPLEMENT: Record<string, string> = { A: 'T', C: 'G', G: 'C', T: 'A' };
+  const rc = (b: string) => [...b].reverse().map((c) => COMPLEMENT[c]).join('');
+  const by = new Map<string, { barcode: string; names: string[] }>();
+  const bad: [string, string | null][] = [];
+  for (const s of samples) {
+    const name = s.sample_name ?? s.item_id;
+    const b = s.barcode?.trim().toUpperCase() ?? '';
+    if (!/^[ACGT]+$/.test(b)) {
+      bad.push([name, s.barcode?.trim() || null]);
+      continue;
+    }
+    const key = s.barcodes_are_rc ? rc(b) : b;
+    const hit = by.get(key) ?? { barcode: b, names: [] };
+    hit.names.push(name);
+    by.set(key, hit);
+  }
+  return { shared: [...by.values()].filter((x) => x.names.length > 1).map((x) => [x.barcode, x.names]), bad };
+}
+
+/** Each sample's label: its name, with its tube (else its row on the sheet) after a
+ *  name two samples share, so same-named blanks from two plates are told apart. */
+export function sampleLabels(samples: { key: string; name: string; tube: string | null }[]): Map<string, string> {
+  const n = new Map<string, number>();
+  for (const s of samples) n.set(s.name, (n.get(s.name) ?? 0) + 1);
+  return new Map(
+    samples.map((s) => [s.key, (n.get(s.name) ?? 0) > 1 ? `${s.name} (${s.tube ? `tube ${s.tube}` : `row ${s.key}`})` : s.name])
+  );
+}
+
+/** What one of the pool's samples came to. */
+export type Outcome = {
+  sample: string;
+  /** Reads demultiplexing landed for it in this run. */
+  reads: number;
+  /** Its reads in ASVs and its ASVs; null when the table can't say which column is its. */
+  inAsvs: number | null;
+  asvs: number | null;
+  outcome: 'ASVs' | 'no ASVs' | 'no reads';
+};
+
+/** Each of the pool's samples' outcome, worst first. The study's table has a column
+ *  per processed prep sample but names it only by its biosample, which a sample
+ *  sequenced in several runs shares. So a sample's reads are its own prep sample's,
+ *  and a column is taken as its only when its biosample has exactly one that its
+ *  reads could have filled. */
+export function poolOutcomes(
+  samples: { label: string; biosample: string; reads: number }[],
+  columns: { biosample: string; reads: number; asvs: number }[]
+): { rows: Outcome[]; withAsvs: number; noReads: number; noAsvs: number } {
+  const by = new Map<string, { reads: number; asvs: number }[]>();
+  for (const c of columns) by.set(c.biosample, [...(by.get(c.biosample) ?? []), c]);
+  const rows = samples.map((s): Outcome => {
+    if (s.reads === 0) return { sample: s.label, reads: 0, inAsvs: null, asvs: null, outcome: 'no reads' };
+    const fits = (by.get(s.biosample) ?? []).filter((c) => c.reads > 0 && c.reads <= s.reads);
+    if (!fits.length) return { sample: s.label, reads: s.reads, inAsvs: null, asvs: null, outcome: 'no ASVs' };
+    const one = fits.length === 1 ? fits[0] : null;
+    return { sample: s.label, reads: s.reads, inAsvs: one?.reads ?? null, asvs: one?.asvs ?? null, outcome: 'ASVs' };
+  });
+  // Worst first: no reads, no ASVs, then fewest reads in ASVs; a count it can't tell last.
+  const rank = (r: Outcome) => (r.outcome === 'ASVs' ? (r.inAsvs ?? Infinity) : -1);
+  rows.sort((a, b) => rank(a) - rank(b) || a.reads - b.reads);
+  const count = (o: Outcome['outcome']) => rows.filter((r) => r.outcome === o).length;
+  return { rows, withAsvs: count('ASVs'), noReads: count('no reads'), noAsvs: count('no ASVs') };
+}
 
 /** Each load's work in a tech's words. */
 export const LOAD_WORDS: Record<LoadKind, string> = {

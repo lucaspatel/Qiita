@@ -7,10 +7,13 @@
 
 import { expect, type Page } from '@playwright/test';
 import type { FakeApi } from '../api';
-import { prepProtocol, studyBiosample, studyList, studyRecord, studySummary, idxs } from '../data/studies';
+import { prepProtocol, sequenceRange, studyBiosample, studyList, studyRecord, studySummary, idxs } from '../data/studies';
 import { completion, poolSummary, run } from '../data/sequencing';
+import { reference } from '../data';
+import { featureTableAnswer } from '../../../src/lib/featureTable.fixture';
 import {
   accepted,
+  ampliconSheet,
   held,
   legacySheet,
   naturalKeys,
@@ -18,7 +21,8 @@ import {
   poolSamples,
   rosterRow,
   runFolder,
-  ticketAccepted
+  ticketAccepted,
+  type AmpliconRow
 } from '../data/workflows';
 import { test } from '../fixtures';
 import { ticketSummary } from '../data/tickets';
@@ -82,6 +86,8 @@ async function prepared(page: Page, api: FakeApi, { runKnownAs }: { runKnownAs?:
     return { rows: body.rows.map((r, i) => rosterRow({ item_id: r.item_id, biosample_idx: i + 1, primary_study_idx: STUDY })) };
   });
   api.reply('post', '/api/v1/sequencing-run/lookup-by-instrument-run-id', runKnownAs ? naturalKeys({ [RUN_ID]: runKnownAs }) : naturalKeys({}, [RUN_ID]));
+  // What a Load then follows.
+  api.reply('get', '/api/v1/sequencing-run/{sequencing_run_idx}/sequenced-pool/{sequenced_pool_idx}/completion', completion({ sample_count: 2 }));
 
   const dialog = await dropped(page);
   await expect(dialog.getByText(`✓ 2 samples found in ${QS}`)).toBeVisible({ timeout: 60_000 });
@@ -306,7 +312,8 @@ test('an interrupted load of this sheet is finished: only the missing sample is 
   );
   api.reply('get', '/api/v1/work-ticket', { tickets: [], count: 0, truncated: false });
   const { dialog } = await prepared(page, api, { runKnownAs: 3 });
-  await expect(dialog.getByText('An earlier load of this sheet stopped after 1 samples.')).toBeVisible();
+  await expect(dialog.getByText('An earlier load of this sheet stopped after 1 sample.')).toBeVisible();
+  await expect(dialog.getByText(/^Load will register 1 sample, then convert/)).toBeVisible(); // only what's left
 
   api
     .on('post', '/api/v1/sequencing-run', () => (posts.push('run'), { sequencing_run_idx: 3 }))
@@ -315,7 +322,7 @@ test('an interrupted load of this sheet is finished: only the missing sample is 
       posts.push('sample'), { prep_sample_idx: 502, sequenced_sample_idx: 602 }
     ));
   await accepted(page, 'POST', /^\/api\/v1\/work-ticket$/, () => (posts.push('ticket'), ticketAccepted(901)));
-  await dialog.getByRole('button', { name: 'Load 2 samples' }).click();
+  await dialog.getByRole('button', { name: 'Load 1 sample' }).click();
   await expect(page).toHaveURL(new RegExp(`\\?load=run&run=3&pool=11&study=${STUDY}$`));
   await expect(dialog.getByRole('button', { name: 'Loaded' })).toBeDisabled();
   expect(posts).toEqual(['run', 'sample', 'ticket']);
@@ -363,4 +370,200 @@ test('on a phone the filled dialog fits the screen and scrolls only up and down'
   expect(scrollW).toBeLessThanOrEqual(clientW);
   expect(scrollH).toBeGreaterThan(clientH); // the form is longer than the screen: the body scrolls, the footer stays
   await expect(dialog.getByRole('button', { name: 'Load 2 samples' })).toBeInViewport();
+});
+
+// --- amplicon (legacy EMP 16S prep templates) ---
+
+/** The IBD study (legacy Qiita 15663, held at its legacy idx), its biosamples named
+ *  and tubed as given; a wet-lab admin; the ASV reference loaded. */
+const IBD = 15663;
+function stubIbd(api: FakeApi, biosamples: { n: number; name: string; tube: string | null }[]) {
+  api.reply('get', '/api/v1/auth/whoami', {
+    kind: 'human',
+    principal_idx: 1,
+    email: 'tech@example.org',
+    system_role: 'wet_lab_admin',
+    scopes: ['study:read', 'biosample:read', 'prep_sample:read', 'prep_sample:write', 'reference:read'],
+    profile_complete: true
+  });
+  const by = new Map(biosamples.map((b) => [b.n, b]));
+  api
+    .reply('get', '/api/v1/prep-protocol', [prepProtocol({ prep_protocol_idx: 6, name: 'short_read_amplicon' })])
+    .reply('get', '/api/v1/reference', [reference({ reference_idx: 1, name: 'silva-88-otus', version: '1' })])
+    .reply('get', '/api/v1/reference/{reference_idx}', reference({ reference_idx: 1, name: 'silva-88-otus', version: '1' }))
+    .reply('get', '/api/v1/study', studyList([studySummary({ study_idx: IBD, export_entity_id: 'QS1083' })]))
+    .reply('get', '/api/v1/study/{study_idx}', studyRecord({ study_idx: IBD, export_entity_id: 'QS1083' }))
+    .on('get', '/api/v1/study/{study_idx}/biosample/{biosample_idx}', ({ params }) => {
+      const b = by.get(Number(params.biosample_idx))!;
+      return { ...studyBiosample(b.n, {}, { sample_name: b.name }), matrix_tube_id: b.tube };
+    })
+    .reply('get', '/api/v1/study/{study_idx}/biosample/list-idxs', idxs(biosamples.map((b) => b.n)))
+    .reply('post', '/api/v1/run-folder/inspect', runFolder({ illumina: { instrument_run_id: 'AMP_RUN', instrument_model: 'MiSeq i100' } }))
+    .reply('post', '/api/v1/sequencing-run/lookup-by-instrument-run-id', naturalKeys({}, ['AMP_RUN']))
+    .on('post', '/api/v1/biosample/resolve-roster', (ctx) => ({
+      rows: (ctx.body as Roster).rows.map((r, i) => rosterRow({ item_id: r.item_id, biosample_idx: i + 1, primary_study_idx: IBD }))
+    }));
+}
+
+async function dropAmplicon(page: Page, rows: AmpliconRow[], opts: { drop?: string[] } = {}) {
+  await page.goto('/workflows');
+  await page.getByRole('button', { name: 'Load', exact: true }).click();
+  const dialog = page.getByRole('dialog', { name: 'Load a run' });
+  await dialog
+    .locator('input[type=file]')
+    .setInputFiles({ name: 'plate5.txt', mimeType: 'text/plain', buffer: Buffer.from(ampliconSheet(rows, opts)) });
+  return dialog;
+}
+
+const IBD_SAMPLES = [
+  { n: 1, name: 'BLANK.IBD.5.A1', tube: '0364353076' },
+  { n: 2, name: '363157924', tube: '0363157924' },
+  { n: 3, name: '363155982', tube: '0363155982' }
+];
+
+test('samples sharing a barcode, or with a blank or N barcode, are refused before Load', async ({ page, api }) => {
+  stubIbd(api, IBD_SAMPLES);
+  const dialog = await dropAmplicon(page, [
+    { name: 'BLANK.IBD.5.A1', barcode: 'AGCCTTCGTCGC', tube: '364353076' },
+    { name: '363157924', barcode: 'AATAACTAGGGT', tube: '363157924' },
+    { name: '363155982', barcode: 'AATAACTAGGGT', tube: '363155982' },
+    { name: '363160085', barcode: 'ACGTNACGTACG', tube: '363160085' }
+  ]);
+  await expect(dialog.getByText('Demultiplexing can’t tell these samples apart')).toBeVisible({ timeout: 150_000 });
+  await expect(dialog.getByText('363157924, 363155982 share barcode AATAACTAGGGT')).toBeVisible();
+  await expect(dialog.getByText('363160085: barcode ACGTNACGTACG isn’t A/C/G/T')).toBeVisible();
+  await dialog.getByLabel('Run ID').fill('AMP_RUN');
+  await expect(dialog.getByText(/To load: .*fix the barcodes/)).toBeVisible();
+  await expect(dialog.getByRole('button', { name: /^Load/ })).toBeDisabled();
+});
+
+test('samples the study lacks are each named, by name and by tube, with the study picked', async ({ page, api }) => {
+  stubIbd(api, IBD_SAMPLES);
+  const dialog = await dropAmplicon(page, [
+    { name: 'BLANK.IBD.5.A1', barcode: 'AGCCTTCGTCGC', tube: '364353076' },
+    { name: '363888888', barcode: 'ACTTGGTGTAAG', tube: '' },
+    { name: '363777777', barcode: 'TCCATACCGGAA', tube: '' },
+    { name: '363999999', barcode: 'GTTGATACGATG', tube: '363999999' }
+  ]);
+  await expect(dialog.getByLabel('Study for IBD_15663')).toHaveValue(String(IBD), { timeout: 150_000 });
+  const alert = dialog.getByText(/^3 samples aren’t in QS1083/);
+  await expect(alert).toBeVisible({ timeout: 30_000 });
+  for (const line of ['363888888: no sample by that name', '363777777: no sample by that name', '363999999: no sample with tube 363999999'])
+    await expect(dialog.getByRole('listitem').filter({ hasText: line })).toBeVisible();
+  await expect(dialog.getByText('Pick the study to check the samples.')).toHaveCount(0);
+  await dialog.getByLabel('Run ID').fill('AMP_RUN');
+  await expect(dialog.getByText(/To load: fix the samples/)).toBeVisible();
+  await expect(dialog.getByText(/pick the study/)).toHaveCount(0);
+});
+
+test('a sheet without a required column names it; a blank without control_description says so', async ({ page, api }) => {
+  stubIbd(api, IBD_SAMPLES);
+  const rows = IBD_SAMPLES.map((b, i) => ({ name: b.name, barcode: ['AGCCTTCGTCGC', 'TCCATACCGGAA', 'AGCCCTGCTACA'][i], tube: b.tube.slice(1) }));
+  const dialog = await dropAmplicon(page, rows, { drop: ['barcode'] });
+  await expect(dialog.getByText('The sheet has no barcode column. Add it and drop the sheet again.')).toBeVisible({ timeout: 150_000 });
+  await expect(dialog.getByText(/Tab delimited/)).toHaveCount(0); // it already is
+  await dialog
+    .locator('input[type=file]')
+    .setInputFiles({ name: 'plate5.txt', mimeType: 'text/plain', buffer: Buffer.from(ampliconSheet([...rows.slice(1), { ...rows[0], control: '' }])) });
+  await expect(
+    dialog.getByText('BLANK.IBD.5.A1 is named as a negative control but its control_description is blank. Fix the sheet and drop it again.')
+  ).toBeVisible();
+});
+
+/** A followed amplicon load: run 16, pool 25018, its four samples (prep 501-504,
+ *  biosamples 1-4). */
+function stubFollowed(api: FakeApi, tickets: ReturnType<typeof ticketSummary>[]) {
+  stubIbd(api, [
+    { n: 1, name: 'BLANK.IBD.A1', tube: '0364353076' },
+    { n: 2, name: 'BLANK.IBD.A1', tube: '0364353077' },
+    { n: 3, name: '363158753', tube: '0363158753' },
+    { n: 4, name: '363144045', tube: '0363144045' }
+  ]);
+  api
+    .reply('get', '/api/v1/sequencing-run/{sequencing_run_idx}/sequenced-pool/{sequenced_pool_idx}/completion', completion({ sequencing_run_idx: 16, sequenced_pool_idx: 25018, sample_count: 4 }))
+    .reply('get', '/api/v1/sequencing-run/{sequencing_run_idx}', run({ sequencing_run_idx: 16, instrument_run_id: 'AMP_RUN' }))
+    .reply('get', '/api/v1/work-ticket', { tickets, count: tickets.length, truncated: false })
+    .reply(
+      'get',
+      '/api/v1/sequencing-run/{sequencing_run_idx}/sequenced-pool/{sequenced_pool_idx}/sequenced-sample/list',
+      poolSamples([1, 2, 3, 4].map((n) => poolSampleItem({ biosample_idx: n, prep_sample_idx: 500 + n, sequenced_pool_item_id: String(n) })))
+    );
+}
+const AT = { kind: 'sequenced_pool' as const, sequenced_pool_idx: 25018, sequencing_run_idx: 16 };
+const FOLLOW = `/workflows?load=run&run=16&pool=25018&study=${IBD}`;
+
+test('per-sample results are this pool’s own: a sample with no reads in it says so, same-named blanks are told apart', async ({ page, api }) => {
+  stubFollowed(api, [
+    ticketSummary({ work_ticket_idx: 29, action_id: 'golay-demux', state: 'completed', scope_target: AT, on_success: { action_id: 'amplicon', action_version: '1.1.0', action_context: {} }, follow_on_work_ticket_idx: 30 }),
+    ticketSummary({ work_ticket_idx: 30, action_id: 'amplicon', state: 'completed', scope_target: AT, action_context: { sortmerna_reference_idx: 1, trim: 150 } }),
+    // Another run's pool of the same samples: not this load's.
+    ticketSummary({ work_ticket_idx: 12, action_id: 'golay-demux', state: 'failed', failure_reason: 'other run', scope_target: { ...AT, sequencing_run_idx: 9 } })
+  ]);
+  api
+    .reply('post', '/api/v1/study/{study_idx}/biosample/lookup', { resolved: { 1: 'QB1', 2: 'QB2', 3: 'QB3', 4: 'QB4' }, missing: [] })
+    // 503 landed no reads in this run.
+    .on('get', '/api/v1/sequence-range/{prep_sample_idx}', ({ params }) => {
+      if (params.prep_sample_idx === '503') return { status: 404, detail: 'no sequence_range for prep_sample_idx 503' };
+      return { ...sequenceRange(Number(params.prep_sample_idx)), sequence_idx_stop: 300 };
+    });
+  // The study's table: QB3's column is an earlier run's.
+  const answer = featureTableAnswer(
+    { method: 'amplicon', samples: [1, 2, 3, 4].map((n) => ({ export_id: `QM${n}`, biosample: `QB${n}` })) },
+    [
+      { sample: 'QM1', feature: 'QF1', value: 30, sequence: 'ACGT', md5: null },
+      { sample: 'QM2', feature: 'QF1', value: 25, sequence: 'ACGT', md5: null },
+      { sample: 'QM3', feature: 'QF1', value: 280, sequence: 'ACGT', md5: null },
+      { sample: 'QM4', feature: 'QF1', value: 200, sequence: 'ACGT', md5: null },
+      { sample: 'QM4', feature: 'QF2', value: 70, sequence: 'GGCC', md5: null }
+    ]
+  );
+  await page.route(/\/feature-table$/, (route) => route.fulfill({ body: Buffer.from(answer), contentType: 'application/vnd.apache.arrow.stream' }));
+  await page.goto(FOLLOW);
+  const dialog = page.getByRole('dialog', { name: 'Load a run' });
+  await expect(dialog.getByText('Done: 3 samples with ASVs, 1 with no reads after demultiplexing.')).toBeVisible();
+  await expect(dialog.getByRole('listitem').filter({ hasText: 'Demultiplex' })).toHaveCount(1); // the other run's ticket isn't listed
+  await expect(dialog.getByRole('row').filter({ hasText: '363158753' })).toContainText('no reads');
+  await expect(dialog.getByRole('row').filter({ hasText: '363144045' })).toContainText('270');
+  await expect(dialog.getByRole('row').filter({ hasText: 'BLANK.IBD.A1 (tube 0364353076)' })).toContainText('30');
+  await expect(dialog.getByRole('row').filter({ hasText: 'BLANK.IBD.A1 (tube 0364353077)' })).toContainText('25');
+});
+
+test('a failed demultiplex shows its error line, and the ASVs as not run', async ({ page, api }) => {
+  stubFollowed(api, [
+    ticketSummary({
+      work_ticket_idx: 25,
+      action_id: 'golay-demux',
+      state: 'failed',
+      scope_target: AT,
+      on_success: { action_id: 'amplicon', action_version: '1.1.0', action_context: {} },
+      failure_reason:
+        "container exited 1; stderr tail:\nSample Sheet Warning: 'Sample_Project' is not a column.\nWARNING: No per-sample subdirectories will be created.\nERROR: Could not detect input BCL file format based upon files present"
+    })
+  ]);
+  await page.goto(FOLLOW);
+  const dialog = page.getByRole('dialog', { name: 'Load a run' });
+  await expect(dialog.getByText('Could not detect input BCL file format based upon files present. Ask a Qiita admin, with the job details link.')).toBeVisible();
+  await expect(dialog.getByRole('link', { name: 'Job details' })).toHaveAttribute('href', '/tickets/25');
+  const asvs = dialog.getByRole('listitem').filter({ hasText: 'Denoise into ASVs' });
+  await expect(asvs).toContainText('not run');
+  await expect(asvs).not.toContainText('starts after');
+});
+
+test('a link whose pool isn’t on its run says so, and Close leaves', async ({ page, api }) => {
+  stubIbd(api, IBD_SAMPLES);
+  api
+    .on('get', '/api/v1/sequencing-run/{sequencing_run_idx}/sequenced-pool/{sequenced_pool_idx}/completion', () => ({
+      status: 422,
+      detail: 'sequenced_pool 25012 does not belong to sequencing_run 10'
+    }))
+    .reply('get', '/api/v1/sequencing-run/{sequencing_run_idx}', run({ sequencing_run_idx: 10, instrument_run_id: 'AMP_RUN' }))
+    .reply('get', '/api/v1/work-ticket', { tickets: [], count: 0, truncated: false });
+  await page.goto(`/workflows?load=run&run=10&pool=25012&study=${IBD}`);
+  const dialog = page.getByRole('dialog', { name: 'Load a run' });
+  await expect(dialog.getByText('This link doesn’t match a load: pool 25012 isn’t on run 10.')).toBeVisible();
+  await expect(dialog.getByText('Samples registered')).toHaveCount(0);
+  await expect(dialog.getByText(/Registration stopped/)).toHaveCount(0);
+  await dialog.getByRole('alert').getByRole('button', { name: 'Close' }).click();
+  await expect(dialog).toBeHidden();
+  await expect(page).toHaveURL(/\/workflows$/);
 });

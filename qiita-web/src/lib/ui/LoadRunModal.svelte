@@ -20,7 +20,8 @@
   import { pyworker, type PreflightRead } from '$lib/pyodide/pyodide.svelte';
   import {
     ASVS,
-    firstSentence,
+    barcodeProblems,
+    failureText,
     base64,
     guessProtocol,
     legacyStudyId,
@@ -32,13 +33,16 @@
     pairBams,
     platformOf,
     poolLabel,
+    poolOutcomes,
     poolVerdict,
     runFolderErrorText,
+    sampleLabels,
     sharedTubes,
     sheetErrorText,
     type BamPairing,
     type ExistingPool,
     type KnownBiosample,
+    type Outcome,
     type PoolVerdict
   } from '$lib/registerRun';
   import { isAdminRole } from '$lib/roles';
@@ -97,13 +101,15 @@
     rosterFor = null;
     fileName = f.name;
     busy = 'Reading the sheet…';
+    const data = new Uint8Array(await f.arrayBuffer());
     try {
-      base = read = await pyworker.preflight({ op: 'read', data: new Uint8Array(await f.arrayBuffer()), name: f.name });
+      base = read = await pyworker.preflight({ op: 'read', data, name: f.name });
       if (!runId) runId = read.run.external_run_id ?? '';
       model = read.kind === 'pacbio' ? read.run.instrument_type.replace(/^pacbio_/i, '') : '';
       if (read.problem) await suggestStudies();
     } catch (e) {
-      sheetErr = sheetErrorText(e instanceof Error ? e.message : String(e));
+      const head = new TextDecoder().decode(data.subarray(0, 4096)).split('\n')[0];
+      sheetErr = sheetErrorText(e instanceof Error ? e.message : String(e), head.includes('\t'));
     } finally {
       busy = '';
     }
@@ -111,15 +117,20 @@
   // A converted pre-flight is named for the file it came from.
   const poolFileName = $derived(base?.converted ? `${fileName.replace(/\.[^.]+$/, '')}.preflight.db` : fileName);
   const loader = $derived(read ? LOADER[read.kind] : null);
-  const nameOf = $derived(new Map((read?.samples ?? []).map((s) => [s.item_id, s.sample_name ?? s.item_id])));
+  const nameOf = $derived(
+    sampleLabels((read?.samples ?? []).map((s) => ({ key: s.item_id, name: s.sample_name ?? s.item_id, tube: s.matrix_tube_id })))
+  );
   const tubesTwice = $derived(read ? sharedTubes(read.samples) : []);
+  // Amplicon: barcodes demultiplexing can't tell apart. Read once the sheet passes.
+  const barcodes = $derived(read?.kind === 'amplicon' && !read.problem ? barcodeProblems(read.samples) : null);
+  const badBarcodes = $derived(!!barcodes && (barcodes.shared.length > 0 || barcodes.bad.length > 0));
 
   // --- each project's study (a legacy sheet names none) ---
   type Readable = StudySummary & { study_idx: number };
   let studies = $state.raw<Readable[]>([]);
   let studyFor = $state<Record<string, number | undefined>>({});
-  /** Per project: samples matched by name, and those not found. */
-  let named = $state<Record<string, { matched: number; missing: string[] }>>({});
+  /** Per project: the sheet samples not found in its study, each with why. */
+  let named = $state<Record<string, string[]>>({});
 
   async function suggestStudies() {
     if (!studies.length) {
@@ -149,6 +160,7 @@
     const b = base;
     if (!b) return;
     const picks = Object.entries(studyFor).filter((e): e is [string, number] => e[1] != null);
+    named = {};
     if (!picks.length) {
       read = b;
       return;
@@ -166,7 +178,11 @@
         // Only samples the sheet names by nothing but a name need the study's biosamples.
         if (!mine.some((x) => !x.biosample_accession && !x.export_entity_id && !x.matrix_tube_id)) continue;
         const m = matchBiosamples(mine, await biosamplesOf(s), legacyStudyId(rec.data as { study_idx: number; extra_metadata?: unknown }));
-        named[project] = { matched: m.fills.length, missing: [...m.unmatched, ...m.ambiguous] };
+        named[project] = [
+          ...m.unmatched.map((n) => `${n}: no sample by that name`),
+          ...m.ambiguous.map((n) => `${n}: more than one sample by that name`),
+          ...m.tubes.map(([n, t]) => `${n}: no sample with tube ${t}`)
+        ];
         for (const [name, qb] of m.fills) biosamples.push([name, 'biosample_export_entity_id', qb]);
       }
       read = await pyworker.preflight({ op: 'fill', data: b.blob, biosamples, projects, reason: 'matched to the Qiita study' });
@@ -186,7 +202,11 @@
       for (const g of got)
         if (g.ok) {
           const name = (g.data.local_metadata as Record<string, { value?: unknown }> | undefined)?.sample_name?.value;
-          known.push({ export_entity_id: g.data.export_entity_id, sample_name: typeof name === 'string' ? name : null });
+          known.push({
+            export_entity_id: g.data.export_entity_id,
+            sample_name: typeof name === 'string' ? name : null,
+            matrix_tube_id: g.data.matrix_tube_id ?? null
+          });
         }
     }
     return known;
@@ -404,13 +424,26 @@
     const p = pool;
     return read && p.state === 'ok' ? read.samples.filter((s) => !p.value.loaded.has(s.item_id)).length : 0;
   });
+  /** Of those, the samples an earlier, interrupted load didn't register. */
+  const toRegister = $derived.by(() => {
+    const p = pool;
+    if (!read || p.state !== 'ok') return 0;
+    const v = p.value.verdict;
+    return read.samples.filter((s) => !p.value.loaded.has(s.item_id) && !(v.kind === 'same' && v.pool.items.has(s.item_id))).length;
+  });
+  const plural = (n: number, what: string) => `${n} ${what}${n === 1 ? '' : 's'}`;
+  /** The projects still without a study. */
+  const unpicked = $derived((base?.projects ?? []).filter((p) => !p.export_entity_id && studyFor[p.name] == null));
+  /** The sheet samples not found in their picked study. */
+  const notFound = $derived(Object.values(named).flat());
   const asvs = $derived(read?.kind === 'amplicon');
   const blockers = $derived.by(() => {
     const out: string[] = [];
     if (!read) return out;
-    if (read.problem) out.push('pick the study');
+    if (read.problem) out.push(unpicked.length ? 'pick the study' : 'fix the samples');
     if (!read.samples.length) out.push('the sheet has no samples');
     if (roster.state === 'refused' || roster.state === 'error') out.push('fix the samples');
+    if (badBarcodes) out.push('fix the barcodes');
     if (!runId.trim()) out.push('enter the run ID');
     else if (run.state === 'error') out.push('fix the run ID');
     if (read.kind === 'pacbio' && !model.trim()) out.push('enter the instrument model');
@@ -552,7 +585,7 @@
     const st = Number(page.url.searchParams.get('study'));
     return r > 0 && p > 0 ? { run: r, pool: p, study: st > 0 ? st : null } : null;
   });
-  type Track = { samples: number; tickets: WorkTicket[]; run: string | null };
+  type Track = { samples: number; tickets: WorkTicket[]; run: string | null; mismatch?: boolean };
   let track = $state.raw<Track | null>(null);
   $effect(() => {
     const t = tracked;
@@ -570,12 +603,18 @@
         api.sequencingRun(t.run)
       ]);
       if (stop) return;
+      // A hand-edited or stale link: the pool isn't the run's (422), or isn't at all.
+      if (!c.ok && (c.status === 404 || c.status === 422)) return void (track = { samples: 0, tickets: [], run: null, mismatch: true });
       // One line per stage: its completed ticket if any, else its running one, else its latest.
       const rank = (x: WorkTicket) => (x.state === 'completed' ? 2 : ['pending', 'queued', 'processing'].includes(x.state) ? 1 : 0);
       // eslint-disable-next-line svelte/prefer-svelte-reactivity -- local, built before it is read; never state
       const best = new Map<string, WorkTicket>();
       for (const x of tk.ok ? tk.data.tickets : [])
-        if (x.scope_target.kind === 'sequenced_pool' && (!best.has(x.action_id) || rank(x) > rank(best.get(x.action_id)!)))
+        if (
+          x.scope_target.kind === 'sequenced_pool' &&
+          x.scope_target.sequencing_run_idx === t.run &&
+          (!best.has(x.action_id) || rank(x) > rank(best.get(x.action_id)!))
+        )
           best.set(x.action_id, x);
       const tickets = [...best.values()].sort((a, b) => a.work_ticket_idx - b.work_ticket_idx);
       track = {
@@ -596,65 +635,76 @@
 
   // What each sample came to, once the load (and its ASVs) finished: the wet lab's
   // per-sample QC, sample by sample, worst first.
-  type Outcome = { sample: string; reads: number | null; asvs: number | null; outcome: string };
-  let outcome = $state.raw<{ rows: Outcome[]; withAsvs: number; noReads: number } | { error: string } | null>(null);
+  let outcome = $state.raw<ReturnType<typeof poolOutcomes> | { error: string } | null>(null);
   async function outcomes(t: { run: number; pool: number; study: number | null }, tickets: WorkTicket[]) {
     const asv = tickets.find((x) => x.action_id === ASVS.action_id && x.state === 'completed');
     if (!asv || t.study == null) return;
+    const study = t.study;
     const ps = await api.poolSamples(t.run, t.pool);
     if (!ps.ok) return void (outcome = { error: ps.detail });
-    const idxs = ps.data.samples.map((x) => String(x.biosample_idx));
-    const [qb, ref, study] = await Promise.all([
-      api.lookupStudyBiosamples(t.study, 'idx', idxs, 'export_entity_id'),
+    const samples = ps.data.samples;
+    const [qb, ref, rec] = await Promise.all([
+      api.lookupStudyBiosamples(study, 'idx', samples.map((x) => String(x.biosample_idx)), 'export_entity_id'),
       api.reference(Number(asv.action_context?.sortmerna_reference_idx)),
-      api.studyRecord(t.study)
+      api.studyRecord(study)
     ]);
-    if (!qb.ok || !ref.ok || !study.ok)
-      return void (outcome = { error: !qb.ok ? qb.detail : !ref.ok ? ref.detail : !study.ok ? study.detail : '' });
+    if (!qb.ok || !ref.ok || !rec.ok)
+      return void (outcome = { error: !qb.ok ? qb.detail : !ref.ok ? ref.detail : !rec.ok ? rec.detail : '' });
     // The study's table: a sample it leaves out had no reads to denoise. (Asked by
     // biosample, the server refuses a sample with no processed reads outright.)
     const table = await loadFeatureTable({
       method: ASVS.action_id,
       parameters: { sortmerna_reference: { name: ref.data.name, version: ref.data.version }, trim: Number(asv.action_context?.trim) },
-      study: { value: study.data.export_entity_id }
+      study: { value: rec.data.export_entity_id }
     });
     if (!table.ok) return void (outcome = { error: table.detail });
     const ft = table.data;
     const reads = new Float64Array(ft.samples.length);
     for (let i = 0; i < ft.s.length; i++) reads[ft.s[i]] += ft.c[i];
     const rich = richness(ft);
-    // eslint-disable-next-line svelte/prefer-svelte-reactivity -- local, built before it is read; never state
-    const byQb = new Map<string, { reads: number; asvs: number }>();
-    ft.samples.forEach((col, k) => byQb.set(ft.biosampleOf[col], { reads: reads[k], asvs: rich.get(col) ?? 0 }));
-    const resolved = qb.data.resolved as Record<string, string>;
-    const rows = ps.data.samples.map((x) => {
-      const q = resolved[String(x.biosample_idx)];
-      const got = byQb.get(q);
-      return {
-        sample: nameOf.get(x.sequenced_pool_item_id) ?? q ?? x.sequenced_pool_item_id,
-        reads: got ? got.reads : null,
-        asvs: got ? got.asvs : null,
-        outcome: got ? 'ASVs' : 'no reads'
-      };
-    });
-    // Without the sheet (after a reload), name each sample as its study does.
-    if (!nameOf.size)
-      for (let k = 0; k < ps.data.samples.length; k += 12)
+    // Each sample's own reads: what demultiplexing landed for its prep sample (none: 404).
+    const landed: number[] = [];
+    // Without the sheet (after a reload), each sample is named as its study names it.
+    const names: { name: string; tube: string | null }[] = [];
+    try {
+      for (let k = 0; k < samples.length; k += 12)
         await Promise.all(
-          ps.data.samples.slice(k, k + 12).map(async (x, j) => {
-            const b = await api.studyBiosample(t.study!, x.biosample_idx);
-            if (!b.ok) return;
-            const name = (b.data.local_metadata as Record<string, { value?: unknown }> | undefined)?.sample_name?.value;
-            rows[k + j].sample = typeof name === 'string' ? name : (b.data.matrix_tube_id ?? rows[k + j].sample);
+          samples.slice(k, k + 12).map(async (x, j) => {
+            const [r, b] = await Promise.all([
+              api.sequenceRange(x.prep_sample_idx),
+              nameOf.size ? null : api.studyBiosample(study, x.biosample_idx)
+            ]);
+            if (!r.ok && r.status !== 404) throw new Error(r.detail);
+            landed[k + j] = r.ok ? r.data.sequence_idx_stop - r.data.sequence_idx_start + 1 : 0;
+            const name = b?.ok ? (b.data.local_metadata as Record<string, { value?: unknown }> | undefined)?.sample_name?.value : null;
+            names[k + j] = {
+              name: typeof name === 'string' ? name : (b?.ok && b.data.matrix_tube_id) || x.sequenced_pool_item_id,
+              tube: b?.ok ? (b.data.matrix_tube_id ?? null) : null
+            };
           })
         );
-    rows.sort((a, b) => (a.reads ?? -1) - (b.reads ?? -1));
-    outcome = { rows, withAsvs: rows.filter((r) => r.reads != null).length, noReads: rows.filter((r) => r.reads == null).length };
+    } catch (e) {
+      return void (outcome = { error: e instanceof Error ? e.message : String(e) });
+    }
+    const labels = nameOf.size
+      ? nameOf
+      : sampleLabels(samples.map((x, k) => ({ key: x.sequenced_pool_item_id, ...names[k] })));
+    // The table names a column's biosample by its accession, else its QB.
+    const resolved = qb.data.resolved as Record<string, string>;
+    outcome = poolOutcomes(
+      samples.map((x, k) => ({
+        label: labels.get(x.sequenced_pool_item_id) ?? x.sequenced_pool_item_id,
+        biosample: x.biosample_accession ?? resolved[String(x.biosample_idx)],
+        reads: landed[k]
+      })),
+      ft.samples.map((col, k) => ({ biosample: ft.biosampleOf[col], reads: reads[k], asvs: rich.get(col) ?? 0 }))
+    );
   }
   const OUTCOME_COLS: Col<Outcome>[] = [
     { name: 'sample', label: 'Sample', mono: true },
     { name: 'outcome', label: 'Outcome', filter: 'select' },
-    { name: 'reads', label: 'Reads in ASVs', align: 'right', sortable: true },
+    { name: 'reads', label: 'Reads', align: 'right', sortable: true },
+    { name: 'inAsvs', label: 'Reads in ASVs', align: 'right', sortable: true },
     { name: 'asvs', label: 'ASVs', align: 'right', sortable: true }
   ];
 
@@ -691,7 +741,12 @@
     <Alert tone={me === null ? 'neutral' : 'warn'}>{gate}</Alert>
   {:else}
     <div class="space-y-6 text-sm">
-      {#if tracked}
+      {#if tracked && track?.mismatch}
+        <Alert tone="warn">
+          This link doesn’t match a load: pool {tracked.pool} isn’t on run {tracked.run}.
+          {#snippet actions()}<Button onclick={() => (open = false)}>Close</Button>{/snippet}
+        </Alert>
+      {:else if tracked}
         <section>
           <div class="mb-2 flex items-center justify-between gap-2">
             <h4 class="text-sm font-semibold text-gray-900">{track?.run ? `Loading ${track.run}` : 'Loading'}</h4>
@@ -711,13 +766,14 @@
                   {#if t.state === 'processing' && t.current_step_name}<span class="text-xs text-gray-500">{t.current_step_name}</span>{/if}
                   <TextLink href="/tickets/{t.work_ticket_idx}" class="text-xs">Job details</TextLink>
                   {#if t.state === 'failed'}
-                    <span class="basis-full text-xs text-red-700">{firstSentence(t.failure_reason ?? 'The job failed.')} Ask a Qiita admin, with the job details link.</span>
+                    <span class="basis-full text-xs text-red-700">{failureText(t.failure_reason)} Ask a Qiita admin, with the job details link.</span>
                   {/if}
                 </li>
                 {#if t.on_success && !t.follow_on_work_ticket_idx && !track.tickets.some((x) => x.action_id === t.on_success?.action_id)}
                   <li class="flex flex-wrap items-center gap-2">
                     <span class="w-40 text-gray-600 sm:w-48">{ACTION_WORDS[t.on_success.action_id] ?? t.on_success.action_id}</span>
                     {#if t.follow_on_error}<span class="text-xs text-red-700">didn’t start: {t.follow_on_error}. Ask a Qiita admin.</span>
+                    {:else if ['failed', 'cancelled', 'no_data'].includes(t.state)}<Badge tone="gray">not run</Badge>
                     {:else}<Badge tone="gray">starts after {(ACTION_WORDS[t.action_id] ?? t.action_id).toLowerCase()}</Badge>{/if}
                   </li>
                 {/if}
@@ -731,7 +787,9 @@
               <Alert tone="warn" class="mt-3">Done, but the per-sample results can’t be read ({outcome.error}). See the study’s page.</Alert>
             {:else if outcome}
               <p class="mt-3">
-                Done: {outcome.withAsvs} samples with ASVs{outcome.noReads ? `, ${outcome.noReads} with no reads after demultiplexing` : ''}.
+                Done: {outcome.withAsvs} samples with ASVs{outcome.noAsvs ? `, ${outcome.noAsvs} with reads but no ASVs` : ''}{outcome.noReads
+                  ? `, ${outcome.noReads} with no reads after demultiplexing`
+                  : ''}.
               </p>
             {/if}
           {/if}
@@ -765,6 +823,15 @@
                 .join('; ')}{tubesTwice.length > 4 ? '…' : ''}. Check the TubeCode column; if it’s a typo, fix the sheet and drop it again.
             </Alert>
           {/if}
+          {#if barcodes && badBarcodes}
+            <Alert tone="error">
+              Demultiplexing can’t tell these samples apart. Fix the barcodes and drop the sheet again:
+              <ul class="mt-1 list-disc pl-5 text-xs">
+                {#each barcodes.shared as [b, names] (b)}<li>{names.join(', ')} share barcode {b}</li>{/each}
+                {#each barcodes.bad as [name, b] (name)}<li>{name}: {b ? `barcode ${b} isn’t A/C/G/T` : 'no barcode'}</li>{/each}
+              </ul>
+            </Alert>
+          {/if}
         {/if}
       </section>
 
@@ -773,7 +840,6 @@
           <section class="space-y-2">
             {@render heading('Study')}
             {#each base.projects.filter((p) => !p.export_entity_id) as p (p.name)}
-              {@const m = named[p.name]}
               <div class="flex flex-wrap items-center gap-2">
                 <span class="w-40 truncate text-gray-700" title={p.name}>{p.name}</span>
                 <Select class="w-96 max-w-full" bind:value={studyFor[p.name]} onchange={applyStudies} disabled={!!busy} aria-label="Study for {p.name}">
@@ -781,12 +847,6 @@
                   {#each studies as s (s.study_idx)}<option value={s.study_idx}>{s.export_entity_id} · {s.title}</option>{/each}
                 </Select>
               </div>
-              {#if m?.missing.length}
-                <p class="text-xs text-amber-800" title={m.missing.join(', ')}>
-                  {m.missing.length} sample{m.missing.length === 1 ? '' : 's'} not found in {pickedStudy(p.name)?.export_entity_id} by name:
-                  {m.missing.slice(0, 6).join(', ')}{m.missing.length > 6 ? '…' : ''}
-                </p>
-              {/if}
             {/each}
             {#if read.problem && !busy && Object.values(studyFor).every((s) => s == null)}
               <p class="text-xs text-gray-500">The sheet doesn’t name its Qiita study. Pick the one its samples are in.</p>
@@ -815,8 +875,17 @@
 
         <section class="space-y-2">
           {@render heading('Check')}
-          {#if read.problem}
+          {#if read.problem && unpicked.length}
             <p class="text-gray-500">Pick the study to check the samples.</p>
+          {:else if read.problem && !busy && notFound.length}
+            <Alert tone="error">
+              {plural(notFound.length, 'sample')} {notFound.length === 1 ? 'isn’t' : 'aren’t'} in {Object.keys(named).map((p) => pickedStudy(p)?.export_entity_id).join(', ')}. Fix the sheet, or ask the study’s owner to add them:
+              <ul class="mt-1 list-disc pl-5 text-xs">
+                {#each notFound as x (x)}<li>{x}</li>{/each}
+              </ul>
+            </Alert>
+          {:else if read.problem && !busy}
+            <Alert tone="error">The samples can’t be checked: {read.problem}</Alert>
           {:else if roster.state === 'busy'}<Spinner label="Checking the samples…" />
           {:else if roster.state === 'ok'}
             <p>✓ {roster.value.rows.length} samples found in {byStudy.map((s) => (byStudy.length > 1 ? `${s.label} (${s.n})` : s.label)).join(', ')}</p>
@@ -857,18 +926,18 @@
                 <Alert tone="info">This sheet is loading now. <TextLink {href}>Follow it</TextLink></Alert>
               {:else if st.state === 'failed'}
                 <Alert tone="warn">
-                  The last load of this sheet failed: {firstSentence(st.ticket.failure_reason ?? st.ticket.state)} Load tries again; if it fails again, ask a Qiita admin.
+                  The last load of this sheet failed: {failureText(st.ticket.failure_reason)} Load tries again; if it fails again, ask a Qiita admin.
                   {#snippet actions()}<TextLink href="/tickets/{st.ticket.work_ticket_idx}" class="text-xs">Job details</TextLink>{/snippet}
                 </Alert>
               {:else if st.state === 'per-sample'}
                 <p class="text-gray-700">{st.done} already loaded{st.running ? `, ${st.running} loading now` : ''}; the rest will load.</p>
               {:else if v.pool.items.size < (roster.state === 'ok' ? roster.value.rows.length : 0)}
-                <Alert tone="info">An earlier load of this sheet stopped after {v.pool.items.size} samples. Load finishes it; nothing is duplicated.</Alert>
+                <Alert tone="info">An earlier load of this sheet stopped after {plural(v.pool.items.size, 'sample')}. Load finishes it; nothing is duplicated.</Alert>
               {/if}
             {/if}
             {#if toLoad && v.kind !== 'overlap' && loader && read}
               <p class="text-gray-700">
-                Load will register {toLoad} sample{toLoad === 1 ? '' : 's'}, then {LOAD_WORDS[read.kind]}{asvs ? `, then denoise them into ASVs (${ASVS.reference.name}, trim ${ASVS.trim})` : ''}.
+                Load will {toRegister ? `register ${plural(toRegister, 'sample')}, then ` : ''}{LOAD_WORDS[read.kind]}{asvs ? `, then denoise them into ASVs (${ASVS.reference.name}, trim ${ASVS.trim})` : ''}.
               </p>
             {/if}
             {#if bams && (bams.missing.length || bams.ambiguous.length)}
@@ -893,7 +962,7 @@
     <Button onclick={() => stay() || (open = false)}>Close</Button>
     {#if read}
       <Button variant="primary" disabled={!ready} onclick={load}>
-        {loadedFrom === read.blob ? 'Loaded' : pool.state === 'ok' && pool.value.status.state === 'done' ? 'Already loaded' : toLoad && pool.state === 'ok' && pool.value.verdict.kind !== 'overlap' ? `Load ${toLoad} sample${toLoad === 1 ? '' : 's'}` : 'Load'}
+        {loadedFrom === read.blob ? 'Loaded' : pool.state === 'ok' && pool.value.status.state === 'done' ? 'Already loaded' : toLoad && pool.state === 'ok' && pool.value.verdict.kind !== 'overlap' ? `Load ${plural(toRegister || toLoad, 'sample')}` : 'Load'}
       </Button>
     {/if}
   {/snippet}

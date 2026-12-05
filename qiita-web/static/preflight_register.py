@@ -15,7 +15,9 @@ names: its samples are still listed, `problem` holds the strict reader's refusal
 and `fill_identifiers` writes them with kl-run-preflight's own audited setters.
 """
 
+import ast
 import os
+import re
 import tempfile
 import warnings
 
@@ -161,8 +163,21 @@ def _describe(conn, blob: bytes, converted: bool) -> dict:
     }
 
 
+# The loader's refusal of an amplicon header no format matches, naming the header.
+NO_FORMAT = re.compile(r"No registered amplicon format matches .*columns were: (\[.*\])", re.S)
+
+
 def read_preflight(data, name: str) -> dict:
-    conn, blob, converted = _open(bytes(data), name)
+    try:
+        conn, blob, converted = _open(bytes(data), name)
+    except ValueError as exc:
+        # The loader names the header it refused; say which required columns it lacks.
+        m = NO_FORMAT.search(str(exc))
+        header = set(ast.literal_eval(m.group(1))) if m else set()
+        missing = [c.name for c in AMPLICON_COLUMNS if c.required and c.name not in header]
+        if m and missing:
+            raise ValueError(f"missing required column(s): {', '.join(missing)}") from exc
+        raise
     try:
         return _describe(conn, blob, converted)
     finally:

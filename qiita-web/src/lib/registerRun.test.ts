@@ -1,14 +1,18 @@
 import { describe, expect, it } from 'vitest';
 import {
+  barcodeProblems,
   base64,
+  failureText,
   firstSentence,
   legacyStudyId,
   loadTickets,
   matchBiosamples,
   missingScopes,
   pairBams,
+  poolOutcomes,
   poolVerdict,
   runFolderErrorText,
+  sampleLabels,
   sharedTubes,
   sheetErrorText,
   unprefixed,
@@ -55,6 +59,15 @@ describe('matchBiosamples', () => {
   it('fills a replicated name once', () => {
     expect(matchBiosamples([s('mouse.2'), s('mouse.2')], known, null).fills).toHaveLength(1);
   });
+  it('names each tube the study holds no biosample for, zero-padded or not', () => {
+    const k = [
+      { export_entity_id: 'QB1', sample_name: 'a', matrix_tube_id: '0363156740' },
+      { export_entity_id: 'QB2', sample_name: 'b', matrix_tube_id: null }
+    ];
+    const m = matchBiosamples([s('a', { tube: '363156740' }), s('x', { tube: '363999999' }), s('nope')], k, null);
+    expect(m.tubes).toEqual([['x', '363999999']]);
+    expect(m.unmatched).toEqual(['nope']);
+  });
   it('keeps a name that only looks prefixed', () => {
     expect(unprefixed('16541.x', '1654')).toBe('16541.x');
   });
@@ -95,6 +108,25 @@ describe('plain-language refusals', () => {
       'Row 4 has 22 columns but the header has 41. The file may be cut short or have stray tabs; export it again from Excel.'
     );
   });
+  it('names the columns a sheet lacks, and only suggests tab-delimited when it isn’t', () => {
+    expect(sheetErrorText('ValueError: missing required column(s): barcode')).toBe(
+      'The sheet has no barcode column. Add it and drop the sheet again.'
+    );
+    expect(sheetErrorText('ValueError: missing required column(s): barcode, primer')).toMatch(/no barcode, primer columns\. Add them/);
+    const nf = "ValueError: No registered amplicon format matches this prep template's header; columns were: ['a']";
+    expect(sheetErrorText(nf, true)).not.toContain('Tab delimited');
+    expect(sheetErrorText(nf, false)).toContain('Tab delimited');
+  });
+  it('says a validation error as a sentence', () => {
+    const tb =
+      "Traceback (most recent call last):\nValueError: Validation errors:\n  [Data] 1 row(s) whose control_description disagrees with the sample name: 'BLANK.IBD.5.Z9' says '' but its name implies 'negative_control'";
+    expect(sheetErrorText(tb)).toBe(
+      'BLANK.IBD.5.Z9 is named as a negative control but its control_description is blank. Fix the sheet and drop it again.'
+    );
+    expect(sheetErrorText('ValueError: Validation errors:\n  [Data] something else\n  [Run] and more.')).toBe(
+      'something else. and more. Fix the sheet and drop it again.'
+    );
+  });
   it('says what a missing run folder means, without host paths', () => {
     const t = runFolderErrorText('X1', { status: 422, detail: 'no run folder matches this run id — path: X1, ingest_roots: ["/secret"]' });
     expect(t).toMatch(/^No run folder named “X1”/);
@@ -102,6 +134,83 @@ describe('plain-language refusals', () => {
   });
   it('keeps a server message’s first sentence', () => {
     expect(firstSentence('the step stopped; ticket 11 may have stored the reads. Run qiita ticket run 11.')).toBe('the step stopped.');
+  });
+});
+
+describe('failureText', () => {
+  it('takes a tool’s error line from its stderr tail', () => {
+    const r =
+      "container exited 1; stderr tail:\nSample Sheet Warning: no Sample_Project.\nWARNING: Sample Sheet Warning: No per-sample subdirectories.\nERROR: Could not detect input BCL file format based upon files present";
+    expect(failureText(r)).toBe('Could not detect input BCL file format based upon files present.');
+  });
+  it('takes a traceback’s exception line, else the last line that isn’t a warning', () => {
+    expect(failureText('step exited 1; stderr tail:\n  File "x.py"\nValueError: bad sheet')).toBe('ValueError: bad sheet.');
+    expect(failureText('container exited 2; stderr tail:\nreading run\nno tiles found\nWARNING: slow disk')).toBe('no tiles found.');
+  });
+  it('keeps a one-line reason’s first sentence, and says a missing one', () => {
+    expect(failureText('BCL Convert exited 1. See the log.')).toBe('BCL Convert exited 1.');
+    expect(failureText('container exited 1; stderr tail:\n')).toBe('container exited 1.');
+    expect(failureText(null)).toBe('The job failed.');
+  });
+});
+
+describe('barcodeProblems', () => {
+  const b = (name: string, barcode: string | null, rc = false) => ({ item_id: name, sample_name: name, barcode, barcodes_are_rc: rc });
+  it('names samples sharing a barcode, after reverse-complementing', () => {
+    expect(barcodeProblems([b('a', 'AATAACTAGGGT'), b('b', 'aataactagggt'), b('c', 'ACGT')]).shared).toEqual([['AATAACTAGGGT', ['a', 'b']]]);
+    // ACCT is AGGT reverse-complemented: one read index.
+    expect(barcodeProblems([b('a', 'AGGT', true), b('b', 'ACCT')]).shared).toEqual([['AGGT', ['a', 'b']]]);
+    expect(barcodeProblems([b('a', 'AGGT', true), b('b', 'AGGT', false)]).shared).toEqual([]);
+  });
+  it('names a blank barcode and one with an N', () => {
+    expect(barcodeProblems([b('a', null), b('b', ' '), b('c', 'ACNT'), b('d', 'ACGT')]).bad).toEqual([
+      ['a', null],
+      ['b', null],
+      ['c', 'ACNT']
+    ]);
+  });
+});
+
+describe('sampleLabels', () => {
+  it('tells same-named samples apart by tube, else by row', () => {
+    const l = sampleLabels([
+      { key: '1', name: 'BLANK.A1', tube: '364353076' },
+      { key: '7', name: 'BLANK.A1', tube: null },
+      { key: '2', name: 's.2', tube: '1' }
+    ]);
+    expect([...l.values()]).toEqual(['BLANK.A1 (tube 364353076)', 'BLANK.A1 (row 7)', 's.2']);
+  });
+});
+
+describe('poolOutcomes', () => {
+  it('says no reads from this run’s own prep sample, not another run’s column', () => {
+    const o = poolOutcomes(
+      [
+        { label: 'a', biosample: 'QB1', reads: 300 },
+        { label: 'b', biosample: 'QB2', reads: 0 },
+        { label: 'c', biosample: 'QB3', reads: 40 }
+      ],
+      [
+        { biosample: 'QB1', reads: 280, asvs: 12 },
+        // QB2's column is an earlier run's: b had no reads in this one.
+        { biosample: 'QB2', reads: 290, asvs: 9 }
+      ]
+    );
+    expect(o.rows.map((r) => [r.sample, r.outcome, r.reads, r.inAsvs, r.asvs])).toEqual([
+      ['b', 'no reads', 0, null, null],
+      ['c', 'no ASVs', 40, null, null],
+      ['a', 'ASVs', 300, 280, 12]
+    ]);
+    expect([o.withAsvs, o.noAsvs, o.noReads]).toEqual([1, 1, 1]);
+  });
+  it('takes a resequenced biosample’s column only when its reads could fill just one', () => {
+    const cols = [
+      { biosample: 'QB1', reads: 900, asvs: 30 },
+      { biosample: 'QB1', reads: 250, asvs: 8 },
+      { biosample: 'QB1', reads: 260, asvs: 7 }
+    ];
+    expect(poolOutcomes([{ label: 'a', biosample: 'QB1', reads: 255 }], cols).rows[0]).toMatchObject({ inAsvs: 250, asvs: 8 });
+    expect(poolOutcomes([{ label: 'a', biosample: 'QB1', reads: 300 }], cols).rows[0]).toMatchObject({ outcome: 'ASVs', inAsvs: null, asvs: null });
   });
 });
 
