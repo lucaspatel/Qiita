@@ -73,15 +73,26 @@ def _message(value, raw_msgs: list[str], rule: dict, kind: str) -> str:
         which = "host type" if "host_type" in " ".join(raw_msgs) else "sample type"
         return f"Unknown {which} '{v}': metameq has no rules for it, so this row was not checked."
     tail = f" Or one of: {', '.join(terms)}." if terms else ""
+    # An empty cell first: metameq checked what it filled in, not the blank, so
+    # the value-shaped messages below would describe a value the cell doesn't hold.
+    if not v.strip():
+        if is_date:
+            want = "a date (YYYY-MM-DD)"
+        elif allowed:
+            want = "one of: " + ", ".join(allowed[:5]) + ("…" if len(allowed) > 5 else "")
+        elif any("number" in m for m in raw_msgs):
+            want = "a number"
+        else:
+            want = ""
+        need = f" Needs {want}.{tail}" if want else (f" {desc}" if desc else "")
+        return f"Required, but empty.{need}"
     if is_date:
         return f"'{v}' is not a date. Use YYYY-MM-DD, optionally with HH:MM.{tail}"
     if any("number" in m for m in raw_msgs):
         return f"'{v}' is not a number.{tail}"
-    if any(m.startswith("unallowed value") for m in raw_msgs):
+    if any("unallowed value" in m for m in raw_msgs):
         shown = ", ".join(allowed[:5]) + ("…" if len(allowed) > 5 else "")
-        return f"'{v}' is not an allowed value. Allowed: {shown}."
-    if any("required" in m or "empty" in m for m in raw_msgs):
-        return f"Required, but empty.{' ' + desc if desc else ''}"
+        return f"'{v}' is not an allowed value. Allowed: {shown}.{tail}"
     return (
         "; ".join(dict.fromkeys(m for m in raw_msgs if m != "no definitions validate"))
         or "Invalid value."
@@ -97,7 +108,9 @@ def review(validation_result: dict, data_path: str, config_path: str, file_ext: 
     cfg = Config(config_path)
     sep = "," if file_ext == ".csv" else "\t"
     raw = pd.read_csv(data_path, sep=sep, dtype=str, keep_default_na=False)
-    rows = raw.set_index(SAMPLE_NAME_KEY, drop=False)
+    # A repeated sample name is the page's to refuse; here its first row stands for it,
+    # so a lookup by name is always one row.
+    rows = raw.drop_duplicates(SAMPLE_NAME_KEY).set_index(SAMPLE_NAME_KEY, drop=False)
 
     by_cell: dict[tuple[str, str], list[str]] = defaultdict(list)
     for m in r.get("validationErrors") or []:

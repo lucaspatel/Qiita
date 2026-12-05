@@ -51,13 +51,11 @@ test('a mixed stool-and-blank sheet: a bad date is flagged on the human rows, fi
 });
 
 test('"NA" typed where a number belongs is flagged, not passed through', async ({ page, api }) => {
-  test.fail(true, 'validation.py reads the sheet with pandas\' default NA parsing, so "NA" passes as missing and uploads verbatim');
   const { list } = await loadSheet(page, api, humans(2, { host_age: 'NA' }));
   await expect(group(list, 'host_age', "'NA'")).toBeVisible({ timeout: 5_000 });
 });
 
 test('an empty required cell is called empty, not "\'\' is not a number"', async ({ page, api }) => {
-  test.fail(true, 'metadata_review.py tests for a number before it tests for empty, so an empty latitude reads "\'\' is not a number"');
   // The blank's latitude is empty: the human rows give the sheet the column.
   const { list } = await loadSheet(page, api, MIXED.map((r) => ({ ...r, collection_timestamp: '2026-01-04' })));
   await expect(group(list, 'latitude', 'empty')).toBeVisible();
@@ -65,7 +63,6 @@ test('an empty required cell is called empty, not "\'\' is not a number"', async
 });
 
 test("filling metameq's defaults leaves nothing metameq then rejects", async ({ page, api }) => {
-  test.fail(true, "metameq fills 'not applicable' into a blank's latitude, longitude, elevation and dna_extracted, values their own rules refuse");
   const { dialog, list } = await loadSheet(page, api, MIXED.map((r) => ({ ...r, collection_timestamp: '2026-01-04' })));
   await dialog.getByRole('button', { name: /^Fill \d+ defaults$/ }).click();
   await expect(dialog.getByText(/\d+ changed/)).toBeVisible();
@@ -73,7 +70,12 @@ test("filling metameq's defaults leaves nothing metameq then rejects", async ({ 
 });
 
 test('a repeated sample name is caught by the check', async ({ page, api }) => {
-  test.fail(true, 'neither metameq nor the page checks sample_name for repeats; the user finds out from the upload refusal');
   const { list } = await loadSheet(page, api, [...humans(2), humans(1)[0]]);
   await expect(list.getByText(/gut\.1.*(more than once|repeated|duplicate|unique)/i)).toBeVisible({ timeout: 5_000 });
+});
+
+test('a repeated sample name still lets metameq check the other findings', async ({ page, api }) => {
+  const { list } = await loadSheet(page, api, [...humans(2, { host_age: 'NA' }), humans(1, { host_age: 'NA' })[0]]);
+  await expect(group(list, 'host_age', "'NA'")).toBeVisible({ timeout: RECHECK });
+  await expect(list.getByText(/Couldn't validate/)).toHaveCount(0);
 });
