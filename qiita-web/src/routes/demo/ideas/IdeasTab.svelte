@@ -12,14 +12,14 @@
   import QcVerdict from './QcVerdict.svelte';
   import Resequenced from './Resequenced.svelte';
   import RunDashboard from './RunDashboard.svelte';
-  import SampleQc from './SampleQc.svelte';
+  import FastQc from './FastQc.svelte';
 
   const IDEAS: { id: string; label: string; view: Component }[] = [
     { id: 'pool-qc', label: 'Pool QC', view: PoolQc },
     { id: 'run', label: 'Run dashboard', view: RunDashboard },
     { id: 'failures', label: 'Failure triage', view: FailureTriage },
     { id: 'verdict', label: 'QC verdict', view: QcVerdict },
-    { id: 'sample-qc', label: 'Sample QC', view: SampleQc },
+    { id: 'fastqc', label: 'FastQC', view: FastQc },
     { id: 'attrition', label: 'Attrition', view: Attrition },
     { id: 'plate', label: 'Plate heatmap', view: PlateHeatmap },
     { id: 'diversity', label: 'Diversity', view: AlphaDiversity },

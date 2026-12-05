@@ -13,7 +13,7 @@ export function rng(seed: number) {
     return ((t ^ (t >>> 14)) >>> 0) / 4294967296;
   };
 }
-const normal = (r: () => number) => Math.sqrt(-2 * Math.log(r() || 1e-9)) * Math.cos(2 * Math.PI * r());
+export const normal = (r: () => number) => Math.sqrt(-2 * Math.log(r() || 1e-9)) * Math.cos(2 * Math.PI * r());
 
 export const median = (v: number[]) => {
   const s = [...v].sort((a, b) => a - b);
@@ -225,36 +225,6 @@ export function checks(s: Sample): Check[] {
   ];
 }
 export const worst = (cs: Check[]): Severity => (cs.some((c) => c.severity === 'fail') ? 'fail' : cs.some((c) => c.severity === 'warn') ? 'warn' : 'pass');
-
-// ---- Per-sample read QC (fastp-like) -----------------------------------------------
-
-/** What makes a sample's reads odd, for the few the Sample QC mockup calls out. */
-export type QcOdd = { gcShift?: number; tailDrop?: boolean; short?: boolean };
-export type ReadQc = { qual: number[]; gc: number[]; len: number[] };
-/** The pool's spread per position: quartiles across its samples. */
-export type Band = { lo: number[]; mid: number[]; hi: number[] };
-/** Mean quality by position (150 cycles), GC histogram (% of reads in 2% bins), read
- *  length histogram (% of reads, 100–151 bp). Fewer reads, noisier curves. */
-export function readQc(seed: number, mate: 1 | 2, reads: number, opts: QcOdd & { filtered?: boolean } = {}): ReadQc {
-  const r = rng(seed * 7 + mate);
-  const level = 0.9 * normal(r);
-  const drop = (mate === 2 ? 5 : 2.5) * (1 + 0.2 * normal(r));
-  const noise = 0.06 + 6 / Math.sqrt(Math.max(reads, 20));
-  const qual = Array.from({ length: 150 }, (_, i) => {
-    let q = 35.5 + level - (drop * i * i) / 22500 - (i < 4 ? 3 - i : 0) + noise * normal(r);
-    if (opts.tailDrop && mate === 2 && i > 95) q -= (14 * (i - 95) ** 2) / 3025;
-    // Filtering trims the low-quality tails, so what is left reads better.
-    return opts.filtered && q < 30 ? 30 - (30 - q) * 0.3 : q;
-  });
-  const gcMean = 54 + 1.1 * normal(r) + (opts.gcShift ?? 0);
-  const gcRaw = Array.from({ length: 50 }, (_, b) => Math.exp(-((b * 2 + 1 - gcMean) ** 2) / (2 * 3.5 ** 2)) * (1 + noise * normal(r)));
-  const len = Array.from({ length: 52 }, (_, i) => (opts.short ? Math.exp(-((i - 18) ** 2) / 60) * 0.6 : 0) + (i === 51 ? 1 : 0));
-  return { qual, gc: pct(gcRaw), len: pct(len) };
-}
-const pct = (v: number[]) => {
-  const sum = v.reduce((a, b) => a + Math.max(0, b), 0);
-  return v.map((d) => (Math.max(0, d) / sum) * 100);
-};
 
 // ---- Attrition --------------------------------------------------------------------
 
