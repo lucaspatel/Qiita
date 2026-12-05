@@ -56,3 +56,19 @@ test.describe('demo, Components tab (the shared-component gallery)', () => {
     await expectAccessible(page);
   });
 });
+
+test('demo, Ideas tab: every mockup renders within the screen', async ({ page }, info) => {
+  await page.goto('/demo');
+  await page.getByRole('navigation', { name: 'Demos' }).getByRole('button', { name: 'Ideas' }).click();
+  // A list on a wide screen, a select on a phone.
+  const select = page.getByRole('combobox', { name: 'Idea' });
+  // Read from the DOM: the select is hidden on a wide screen.
+  const names = await page.locator('select[aria-label="Idea"] option').allTextContents();
+  expect(names).toHaveLength(10);
+  for (const [i, name] of names.entries()) {
+    if (info.project.use.isMobile) await select.selectOption({ index: i });
+    else await page.getByRole('navigation', { name: 'Ideas' }).getByRole('button', { name: name.replace(/^\d+\. /, '') }).click();
+    await expect(page.getByText(/Feeds:/)).toBeVisible();
+    await expectFitsViewport(page);
+  }
+});
