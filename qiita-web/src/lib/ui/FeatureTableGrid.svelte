@@ -54,8 +54,9 @@
   );
 
   const short = (f: number) => {
-    const taxon = table.taxonomyOf.get(table.features[f])?.split(';').at(-1);
-    if (taxon) return taxon;
+    // `s__Bacteroides vulgatus` -> `B. vulgatus`; `g__Bacteroides` -> `Bacteroides`.
+    const taxon = table.taxonomyOf.get(table.features[f])?.split(';').at(-1)?.replace(/^[a-z]__/, '');
+    if (taxon) return taxon.replace(/^(\w)\w*\s+(?=\S)/, '$1. ');
     const seq = table.sequenceOf.get(table.features[f]) ?? table.features[f];
     return seq.length > 10 ? `${seq.slice(0, 10)}…` : seq;
   };
