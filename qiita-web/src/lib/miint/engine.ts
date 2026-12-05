@@ -38,4 +38,7 @@ export function miint(): Promise<Miint> {
 }
 
 /** A name for a file or table that no concurrent call will also use. */
-export const scratchName = (stem: string) => `${stem}_${crypto.randomUUID().replaceAll('-', '')}`;
+// getRandomValues, not randomUUID: randomUUID exists only in a secure context, and
+// a dev server reached over plain http on a LAN address is not one.
+export const scratchName = (stem: string) =>
+  `${stem}_${Array.from(crypto.getRandomValues(new Uint8Array(16)), (b) => b.toString(16).padStart(2, '0')).join('')}`;

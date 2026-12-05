@@ -14,3 +14,6 @@ tests/.cache/
 
 # a locally built miint extension (VITE_MIINT_EXTENSION_URL=/miint-local/miint.duckdb_extension.wasm)
 /static/miint-local/
+
+# the dev server's https certificate (scripts/dev-https.sh)
+/.tls/

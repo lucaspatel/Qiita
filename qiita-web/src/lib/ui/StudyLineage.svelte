@@ -55,7 +55,7 @@
   import ColorPanel from './ColorPanel.svelte';
   import { colorBy, defaultColorVar, fieldValue, natural, shapeBy } from '$lib/colorBy';
   import { metadataFields } from '$lib/features/metadata/samples';
-  import type { MetaField } from '$lib/api';
+  import type { ApiResult, MetaField } from '$lib/api';
   import { studyMetadata } from '$lib/studyMetadata.svelte';
   import { loadPlotPrefs, savePlotPrefs } from '$lib/plotPrefs';
   import {
@@ -556,7 +556,10 @@
 
   async function loadPcoa(processingIdx: string, ref: TableRef, protocol: string, taxonomy?: ReferenceHandle) {
     pcoaFor = { ...pcoaFor, [processingIdx]: { state: 'loading' } };
-    const loaded = await studyTable(handle(), ref, taxonomy);
+    // Anything thrown on the way ends in the panel's error, never an endless spinner.
+    const loaded = await studyTable(handle(), ref, taxonomy).catch(
+      (e): ApiResult<FeatureTable> => ({ ok: false, status: 0, detail: String(e) })
+    );
     if (!loaded.ok) {
       pcoaFor = { ...pcoaFor, [processingIdx]: { state: 'error', message: `feature table: ${loaded.detail}` } };
       return;

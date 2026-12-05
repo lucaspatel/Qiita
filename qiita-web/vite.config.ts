@@ -149,6 +149,12 @@ function empBarcodesPlugin(): Plugin {
   };
 }
 
+function devTls() {
+  const dir = process.env.QIITA_DEV_TLS;
+  if (!dir) return undefined;
+  return { cert: readFileSync(join(dir, 'cert.pem')), key: readFileSync(join(dir, 'key.pem')) };
+}
+
 export default defineConfig(({ command }) => {
   const dev = command === 'serve' ? loadEnvironments() : { envs: [], current: '' };
   const proxy: Record<string, ProxyOptions> = {};
@@ -188,7 +194,8 @@ export default defineConfig(({ command }) => {
       __QIITA_DEV_ENVS__: JSON.stringify(dev.envs),
       __QIITA_DEV_DEFAULT_ENV__: JSON.stringify(dev.current)
     },
-    server: { proxy },
+    // `npm run dev:https` (scripts/dev-https.sh) names the certificate's directory.
+    server: { proxy, https: devTls() },
     // Unit tests run in node (*.test.ts) and component tests in jsdom (*.svelte.test.ts);
     // vitest.workspace.ts splits them. Browser workflows are Playwright's (tests/e2e).
     test: {

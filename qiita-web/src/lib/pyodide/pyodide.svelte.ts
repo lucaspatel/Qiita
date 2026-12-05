@@ -89,6 +89,18 @@ export type PreflightRead = {
   }[];
 };
 
+/** Why the worker will not start on this page, or null. WebKit (Safari, and every
+ *  iOS browser) runs JavaScript and WebAssembly without its JIT on an insecure
+ *  origin (plain http to anything but localhost): measured about 50x slower, which
+ *  turns a seconds-long PCoA into many minutes with no sign of progress. */
+export function insecureContextProblem(): string | null {
+  if (globalThis.isSecureContext !== false) return null;
+  return (
+    `Python analyses need a secure page (https, or http://localhost); this one is plain http on ${location.host}, ` +
+    'where Safari runs WebAssembly without its JIT. Serve the dev server with `npm run dev:https`.'
+  );
+}
+
 class MetameqValidator {
   loadState = $state<PyodideLoadState>('idle');
   loadProgress = $state(0);
@@ -115,7 +127,8 @@ class MetameqValidator {
     if (this.#worker) return;
     const w = new Worker('/pyodide-worker.js');
     w.onmessage = (e) => this.#onMessage(e);
-    w.onerror = (err) => this.#fail(`Worker error: ${err.message}`);
+    w.onerror = (err) => this.#fail(`Worker error: ${err.message || 'the worker stopped'}`);
+    w.onmessageerror = () => this.#fail('Worker error: a message could not be read');
     this.#worker = w;
     this.loadState = 'loading-core';
     this.loadProgress = 5;
@@ -127,11 +140,19 @@ class MetameqValidator {
     });
   }
 
+  /** The worker is gone: every waiting call fails with `message`, and the next
+   *  call boots a new worker. */
   #fail(message: string) {
     this.error = message;
     this.loadState = 'error';
     for (const w of this.#readyWaiters) w.reject(new Error(message));
     this.#readyWaiters = [];
+    for (const p of this.#pending.values()) p.reject(new Error(message));
+    this.#pending.clear();
+    this.#worker?.terminate();
+    this.#worker = null;
+    this.#booted = false;
+    this.installed = [];
   }
 
   #onMessage(event: MessageEvent) {
@@ -164,6 +185,12 @@ class MetameqValidator {
   /** Boots the worker if needed; `set` names the packages the caller's analysis
    *  will install, so progress starts from there rather than the last install. */
   #ready(set: PackageSet): Promise<void> {
+    const insecure = insecureContextProblem();
+    if (insecure) {
+      this.error = insecure;
+      this.loadState = 'error';
+      return Promise.reject(new Error(insecure));
+    }
     if (!this.has(set)) {
       this.loadState = this.#booted ? 'installing-packages' : 'loading-core';
       this.loadProgress = this.#booted ? 50 : 5;
