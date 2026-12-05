@@ -138,7 +138,8 @@
     canEditColumns?: boolean;
     /** `row:column` → message, by index in `rows`; the cell is marked. */
     issues?: Map<string, string>;
-    /** `row:column` → the value before a fix, by index in `rows`; the cell is tinted. */
+    /** `row:column` → a changed cell's tooltip, worded by the caller (what it was), by
+     *  index in `rows`; the cell is tinted. */
     changes?: Map<string, string>;
     empty?: string;
     /** Controls at the toolbar's right. */
@@ -1234,7 +1235,7 @@
                     {issue ? 'bg-red-50 text-red-800' : custom ? custom : was !== undefined ? 'bg-teal-50 text-teal-800' : filling ? 'bg-teal-50' : canSelect && cell.getIsSelected() && !focused ? 'bg-teal-600/5' : stick(j) ? 'bg-white group-hover:bg-gray-50' : spec?.scope === 'local' ? 'bg-gray-50 group-hover:bg-gray-100' : 'group-hover:bg-gray-50'}
                     {spec?.locked && isEditable ? 'text-gray-500' : 'text-gray-700'}"
                   style:left={stick(j) ? `${pinLeft}px` : undefined}
-                  title={issue ?? (was !== undefined ? `Was '${was}'` : (spec?.title?.(row.original) ?? (fixed && !spec?.cell ? text(value) : undefined)))}
+                  title={issue ?? (was !== undefined ? was : (spec?.title?.(row.original) ?? (fixed && !spec?.cell ? text(value) : undefined)))}
                   onmousedown={(e) => onCellDown(e, cell, i, j)}
                   onclick={(e) => oncellclick?.(row.original, cell.column.id, e)}
                   onmouseenter={(e) => canSelect && onCellEnter(e, cell, i, j)}

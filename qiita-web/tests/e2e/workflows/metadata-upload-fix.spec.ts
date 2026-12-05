@@ -136,7 +136,6 @@ test('editing a flagged cell clears its finding, counts as a change, and is what
 });
 
 test("an edited cell's tooltip names the value it replaced, once", async ({ page, api }) => {
-  test.fail(true, 'the grid wraps the sheet\'s "Was \'…\'" note in a second "Was \'…\'", so the tooltip reads Was \'Was \'yesterday\'\'');
   await openUploader(page, api);
   await load(page, tsv([{ sample_name: 'gut.1', ...HUMAN_STOOL, collection_timestamp: 'yesterday' }]));
   await checked(page);
