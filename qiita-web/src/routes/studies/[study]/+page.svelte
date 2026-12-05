@@ -265,10 +265,24 @@
       </Card>
     {/if}
   </div>
+{:else if auth.isSet && !resolveErr}
+  <!-- The record's card, held in place while it loads, so the lineage below it
+       doesn't move when it lands. -->
+  <div class="mb-4">
+    <Card bodyClass="">
+      <div class="border-b border-gray-200 px-4 pt-1 sm:px-6"><Tabs tabs={TABS} bind:active={tab} /></div>
+      <div class="h-13"></div>
+    </Card>
+  </div>
 {/if}
 
-{#if auth.isSet && studyIdx && typeof rec?.export_entity_id === 'string'}
-  <StudyPools {studyIdx} studyHandle={rec.export_entity_id} />
+<!-- Mounted from the first paint, so its loading indicator is the page's one: it
+     waits for the study's idx and its record's handle itself. -->
+{#if auth.isSet && !resolveErr && (!record || (record.ok && typeof rec?.export_entity_id === 'string'))}
+  <StudyPools
+    {studyIdx}
+    studyHandle={rec && rec.study_idx === studyIdx && typeof rec.export_entity_id === 'string' ? rec.export_entity_id : null}
+  />
 {/if}
 
 <Modal bind:open={addOpen} size={sheetLoaded ? 'full' : 'sm'} flush title="Add samples">

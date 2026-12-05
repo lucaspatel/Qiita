@@ -3,7 +3,7 @@
   // (count · platform · samples) now lives in the study's Details tab.
   import StudyLineage from './StudyLineage.svelte';
 
-  let { studyIdx, studyHandle }: { studyIdx: number; studyHandle: string } = $props();
+  let { studyIdx, studyHandle }: { studyIdx: number; studyHandle: string | null } = $props();
 </script>
 
 <StudyLineage {studyIdx} {studyHandle} />

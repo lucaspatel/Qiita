@@ -26,6 +26,7 @@
     loadLineageInputs,
     studyTable,
     tableColumns,
+    type LineageStep,
     type LoadedLineage
   } from '$lib/lineage/sources';
   import Alert from './Alert.svelte';
@@ -66,14 +67,30 @@
     type TableView
   } from '$lib/tableViews';
 
-  // `studyHandle` is the study's QS: feature tables are asked for by it.
-  let { studyIdx, studyHandle }: { studyIdx: number; studyHandle: string } = $props();
+  // `studyIdx` is 0 while the page resolves it, and `studyHandle` (the study's QS,
+  // which feature tables are asked for by) null until its record is in: the card
+  // shows the one loading indicator from the page's first paint.
+  let { studyIdx, studyHandle }: { studyIdx: number; studyHandle: string | null } = $props();
+  const handle = () => {
+    if (studyHandle == null) throw new Error('feature table read before the study record');
+    return studyHandle;
+  };
 
   let inputs = $state.raw<LoadedLineage | null>(null);
   // Each table's columns, as they load (see `loadTables`), and the ones that failed.
   let tables = $state.raw<Map<string, TableColumns>>(new Map());
   let tableErrors = $state.raw<string[]>([]);
-  let tablesPending = $state(0);
+  // -1 until the reads start (they wait for the study's handle).
+  let tablesPending = $state(-1);
+  let tablesTotal = $state(0);
+  let tablesFor: LoadedLineage | null = null;
+  $effect(() => {
+    if (inputs && studyHandle && tablesFor !== inputs) {
+      tablesFor = inputs;
+      const idx = studyIdx;
+      untrack(() => loadTables(idx));
+    }
+  });
   // Sample labels are their biosamples' public names, which arrive with the study's
   // metadata; the graph draws before them. A table's columns are keyed by those
   // names, so the tables join only once they are in.
@@ -97,10 +114,44 @@
     if (fresh) shown = { idx: studyIdx, groups: fresh.groups };
   });
   const data = $derived(fresh ?? (shown?.idx === studyIdx ? shown : null));
-  const loadingStep = $derived(
-    !inputs ? 'Reading sequenced samples…' : !names ? 'Reading sample names…' : 'Reading feature tables…'
-  );
-  let progress = $state<{ done: number; total: number } | null>(null);
+  // The one loading indicator: a step label (the first step not done) and a ring.
+  // Each step holds a fixed share of the ring, filled by its own count as that
+  // arrives (a step not yet counted is empty), so the ring reaches the end only
+  // when every step has; `shownProgress` keeps it from ever moving back.
+  const STEP_SHARE = { study: 0.05, samples: 0.45, pools: 0.15, names: 0.2, tables: 0.15 };
+  let steps = $state<Partial<Record<LineageStep, [number, number]>>>({});
+  const loadState = $derived.by(() => {
+    const meta = studyMetadata.studyIdx === studyIdx && studyIdx ? studyMetadata : null;
+    const count = (what: string, got: [number, number] | null | undefined) =>
+      got && { label: `Loading ${what} (${got[0].toLocaleString()} of ${got[1].toLocaleString()})…`, frac: got[1] ? got[0] / got[1] : 1 };
+    const list: [keyof typeof STEP_SHARE, { label: string; frac: number }][] = [
+      ['study', { label: 'Loading study…', frac: studyIdx && studyHandle != null ? 1 : 0 }],
+      ['samples', count('sequenced samples', steps.samples) ?? { label: 'Loading sequenced samples…', frac: 0 }],
+      ['pools', count('pools', steps.pools) ?? { label: 'Loading pools…', frac: 0 }],
+      [
+        'names',
+        meta?.error
+          ? { label: '', frac: 1 }
+          : (count('sample names', meta?.total ? [meta.samples.length, meta.total] : null) ?? { label: 'Loading sample names…', frac: 0 })
+      ],
+      [
+        'tables',
+        count('feature tables', tablesPending >= 0 ? [tablesTotal - tablesPending, tablesTotal] : null) ?? {
+          label: 'Loading feature tables…',
+          frac: 0
+        }
+      ]
+    ];
+    return {
+      label: list.find(([, x]) => x.frac < 1)?.[1].label ?? 'Loading…',
+      progress: list.reduce((a, [k, x]) => a + STEP_SHARE[k] * x.frac, 0)
+    };
+  });
+  let shownProgress = $state(0);
+  $effect(() => {
+    const p = loadState.progress;
+    untrack(() => p > shownProgress && (shownProgress = p));
+  });
   let error = $state('');
   // Selected node per group (keyed by prep protocol).
   let selected = $state<Record<string, string | null>>({});
@@ -255,10 +306,12 @@
 
   async function load(idx: number) {
     error = '';
-    progress = null;
+    steps = {};
+    tablesPending = -1;
+    if (!shown) shownProgress = 0;
     studyMetadata.load(idx);
-    const r = await loadLineageInputs(idx, (done, total) => {
-      if (idx === studyIdx) progress = { done, total };
+    const r = await loadLineageInputs(idx, (step, done, total) => {
+      if (idx === studyIdx) steps = { ...steps, [step]: [done, total] };
     });
     if (idx !== studyIdx) return;
     if (!r.ok) {
@@ -267,7 +320,6 @@
       return;
     }
     inputs = r.data;
-    loadTables(idx);
     const built = buildLineage({ ...r.data, names: new Map(), tables });
     // Pick up the last settings chosen here; each is checked against the data
     // before it is used (see the validation effect and the depth restores).
@@ -294,9 +346,10 @@
     const refs = new Map(inputs!.tableRuns.map((run) => [tableKey(tableRef(run)), tableRef(run)]));
     tables = new Map();
     tableErrors = [];
+    tablesTotal = refs.size;
     tablesPending = refs.size;
     for (const [key, ref] of refs)
-      studyTable(studyHandle, ref).then((r) => {
+      studyTable(handle(), ref).then((r) => {
         if (idx !== studyIdx) return;
         // eslint-disable-next-line svelte/prefer-svelte-reactivity -- a copy that is assigned whole, never mutated once state
         if (r.ok) tables = new Map(tables).set(key, tableColumns(r.data));
@@ -503,7 +556,7 @@
 
   async function loadPcoa(processingIdx: string, ref: TableRef, protocol: string, taxonomy?: ReferenceHandle) {
     pcoaFor = { ...pcoaFor, [processingIdx]: { state: 'loading' } };
-    const loaded = await studyTable(studyHandle, ref, taxonomy);
+    const loaded = await studyTable(handle(), ref, taxonomy);
     if (!loaded.ok) {
       pcoaFor = { ...pcoaFor, [processingIdx]: { state: 'error', message: `feature table: ${loaded.detail}` } };
       return;
@@ -868,7 +921,7 @@
   <Card title="Processing lineage"><PanelMessage tone="error">{error}</PanelMessage></Card>
 {:else if !data}
   <Card title="Processing lineage">
-    <Spinner label={loadingStep} progress={!inputs && progress?.total ? progress.done / progress.total : undefined} />
+    <Spinner label={loadState.label} progress={shownProgress} />
   </Card>
 {:else if data.groups.length === 0}
   <Card title="Processing lineage">

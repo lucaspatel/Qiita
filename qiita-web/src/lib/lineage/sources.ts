@@ -96,12 +96,16 @@ export type LoadedLineage = Omit<LineageInputs, 'tables' | 'names'> & {
   unreadable: number;
 };
 
+/** What `loadLineageInputs` reads in turn, each counted as it goes. */
+export type LineageStep = 'samples' | 'pools';
+
 /** Fails only when the study's own listings do. A sample whose read fails is left out
  *  and counted; a pool-level read that is refused leaves that part of the graph out.
- *  `onProgress` hears how many of the study's sequenced samples have been read. */
+ *  `onProgress` hears how many of the study's sequenced samples, then of its pools,
+ *  have been read. */
 export async function loadLineageInputs(
   studyIdx: number,
-  onProgress?: (done: number, total: number) => void
+  onProgress?: (step: LineageStep, done: number, total: number) => void
 ): Promise<ApiResult<LoadedLineage>> {
   // Every run, unfiltered, for the table methods' runs: the pool filter finds a run
   // through the assembly gate only, so it never lists an amplicon run.
@@ -118,11 +122,11 @@ export async function loadLineageInputs(
 
   const total = idxs.data.idxs.length;
   let done = 0;
-  onProgress?.(done, total);
+  onProgress?.('samples', done, total);
   const read = await inBatches(idxs.data.idxs, async (ss) => {
     const r = await api.studySequencedSample(studyIdx, ss);
     const range = r.ok && !r.data.retired ? await api.sequenceRange(r.data.prep_sample_idx) : null;
-    onProgress?.(++done, total);
+    onProgress?.('samples', ++done, total);
     if (!r.ok || !range) return r;
     // 404 is the answer for a sample whose reads have not landed.
     if (!range.ok && range.status !== 404) return range;
@@ -154,6 +158,8 @@ export async function loadLineageInputs(
   );
 
   const poolList = pools.data.sequenced_pool;
+  let poolsDone = 0;
+  onProgress?.('pools', 0, poolList.length);
   const perPool = await Promise.all(
     poolList.map(async (p) => {
       const pool = p.sequenced_pool_idx;
@@ -182,6 +188,7 @@ export async function loadLineageInputs(
           return { pool, alignment, cohort: r.ok ? r.data.prep_sample_idx : null };
         })
       );
+      onProgress?.('pools', ++poolsDone, poolList.length);
       return {
         demux: completion.ok ? ([[pool, completion.data.demux_state]] as const) : [],
         tickets: [[pool, tickets]] as const,

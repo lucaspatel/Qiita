@@ -254,15 +254,19 @@ describe('loadLineageInputs', () => {
     expect(r.data.tableRuns.map((x) => x.processing_idx)).toEqual([1]);
   });
 
-  it('reports progress from 0 to every sample read', async () => {
+  it('reports progress from 0 to every sample read, then every pool', async () => {
     study({ 5: sample(50), 6: sample(60) });
     set('sequenceRange 50', 404);
     set('sequenceRange 60', 404);
-    const seen: [number, number][] = [];
-    await loadLineageInputs(1, (d, t) => seen.push([d, t]));
-    expect(seen[0]).toEqual([0, 2]);
-    expect(seen.at(-1)).toEqual([2, 2]);
-    expect(seen).toHaveLength(3);
+    const seen: [string, number, number][] = [];
+    await loadLineageInputs(1, (s, d, t) => seen.push([s, d, t]));
+    expect(seen).toEqual([
+      ['samples', 0, 2],
+      ['samples', 1, 2],
+      ['samples', 2, 2],
+      ['pools', 0, 1],
+      ['pools', 1, 1]
+    ]);
   });
 });
 
