@@ -182,6 +182,15 @@
     return v ? { key: n.id, ref: n.table, taxonomy: v.taxonomy } : null;
   }
 
+  /** Select `n` (or clear it, when it is the selection), reading its table's plot the
+   *  first time. */
+  function toggleNode(g: LineageGroup, n: LineageNode) {
+    const sel = selected[g.prep_protocol] ?? null;
+    selected = { ...selected, [g.prep_protocol]: sel === n.id ? null : n.id };
+    const t = tableOf(g, n);
+    if (t && !pcoaFor[t.key]) loadPcoa(t.key, t.ref, g.prep_protocol, t.taxonomy);
+  }
+
   function toggleChosen(g: LineageGroup, idxs: number[], on: boolean) {
     // eslint-disable-next-line svelte/prefer-svelte-reactivity -- local to the function, never state
     const cur = new Set(chosen[g.prep_protocol] ?? []);
@@ -837,6 +846,11 @@
   const producedBy = (n: LineageNode) =>
     isViewId(n.id) || n.kind !== 'product' ? (n.detail ?? '') : '';
   let edgeHover = $state<{ key: string; x: number; y: number; text: string } | null>(null);
+  // The node whose status stripe is hovered, or which has focus, by `protocol:node id`;
+  // its split is also the node's accessible description.
+  const splitId = (g: LineageGroup, n: LineageNode) =>
+    `split-${`${g.prep_protocol}-${n.id}`.replace(/[^A-Za-z0-9_-]/g, '_')}`;
+  let barHover = $state<string | null>(null);
 </script>
 
 {#snippet pairs(entries: [string, unknown][])}
@@ -981,11 +995,10 @@
                   : isView
                     ? 'Computed in this browser; not stored'
                     : undefined}
-                onclick={() => {
-                  selected = { ...selected, [g.prep_protocol]: sel === p.node.id ? null : p.node.id };
-                  const t = tableOf(g, p.node);
-                  if (t && !pcoaFor[t.key]) loadPcoa(t.key, t.ref, g.prep_protocol, t.taxonomy);
-                }}
+                aria-describedby={splitId(g, p.node)}
+                onclick={() => toggleNode(g, p.node)}
+                onfocus={() => (barHover = `${g.prep_protocol}:${p.node.id}`)}
+                onblur={() => (barHover = null)}
               >
                 <span class="flex flex-1 flex-col items-center justify-center gap-0.5 px-2">
                   <span class="text-sm leading-tight font-medium text-gray-900">{p.node.label}</span>
@@ -993,10 +1006,30 @@
                     <span class="text-[11px] leading-tight text-gray-500">{subline(p.node)}</span>
                   {/if}
                 </span>
-                <div class="flex h-1 w-full bg-gray-100" title={split(p.node)}>
-                  {#each segments(p.node) as seg (seg.state)}<div class={seg.cls} style="width:{seg.pct}%"></div>{/each}
-                </div>
+                <!-- The status stripe along the node's bottom edge (clipped to its
+                     corners); hovering it, or the strip of node above it, shows the
+                     split, as focusing the node does. -->
+                <span
+                  class="flex h-3 w-full items-end"
+                  role="presentation"
+                  onpointerenter={() => (barHover = `${g.prep_protocol}:${p.node.id}`)}
+                  onpointerleave={() => (barHover = null)}
+                >
+                  <span class="flex h-1.5 w-full bg-gray-100">
+                    {#each segments(p.node) as seg (seg.state)}<span class={seg.cls} style="width:{seg.pct}%"></span>{/each}
+                  </span>
+                </span>
               </button>
+              <span id={splitId(g, p.node)} class="sr-only">{split(p.node)}</span>
+              {#if barHover === `${g.prep_protocol}:${p.node.id}`}
+                <div
+                  class="pointer-events-none absolute z-20 -translate-x-1/2 -translate-y-full rounded bg-gray-900 px-2 py-1 text-[11px] whitespace-nowrap text-white shadow"
+                  style="left:{x(p.c) + NODE_W / 2}px;top:{y(p.r) - 4}px"
+                  role="tooltip"
+                >
+                  {split(p.node)}
+                </div>
+              {/if}
             {/each}
             {#each L.launchers as l (l.from.node.id)}
               {@const open = launch[g.prep_protocol]?.from === l.from.node.id}
