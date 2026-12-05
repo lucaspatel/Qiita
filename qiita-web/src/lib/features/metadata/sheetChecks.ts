@@ -12,6 +12,10 @@ import { SAMPLE_NAME, type MetameqInput } from './validate';
 /** Rows two columns must both fill before they are compared. */
 const MIN_ROWS = 3;
 
+/** Pairs the standard itself requires to match: not a redundancy to report. */
+const STANDARD_COPIES = new Set(['qiita_sample_type\u0000sample_type']);
+const copies = (a: string, b: string) => STANDARD_COPIES.has([a, b].sort().join('\u0000'));
+
 /** A value, not empty or a missing-value term: only these make two columns alike. */
 const real = (v: string) => !!v && !isMissingTerm(v.toLowerCase());
 
@@ -26,7 +30,7 @@ export function sheetChecks(input: MetameqInput): Problem[] {
     for (let j = i + 1; j < worth.length; j++) {
       const [a, b] = [worth[i], worth[j]];
       const pairs = a.values.map((v, r) => [v, b.values[r]]).filter(([x, y]) => real(x) || real(y));
-      if (pairs.length < MIN_ROWS) continue;
+      if (pairs.length < MIN_ROWS || copies(a.h, b.h)) continue;
       if (pairs.every(([x, y]) => x === y)) out.push({ level: 'warning', message: `${a.h}, ${b.h}: identical columns` });
       else if (pairs.every(([x, y]) => x.toLowerCase() === y.toLowerCase()))
         out.push({ level: 'warning', message: `${a.h}, ${b.h}: identical but for case` });

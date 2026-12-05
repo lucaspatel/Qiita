@@ -36,6 +36,11 @@ describe('sheetChecks', () => {
     expect(sheetChecks(metameqInput(s)).map((p) => p.message)).toEqual(['diet, phase: identical but for case', 'tube, copy: identical columns']);
   });
 
+  it('leaves out qiita_sample_type copying sample_type, as the standard has it', () => {
+    const rows = ['stool', 'saliva', 'stool'].map((t) => ({ qiita_sample_type: t, sample_type: t }));
+    expect(sheetChecks(metameqInput(sheet(rows)))).toEqual([]);
+  });
+
   it('keeps apart columns where one holds a value and the other is missing', () => {
     const s = sheet([
       { a: 'x', b: 'x' },
