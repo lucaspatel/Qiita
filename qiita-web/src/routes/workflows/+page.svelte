@@ -7,11 +7,23 @@
   import LoginPrompt from '$lib/ui/LoginPrompt.svelte';
   import TextLink from '$lib/ui/TextLink.svelte';
   import EnaImportModal from '$lib/ui/EnaImportModal.svelte';
+  import LoadRunModal from '$lib/ui/LoadRunModal.svelte';
   import { goto } from '$app/navigation';
+  import { page } from '$app/state';
   import { isAdminRole } from '$lib/roles';
 
   // --- ENA import (admin-only; opens the batch submit/status modal) ---
   let enaOpen = $state(false);
+
+  // --- Load a run: open while the URL says `?load=run`, so a reload reopens it at the
+  // load it follows; closing drops the load's params. ---
+  const loadOpen = $derived(page.url.searchParams.get('load') === 'run');
+  function setLoad(on: boolean) {
+    const u = new URL(page.url);
+    if (on) u.searchParams.set('load', 'run');
+    else for (const k of ['load', 'run', 'pool', 'study']) u.searchParams.delete(k);
+    goto(u.pathname + u.search, { replaceState: true, keepFocus: true, noScroll: true });
+  }
 
   // Always show the card (like the CLI's visible-but-403'd verb); disable it with a
   // reason, distinguishing "not admin" from "backend unreachable".
@@ -73,7 +85,7 @@
       {@render gateNote()}
     </Card>
     <Card title="Load a run">
-      {#snippet actions()}{@render gated('Load', () => goto('/workflows/load-run'))}{/snippet}
+      {#snippet actions()}{@render gated('Load', () => setLoad(true))}{/snippet}
       <p class="text-sm text-gray-600">Register a sequenced run's samples from its pre-prep sheet and load their reads.</p>
       {@render gateNote()}
     </Card>
@@ -95,3 +107,4 @@
 {/if}
 
 <EnaImportModal bind:open={enaOpen} />
+{#if loadOpen}<LoadRunModal bind:open={() => loadOpen, setLoad} />{/if}

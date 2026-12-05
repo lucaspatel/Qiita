@@ -3,7 +3,8 @@
   // `submit-bcl-convert`, `submit-golay-demux` and `submit-pacbio-ingest` do, with
   // the sheet's type choosing which. Everything before Load only reads, so the
   // plan is checked live against the server as the form fills in. A load's state
-  // lives on the server, so `?run=&pool=` follows it across a reload.
+  // lives on the server, so `?load=run&run=&pool=` follows it across a reload.
+  import { onDestroy } from 'svelte';
   import { page } from '$app/state';
   import { goto, beforeNavigate } from '$app/navigation';
   import { auth } from '$lib/auth.svelte';
@@ -41,21 +42,23 @@
     type PoolVerdict
   } from '$lib/registerRun';
   import { isAdminRole } from '$lib/roles';
-  import PageHeading from '$lib/ui/PageHeading.svelte';
-  import LoginPrompt from '$lib/ui/LoginPrompt.svelte';
-  import Card from '$lib/ui/Card.svelte';
-  import Alert from '$lib/ui/Alert.svelte';
-  import Badge from '$lib/ui/Badge.svelte';
-  import DropZone from '$lib/ui/DropZone.svelte';
-  import Spinner from '$lib/ui/Spinner.svelte';
-  import Select from '$lib/ui/Select.svelte';
-  import Button from '$lib/ui/Button.svelte';
-  import TextInput from '$lib/ui/TextInput.svelte';
-  import TextLink from '$lib/ui/TextLink.svelte';
   import { STATE_TONE } from '$lib/tickets';
   import { loadFeatureTable, richness } from '$lib/featureTable';
-  import Grid from '$lib/ui/grid/Grid.svelte';
-  import type { Col } from '$lib/ui/grid/types';
+  import Modal from './Modal.svelte';
+  import LoginPrompt from './LoginPrompt.svelte';
+  import Alert from './Alert.svelte';
+  import Badge from './Badge.svelte';
+  import DropZone from './DropZone.svelte';
+  import Spinner from './Spinner.svelte';
+  import Select from './Select.svelte';
+  import Button from './Button.svelte';
+  import TextInput from './TextInput.svelte';
+  import TextLink from './TextLink.svelte';
+  import Grid from './grid/Grid.svelte';
+  import type { Col } from './grid/types';
+
+  // Mounted while open, so each opening starts fresh.
+  let { open = $bindable(false) }: { open?: boolean } = $props();
 
   // --- who is loading ---
   type Me = { principal_idx: number; system_role: string; scopes: string[] };
@@ -204,7 +207,7 @@
   /** The ASV reference, once found among the loaded ones; null when it isn't loaded. */
   let asvRef = $state<number | null | undefined>(undefined);
   $effect(() => {
-    if (!auth.isSet || protocols.length) return;
+    if (!auth.isSet) return;
     api.prepProtocols().then((r) => (protocols = r.ok ? (r.data as PrepProtocol[]).filter((p) => !p.retired) : []));
   });
   $effect(() => {
@@ -460,7 +463,8 @@
         poolIdx = madePool.data.sequenced_pool_idx;
       }
       // From here a reload follows this load.
-      await goto(`?run=${runIdx}&pool=${poolIdx}&study=${rows[0].primary_study_idx}`, { replaceState: true, keepFocus: true, noScroll: true });
+      if (gone) return;
+      await goto(follow(runIdx, poolIdx, rows[0].primary_study_idx), { replaceState: true, keepFocus: true, noScroll: true });
       // Create-missing, as the CLI does: a re-run converges on the samples made.
       const have = await api.poolSamples(runIdx, poolIdx);
       if (!have.ok) throw new Error(`The pool’s samples can’t be read: ${have.detail}`);
@@ -469,6 +473,7 @@
       const prepOf = new Map<string, number>();
       let n = 0;
       for (const row of rows) {
+        if (gone) return;
         n++;
         const was = existing.get(row.item_id);
         if (was) {
@@ -524,10 +529,13 @@
   }
 
   // Leaving mid-registration loses nothing (Load again converges), but say so.
+  const stay = () => busy === 'Loading…' && !confirm('The load is still registering samples. Leave anyway? Load the sheet again later to finish.');
   beforeNavigate((nav) => {
-    if (busy === 'Loading…' && nav.type !== 'goto' && !confirm('The load is still registering samples. Leave anyway? Load the sheet again later to finish.'))
-      nav.cancel();
+    if (nav.type !== 'goto' && stay()) nav.cancel();
   });
+  /** Closed or navigated away: a load in flight stops registering. */
+  let gone = false;
+  onDestroy(() => (gone = true));
   $effect(() => {
     if (busy !== 'Loading…') return;
     const warn = (e: BeforeUnloadEvent) => e.preventDefault();
@@ -535,7 +543,9 @@
     return () => removeEventListener('beforeunload', warn);
   });
 
-  // --- following a load: `?run=&pool=` ---
+  // --- following a load: `?load=run&run=&pool=&study=` ---
+  const follow = (run: number | null | undefined, pool: number, study?: number) =>
+    `?load=run&run=${run ?? ''}&pool=${pool}${study ? `&study=${study}` : ''}`;
   const tracked = $derived.by(() => {
     const r = Number(page.url.searchParams.get('run'));
     const p = Number(page.url.searchParams.get('pool'));
@@ -665,77 +675,76 @@
   };
 </script>
 
-<svelte:head><title>Load a run · Qiita</title></svelte:head>
-
-<PageHeading title="Load a run">
-  {#snippet actions()}
-    <TextLink href="/workflows" class="py-1 text-sm">← Workflows</TextLink>
-  {/snippet}
-</PageHeading>
 
 {#snippet stateBadge(t: WorkTicket)}
   <Badge tone={STATE_TONE[t.state]}>{STATE_WORDS[t.state] ?? t.state}</Badge>
 {/snippet}
 
-{#if !auth.isSet}
-  <LoginPrompt what="load runs" />
-{:else if gate}
-  <Alert tone={me === null ? 'neutral' : 'warn'}>{gate}</Alert>
-{:else}
-  <div class="max-w-4xl space-y-4">
-    {#if tracked}
-      <Card title={track?.run ? `Loading ${track.run}` : 'Loading'}>
-        {#snippet actions()}
-          <TextLink href="/sequencing/pool/{tracked.run}/{tracked.pool}" class="text-sm">Pool</TextLink>
-        {/snippet}
-        {#if !track}
-          <Spinner label="Reading the load’s progress…" />
-        {:else}
-          <ul class="space-y-2 text-sm">
-            <li class="flex items-center gap-2">
-              <span class="w-48 text-gray-600">Samples registered</span>{track.samples}
-            </li>
-            {#each track.tickets as t (t.work_ticket_idx)}
-              <li class="flex flex-wrap items-center gap-2">
-                <span class="w-48 text-gray-600">{ACTION_WORDS[t.action_id] ?? t.action_id}</span>
-                {@render stateBadge(t)}
-                {#if t.state === 'processing' && t.current_step_name}<span class="text-xs text-gray-500">{t.current_step_name}</span>{/if}
-                <TextLink href="/tickets/{t.work_ticket_idx}" class="text-xs">Job details</TextLink>
-                {#if t.state === 'failed'}
-                  <span class="basis-full text-xs text-red-700">{firstSentence(t.failure_reason ?? 'The job failed.')} Ask a Qiita admin, with the job details link.</span>
-                {/if}
-              </li>
-              {#if t.on_success && !t.follow_on_work_ticket_idx && !track.tickets.some((x) => x.action_id === t.on_success?.action_id)}
-                <li class="flex items-center gap-2">
-                  <span class="w-48 text-gray-600">{ACTION_WORDS[t.on_success.action_id] ?? t.on_success.action_id}</span>
-                  {#if t.follow_on_error}<span class="text-xs text-red-700">didn’t start: {t.follow_on_error}. Ask a Qiita admin.</span>
-                  {:else}<Badge tone="gray">starts after {(ACTION_WORDS[t.action_id] ?? t.action_id).toLowerCase()}</Badge>{/if}
-                </li>
-              {/if}
-            {:else}
-              <li class="text-amber-800">
-                Registration stopped before the reads were loaded. Drop the sheet below again and Load to finish; nothing is duplicated.
-              </li>
-            {/each}
-          </ul>
-          {#if outcome && 'error' in outcome}
-            <Alert tone="warn" class="mt-3">Done, but the per-sample results can’t be read ({outcome.error}). See the study’s page.</Alert>
-          {:else if outcome}
-            <p class="mt-3 text-sm">
-              Done: {outcome.withAsvs} samples with ASVs{outcome.noReads ? `, ${outcome.noReads} with no reads after demultiplexing` : ''}.
-            </p>
-          {/if}
-        {/if}
-        {#if outcome && 'rows' in outcome}
-          <div class="mt-3 -mx-4 border-t border-gray-100 sm:-mx-6">
-            <Grid columns={OUTCOME_COLS} rows={outcome.rows} pageSize={25} searchPlaceholder="Filter samples…" />
-          </div>
-        {/if}
-      </Card>
-    {/if}
+{#snippet heading(title: string)}
+  <h4 class="mb-2 text-sm font-semibold text-gray-900">{title}</h4>
+{/snippet}
 
-    <Card title="Sheet">
-      <div class="space-y-3 text-sm">
+<Modal bind:open title="Load a run" beforeclose={() => !stay()}>
+  {#if !auth.isSet}
+    <LoginPrompt what="load runs" />
+  {:else if gate}
+    <Alert tone={me === null ? 'neutral' : 'warn'}>{gate}</Alert>
+  {:else}
+    <div class="space-y-6 text-sm">
+      {#if tracked}
+        <section>
+          <div class="mb-2 flex items-center justify-between gap-2">
+            <h4 class="text-sm font-semibold text-gray-900">{track?.run ? `Loading ${track.run}` : 'Loading'}</h4>
+            <TextLink href="/sequencing/pool/{tracked.run}/{tracked.pool}" class="text-sm">Pool</TextLink>
+          </div>
+          {#if !track}
+            <Spinner label="Reading the load’s progress…" />
+          {:else}
+            <ul class="space-y-2">
+              <li class="flex items-center gap-2">
+                <span class="w-40 text-gray-600 sm:w-48">Samples registered</span>{track.samples}
+              </li>
+              {#each track.tickets as t (t.work_ticket_idx)}
+                <li class="flex flex-wrap items-center gap-2">
+                  <span class="w-40 text-gray-600 sm:w-48">{ACTION_WORDS[t.action_id] ?? t.action_id}</span>
+                  {@render stateBadge(t)}
+                  {#if t.state === 'processing' && t.current_step_name}<span class="text-xs text-gray-500">{t.current_step_name}</span>{/if}
+                  <TextLink href="/tickets/{t.work_ticket_idx}" class="text-xs">Job details</TextLink>
+                  {#if t.state === 'failed'}
+                    <span class="basis-full text-xs text-red-700">{firstSentence(t.failure_reason ?? 'The job failed.')} Ask a Qiita admin, with the job details link.</span>
+                  {/if}
+                </li>
+                {#if t.on_success && !t.follow_on_work_ticket_idx && !track.tickets.some((x) => x.action_id === t.on_success?.action_id)}
+                  <li class="flex flex-wrap items-center gap-2">
+                    <span class="w-40 text-gray-600 sm:w-48">{ACTION_WORDS[t.on_success.action_id] ?? t.on_success.action_id}</span>
+                    {#if t.follow_on_error}<span class="text-xs text-red-700">didn’t start: {t.follow_on_error}. Ask a Qiita admin.</span>
+                    {:else}<Badge tone="gray">starts after {(ACTION_WORDS[t.action_id] ?? t.action_id).toLowerCase()}</Badge>{/if}
+                  </li>
+                {/if}
+              {:else}
+                <li class="text-amber-800">
+                  Registration stopped before the reads were loaded. Drop the sheet below again and Load to finish; nothing is duplicated.
+                </li>
+              {/each}
+            </ul>
+            {#if outcome && 'error' in outcome}
+              <Alert tone="warn" class="mt-3">Done, but the per-sample results can’t be read ({outcome.error}). See the study’s page.</Alert>
+            {:else if outcome}
+              <p class="mt-3">
+                Done: {outcome.withAsvs} samples with ASVs{outcome.noReads ? `, ${outcome.noReads} with no reads after demultiplexing` : ''}.
+              </p>
+            {/if}
+          {/if}
+          {#if outcome && 'rows' in outcome}
+            <div class="mt-3 -mx-4 border-y border-gray-200">
+              <Grid columns={OUTCOME_COLS} rows={outcome.rows} pageSize={25} searchPlaceholder="Filter samples…" />
+            </div>
+          {/if}
+        </section>
+      {/if}
+
+      <section class="space-y-3">
+        {@render heading('Sheet')}
         <DropZone accept=".txt,.tsv,.csv,.db,.sqlite" {fileName} hint="Drop the pre-prep sheet (.txt), or a pre-flight .db" {onfile} />
         {#if busy && !progress}<Spinner label={busy} />{/if}
         {#if sheetErr}<Alert tone="error">{sheetErr}</Alert>{/if}
@@ -757,13 +766,12 @@
             </Alert>
           {/if}
         {/if}
-      </div>
-    </Card>
+      </section>
 
-    {#if read}
-      {#if base?.projects.some((p) => !p.export_entity_id)}
-        <Card title="Study">
-          <div class="space-y-2 text-sm">
+      {#if read}
+        {#if base?.projects.some((p) => !p.export_entity_id)}
+          <section class="space-y-2">
+            {@render heading('Study')}
             {#each base.projects.filter((p) => !p.export_entity_id) as p (p.name)}
               {@const m = named[p.name]}
               <div class="flex flex-wrap items-center gap-2">
@@ -783,16 +791,15 @@
             {#if read.problem && !busy && Object.values(studyFor).every((s) => s == null)}
               <p class="text-xs text-gray-500">The sheet doesn’t name its Qiita study. Pick the one its samples are in.</p>
             {/if}
-          </div>
-        </Card>
-      {/if}
+          </section>
+        {/if}
 
-      <Card title="Run">
-        <div class="space-y-3 text-sm">
+        <section class="space-y-3">
+          {@render heading('Run')}
           <div class="flex flex-wrap items-center gap-2">
             <TextInput mono class="w-96 max-w-full text-xs" placeholder="Run ID, e.g. 20260925_SL00377_0008_ASC2267726-SC3" aria-label="Run ID" bind:value={runId} invalid={run.state === 'error'} />
-            {#if read.kind === 'pacbio'}<TextInput class="w-40" placeholder="Instrument model" aria-label="Instrument model" bind:value={model} />{/if}
-            <Select class="w-60" bind:value={protocolIdx} aria-label="Prep protocol">
+            {#if read.kind === 'pacbio'}<TextInput class="w-40 max-w-full" placeholder="Instrument model" aria-label="Instrument model" bind:value={model} />{/if}
+            <Select class="w-60 max-w-full" bind:value={protocolIdx} aria-label="Prep protocol">
               <option value={undefined}>Prep protocol…</option>
               {#each protocols as p (p.prep_protocol_idx)}<option value={p.prep_protocol_idx}>{p.name}</option>{/each}
             </Select>
@@ -804,19 +811,10 @@
               ✓ Found{run.value.instrument_model ? `: ${run.value.instrument_model}` : ''}{run.value.run == null ? '' : ' · already registered in Qiita'}
             </p>
           {/if}
-        </div>
-      </Card>
+        </section>
 
-      <Card title="Check">
-        {#snippet actions()}
-          <div class="flex items-center gap-3">
-            {#if busy && progress}<Spinner label={progress} />{/if}
-            <Button variant="primary" disabled={!ready} onclick={load}>
-              {read && loadedFrom === read.blob ? 'Loaded' : pool.state === 'ok' && pool.value.status.state === 'done' ? 'Already loaded' : toLoad ? `Load ${toLoad} sample${toLoad === 1 ? '' : 's'}` : 'Load'}
-            </Button>
-          </div>
-        {/snippet}
-        <div class="space-y-2 text-sm">
+        <section class="space-y-2">
+          {@render heading('Check')}
           {#if read.problem}
             <p class="text-gray-500">Pick the study to check the samples.</p>
           {:else if roster.state === 'busy'}<Spinner label="Checking the samples…" />
@@ -843,14 +841,15 @@
           {:else if pool.state === 'ok'}
             {@const v = pool.value.verdict}
             {@const st = pool.value.status}
+            {@const runIdx = run.state === 'ok' ? run.value.run : null}
             {#if v.kind === 'overlap'}
               <Alert tone="error">
                 This run already holds {v.pools.reduce((a, p) => a + p.biosamples, 0)} of these samples, loaded from
                 {v.pools.map((p) => poolLabel(p.pool)).join(', ')}. To load this sheet instead, ask a Qiita admin to remove that load first.
-                {#snippet actions()}{#each v.pools as p (p.pool.sequenced_pool_idx)}<TextLink href="/sequencing/pool/{run.state === 'ok' ? run.value.run : ''}/{p.pool.sequenced_pool_idx}" class="text-xs">View</TextLink>{/each}{/snippet}
+                {#snippet actions()}{#each v.pools as p (p.pool.sequenced_pool_idx)}<TextLink href="/sequencing/pool/{runIdx ?? ''}/{p.pool.sequenced_pool_idx}" class="text-xs">View</TextLink>{/each}{/snippet}
               </Alert>
             {:else if v.kind === 'same'}
-              {@const href = `?run=${run.state === 'ok' ? run.value.run : ''}&pool=${v.pool.sequenced_pool_idx}${roster.state === 'ok' ? `&study=${roster.value.rows[0].primary_study_idx}` : ''}`}
+              {@const href = follow(runIdx, v.pool.sequenced_pool_idx, roster.state === 'ok' ? roster.value.rows[0].primary_study_idx : undefined)}
               {#if st.state === 'done'}
                 <Alert tone="success">Already loaded from {poolLabel(v.pool)}. Nothing to do. <TextLink {href}>Results</TextLink></Alert>
               {:else if st.state === 'running'}
@@ -880,12 +879,21 @@
             {/if}
           {/if}
 
+          {#if busy && progress}<Spinner label={progress} />{/if}
           {#if err}<Alert tone="error">{err}</Alert>{/if}
           {#if !ready && !checking && blockers.length && !(pool.state === 'ok' && pool.value.status.state === 'done')}
             <p class="text-xs text-gray-500">To load: {blockers.join(', ')}.</p>
           {/if}
-        </div>
-      </Card>
+        </section>
+      {/if}
+    </div>
+  {/if}
+  {#snippet footer()}
+    <Button onclick={() => stay() || (open = false)}>Close</Button>
+    {#if read}
+      <Button variant="primary" disabled={!ready} onclick={load}>
+        {loadedFrom === read.blob ? 'Loaded' : pool.state === 'ok' && pool.value.status.state === 'done' ? 'Already loaded' : toLoad ? `Load ${toLoad} sample${toLoad === 1 ? '' : 's'}` : 'Load'}
+      </Button>
     {/if}
-  </div>
-{/if}
+  {/snippet}
+</Modal>

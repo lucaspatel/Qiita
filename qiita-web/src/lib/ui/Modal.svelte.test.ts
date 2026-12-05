@@ -44,4 +44,13 @@ describe('Modal', () => {
     await userEvent.click(screen.getByText('Body text'));
     expect(screen.getByRole('dialog')).toBeInTheDocument();
   });
+
+  it('stays open when beforeclose says no, on every way of closing', async () => {
+    let asked = 0;
+    render(ModalHarness, { beforeclose: () => (asked++, false) });
+    await userEvent.keyboard('{Escape}');
+    for (const b of screen.getAllByRole('button', { name: 'Close' })) await userEvent.click(b);
+    expect(asked).toBe(3);
+    expect(screen.getByRole('dialog')).toBeInTheDocument();
+  });
 });

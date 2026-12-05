@@ -1,4 +1,6 @@
 import { expect, type Page } from '@playwright/test';
+import type { FakeApi } from '../api';
+import { LOAD_RUN_SCOPES } from '../../../src/lib/registerRun';
 import { expectAccessible, expectFitsViewport, expectTapTargets } from '../checks';
 import { test } from '../fixtures';
 import { smokePage } from '../smoke';
@@ -26,33 +28,48 @@ async function openDialog(page: Page, button: string, title: string) {
   return dialog;
 }
 
-const DIALOGS = [{ button: 'Import', title: 'Import from ENA', shows: 'Study accessions' }];
+const wetLabAdmin = (api: FakeApi) =>
+  api.reply('get', '/api/v1/auth/whoami', { kind: 'human', principal_idx: 1, email: 'tech@example.org', system_role: 'wet_lab_admin', scopes: [...LOAD_RUN_SCOPES], profile_complete: true });
 
-test('workflows: Load opens the load-run page', async ({ page }) => {
-  await page.goto('/workflows');
-  await page.getByRole('button', { name: 'Load', exact: true }).click();
-  await expect(page).toHaveURL(/\/workflows\/load-run$/);
-  await expect(page.getByRole('heading', { name: 'Load a run' })).toBeVisible();
-});
+const DIALOGS: { button: string; title: string; shows: string; as?: (api: FakeApi) => void }[] = [
+  { button: 'Import', title: 'Import from ENA', shows: 'Study accessions' },
+  { button: 'Load', title: 'Load a run', shows: 'Drop the pre-prep sheet', as: wetLabAdmin }
+];
 
 for (const d of DIALOGS) {
-  test(`workflows: the ${d.title} dialog fits the screen`, async ({ page }) => {
+  test(`workflows: the ${d.title} dialog fits the screen`, async ({ page, api }) => {
+    d.as?.(api);
     const dialog = await openDialog(page, d.button, d.title);
     await expect(dialog.getByText(d.shows)).toBeVisible();
     await expectFitsViewport(page);
   });
 
-  test(`workflows: the ${d.title} dialog's controls are big enough to tap`, async ({ page }, info) => {
+  test(`workflows: the ${d.title} dialog's controls are big enough to tap`, async ({ page, api }, info) => {
     test.skip(!info.project.use.isMobile, 'phones only');
-    await openDialog(page, d.button, d.title);
+    d.as?.(api);
+    const dialog = await openDialog(page, d.button, d.title);
+    await expect(dialog.getByText(d.shows)).toBeVisible();
     await expectTapTargets(page);
   });
 
-  test(`workflows: the ${d.title} dialog is accessible`, async ({ page }) => {
-    await openDialog(page, d.button, d.title);
+  test(`workflows: the ${d.title} dialog is accessible`, async ({ page, api }) => {
+    d.as?.(api);
+    const dialog = await openDialog(page, d.button, d.title);
+    await expect(dialog.getByText(d.shows)).toBeVisible();
     await expectAccessible(page);
   });
 }
+
+test('workflows: Load opens in the URL, so a reload reopens it; closing clears it', async ({ page, api }) => {
+  wetLabAdmin(api);
+  const dialog = await openDialog(page, 'Load', 'Load a run');
+  await expect(page).toHaveURL(/\/workflows\?load=run$/);
+  await page.reload();
+  await expect(dialog.getByText('Drop the pre-prep sheet')).toBeVisible();
+  await page.keyboard.press('Escape');
+  await expect(dialog).toBeHidden();
+  await expect(page).toHaveURL(/\/workflows$/);
+});
 
 test('workflows: a user without an admin role sees the ingestion actions disabled', async ({ page, api }) => {
   api.reply('get', '/api/v1/auth/whoami', { kind: 'human', principal_idx: 2, email: 'user@example.org', system_role: 'user', scopes: [], profile_complete: true });
