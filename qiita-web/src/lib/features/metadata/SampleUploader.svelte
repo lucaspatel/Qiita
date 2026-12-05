@@ -13,6 +13,7 @@
   import MetadataSheet from './MetadataSheet.svelte';
   import { createFields, planFields, type FieldCreate } from './fields';
   import type { Column } from './samples';
+  import { readSheet } from './upload';
   import { cellOf, columnsOf, SAMPLE_NAME, type Changes, type Sheet } from './validate';
 
   let {
@@ -71,26 +72,15 @@
   });
 
   function parse(text: string) {
-    const lines = text.replace(/\r\n?/g, '\n').split('\n').filter((l) => l.trim() !== '');
-    if (!lines.length) {
-      parseMsg = 'The file is empty.';
+    const read = readSheet(text);
+    if ('error' in read) {
+      parseMsg = read.error;
       return;
     }
-    const delim = lines[0].includes('\t') ? '\t' : ','; // lab prep templates are TSV
-    const names = lines[0].split(delim).map((h) => h.trim());
-    const repeated = names.filter((h, i) => names.indexOf(h) !== i);
-    if (repeated.length) {
-      parseMsg = `The sheet names ${[...new Set(repeated)].join(', ')} more than once, so which value belongs where can't be told.`;
-      return;
-    }
-    headers = names;
+    headers = read.headers;
     // Set with the sheet, not after it, so the dialog grows from where it was.
     loaded = true;
-    cells = lines.slice(1).map((l) => {
-      const row = l.split(delim).map((c) => c.trim());
-      while (row.length < names.length) row.push(''); // rectangular, for editing
-      return row;
-    });
+    cells = read.cells;
     changes = new Map();
     parseMsg = '';
   }

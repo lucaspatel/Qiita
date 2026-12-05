@@ -240,7 +240,6 @@ test.describe('Excel artifacts', () => {
   });
 
   test('a trailing tab on every line adds no column', async ({ page, api }) => {
-    test.fail(true, 'a trailing tab becomes a column with an empty name, and the grid throws "coreColumnsFeature require an id"');
     const { dialog } = await openUploader(page, api);
     await load(page, tsv(humans(2)).replace(/\n/g, '\t\n'));
     await expect(dialog.getByText('2 rows × 8 columns')).toBeVisible({ timeout: 2_000 });
@@ -274,7 +273,6 @@ test.describe('Excel artifacts', () => {
   });
 
   test('a quoted CSV value holding a comma stays in its own column', async ({ page, api }) => {
-    test.fail(true, 'the sheet is split on every comma, so a quoted "Smith, J" shifts every later value one column right');
     const { dialog, sent } = await openUploader(page, api, {
       fields: [...FIELDS, biosampleField({ biosample_study_field_idx: 20, display_name: 'collector', unique_in_study: false })]
     });
