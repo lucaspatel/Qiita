@@ -1004,10 +1004,10 @@
             {#each L.placed.filter((p) => isViewId(p.node.id)) as p (p.node.id)}
               <button
                 type="button"
-                class="absolute z-10 flex size-5 items-center justify-center rounded-full text-xs text-violet-400 hover:bg-violet-100 hover:text-violet-700"
+                class="absolute z-10 flex size-5 items-center justify-center rounded-full text-xs text-gray-400 hover:bg-gray-100 hover:text-gray-700"
                 style="left:{x(p.c) + NODE_W - 22}px;top:{y(p.r) + 2}px"
-                aria-label="Remove this view"
-                title="Remove this view"
+                aria-label="Remove filtered feature table"
+                title="Remove filtered feature table"
                 onclick={() => removeView(g, p.node.id)}>✕</button
               >
             {/each}
@@ -1095,7 +1095,7 @@
                     {#if pc.dropped.length}
                       <p class="px-4 pt-1 text-xs text-gray-500 sm:px-6">
                         {pc.dropped.length} sample{pc.dropped.length === 1 ? ' has' : 's have'} none of
-                        the classified features and {pc.dropped.length === 1 ? 'is' : 'are'} left out of the plot.
+                        the reference's features and {pc.dropped.length === 1 ? 'is' : 'are'} left out of the plot.
                       </p>
                     {/if}
                     <PcoaPlot

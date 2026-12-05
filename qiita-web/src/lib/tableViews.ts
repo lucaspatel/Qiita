@@ -63,8 +63,8 @@ export function withViews(g: LineageGroup, views: TableView[]): LineageGroup {
   const nodes: LineageNode[] = live.map((v) => ({
     ...byId.get(v.from)!,
     id: viewId(v),
-    label: 'Feature table',
-    detail: `classified by ${viewLabel(v)}`
+    label: 'Filtered feature table',
+    detail: viewLabel(v)
   }));
   return {
     ...g,

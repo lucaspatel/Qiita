@@ -43,7 +43,7 @@ const featureTable = (n: LineageNode) => n.kind === 'product' && !isViewId(n.id)
 export const NODE_WORKFLOWS: NodeWorkflow[] = [
   {
     id: 'classify',
-    label: 'Classify with a reference',
+    label: "Filter by a reference's taxonomy",
     appliesTo: featureTable,
     form: ClassifyForm
   }

@@ -40,6 +40,6 @@
   </Select>
 </label>
 <Button variant="primary" disabled={!ref} onclick={() => ref && onView({ taxonomy: { name: ref.name, version: ref.version } })}>
-  {ref && added(ref) ? 'Open classified table' : 'Add classified table'}
+  {ref && added(ref) ? 'Open filtered feature table' : 'Add filtered feature table'}
 </Button>
 {#if error}<p class="w-full text-xs text-red-700">{error}</p>{/if}
