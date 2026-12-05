@@ -23,9 +23,9 @@ from skbio.stats.ordination import pcoa
 RAREFACTION_SEED = 0
 PERMANOVA_SEED = 0
 
-# The last PCoA's distance matrix, so a PERMANOVA over a new grouping needs no
-# recompute.
-_last: dict = {}
+# Each table's last distance matrix, by the caller's key, so a PERMANOVA over a new
+# grouping needs no recompute and reads the table it is asked about.
+_dms: dict = {}
 
 
 def _sample_seed(name: str) -> list[int]:
@@ -43,6 +43,7 @@ def pcoa_coo(
     values,
     depth: int | None = None,
     dimensions: int = 3,
+    key: str = "",
 ) -> dict:
     """The table's samples on their leading principal coordinates (Bray-Curtis).
 
@@ -94,8 +95,8 @@ def pcoa_coo(
         raise ValueError(f"a PCoA needs at least three samples; {len(names)} reach that depth")
 
     dm = beta_diversity("braycurtis", profiles, ids=names, validate=depth is not None)
-    _last["dm"] = dm
     result = pcoa(dm, method="eigh", dimensions=dimensions, warn_neg_eigval=False)
+    _dms[key] = dm
     k = result.samples.shape[1]
     return {
         "samples": names,
@@ -109,14 +110,14 @@ def pcoa_coo(
     }
 
 
-def permanova(groups: dict, permutations: int = 999) -> dict:
-    """PERMANOVA of the last PCoA's distances by `groups` (sample name -> value),
+def permanova(groups: dict, key: str = "", permutations: int = 999) -> dict:
+    """PERMANOVA of table `key`'s last PCoA distances by `groups` (sample name -> value),
     with `skbio.stats.distance.permanova`. Samples without a value (None, or
     absent) are left out and counted; a grouping with one group, or one group per
     sample, has no test and comes back `skipped`."""
-    if "dm" not in _last:
-        raise ValueError("no PCoA has been computed")
-    dm: DistanceMatrix = _last["dm"]
+    if key not in _dms:
+        raise ValueError(f"no PCoA has been computed for {key!r}")
+    dm: DistanceMatrix = _dms[key]
     ids = [i for i in dm.ids if groups.get(i) is not None]
     labels = [str(groups[i]) for i in ids]
     n_groups = len(set(labels))

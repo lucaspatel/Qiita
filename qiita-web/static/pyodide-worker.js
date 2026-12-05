@@ -151,47 +151,51 @@ const runValidation = async (fileData, fileName, configYaml, resolution) => {
   }
 };
 
-// PCoA and PERMANOVA (static/ordination.py), on scikit-bio.
-let ordinationRan = false;
-const runPcoa = async ({ samples, nFeatures, s, f, c, depth }) => {
-  await ensure('ordination');
-  // `undefined`, not `null`: Pyodide 0.28+ passes a JS null into Python as JsNull,
-  // which is not None; undefined still arrives as None.
-  const args = { samples, n_features: nFeatures, s, f, c, depth: depth ?? undefined };
-  for (const [k, v] of Object.entries(args)) pyodide.globals.set(`_pcoa_${k}`, v);
-  const proxy = await pyodide.runPythonAsync(
-    'pcoa_coo(list(_pcoa_samples), _pcoa_n_features, _pcoa_s.to_py(), _pcoa_f.to_py(),' +
-      ' _pcoa_c.to_py(), _pcoa_depth)'
-  );
-  const result = proxy.toJs({ dict_converter: Object.fromEntries });
-  proxy.destroy();
-  ordinationRan = true;
-  for (const k of Object.keys(args)) pyodide.globals.delete(`_pcoa_${k}`);
-  return result;
-};
-
-// PERMANOVA over the last PCoA's distances; `groups` maps sample name -> value.
-const runPermanova = async (groups) => {
-  if (!ordinationRan) throw new Error('no PCoA has been computed');
-  // Missing values are left out, not sent as null: Pyodide 0.28+ would pass a JS
-  // null as JsNull (not None), grouping the missing samples together. An absent
-  // sample is what permanova() leaves out and counts.
-  const present = Object.fromEntries(Object.entries(groups).filter(([, v]) => v != null));
-  pyodide.globals.set('_perm_groups', pyodide.toPy(present));
-  const proxy = await pyodide.runPythonAsync('permanova(_perm_groups)');
-  const result = proxy.toJs({ dict_converter: Object.fromEntries });
-  proxy.destroy();
-  pyodide.globals.delete('_perm_groups');
-  return result;
-};
-
-// A run pre-flight read for registration (static/preflight_register.py). The
-// pre-flight's bytes cross as a Uint8Array and come back as one.
 const toJs = (proxy) => {
   const result = proxy.toJs({ dict_converter: Object.fromEntries });
   proxy.destroy();
   return result;
 };
+
+// PCoA and PERMANOVA (static/ordination.py), on scikit-bio.
+// Jobs run one at a time (see `self.onmessage`), so the `_pcoa_*` globals are
+// only ever this call's.
+const runPcoa = async ({ samples, nFeatures, s, f, c, depth, key }) => {
+  await ensure('ordination');
+  // `undefined`, not `null`: Pyodide 0.28+ passes a JS null into Python as JsNull,
+  // which is not None; undefined still arrives as None.
+  const args = { samples, n_features: nFeatures, s, f, c, depth: depth ?? undefined, key: key ?? '' };
+  for (const [k, v] of Object.entries(args)) pyodide.globals.set(`_pcoa_${k}`, v);
+  try {
+    return toJs(
+      await pyodide.runPythonAsync(
+        'pcoa_coo(list(_pcoa_samples), _pcoa_n_features, _pcoa_s.to_py(), _pcoa_f.to_py(),' +
+          ' _pcoa_c.to_py(), _pcoa_depth, key=_pcoa_key)'
+      )
+    );
+  } finally {
+    for (const k of Object.keys(args)) pyodide.globals.delete(`_pcoa_${k}`);
+  }
+};
+
+// PERMANOVA over table `key`'s last PCoA distances; `groups` maps sample name -> value.
+const runPermanova = async (groups, key) => {
+  // Missing values are left out, not sent as null: Pyodide 0.28+ would pass a JS
+  // null as JsNull (not None), grouping the missing samples together. An absent
+  // sample is what permanova() leaves out and counts.
+  const present = Object.fromEntries(Object.entries(groups).filter(([, v]) => v != null));
+  pyodide.globals.set('_perm_groups', pyodide.toPy(present));
+  pyodide.globals.set('_perm_key', key ?? '');
+  try {
+    return toJs(await pyodide.runPythonAsync('permanova(_perm_groups, _perm_key)'));
+  } finally {
+    pyodide.globals.delete('_perm_groups');
+    pyodide.globals.delete('_perm_key');
+  }
+};
+
+// A run pre-flight read for registration (static/preflight_register.py). The
+// pre-flight's bytes cross as a Uint8Array and come back as one.
 const runPreflight = async ({ op, data, name, biosamples, projects, reason, texts }) => {
   await ensure('preflight');
   pyodide.globals.set('_pf_data', data ?? null);
@@ -215,7 +219,13 @@ const runPreflight = async ({ op, data, name, biosamples, projects, reason, text
 };
 
 // Handle messages from main thread
-self.onmessage = async (event) => {
+// One job at a time: each one parks its arguments in Pyodide globals and awaits,
+// so two interleaved jobs would read or delete each other's.
+let queue = Promise.resolve();
+self.onmessage = (event) => {
+  queue = queue.then(() => handle(event));
+};
+const handle = async (event) => {
   const { type, id, ...data } = event.data;
 
   try {
@@ -230,7 +240,7 @@ self.onmessage = async (event) => {
         break;
 
       case 'permanova':
-        sendMessage('permanova-result', { id, result: await runPermanova(data.groups) });
+        sendMessage('permanova-result', { id, result: await runPermanova(data.groups, data.key) });
         break;
 
       case 'pcoa':

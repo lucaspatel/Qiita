@@ -477,14 +477,14 @@
     }
     const table = { ok: true as const, data };
     try {
-      let pcoa = await pyworker.pcoa(table.data);
+      let pcoa = await pyworker.pcoa(table.data, null, processingIdx);
       // Restore the last depth, if a sample still has exactly that depth, before
       // anything is shown, so the plot draws once at the depth it will stay at.
       const saved = loadPlotPrefs(studyIdx, protocol).pcoaDepth;
       if (saved != null && table.data.valueKind === 'count') {
         try {
           if (!pcoa.depths.includes(saved)) throw new Error('no sample has that depth any more');
-          pcoa = await pyworker.pcoa(table.data, saved);
+          pcoa = await pyworker.pcoa(table.data, saved, processingIdx);
         } catch (e) {
           savePlotPrefs(studyIdx, protocol, { pcoaDepth: null });
           console.warn(`Saved PCoA depth ${saved} not restored:`, e);
@@ -501,7 +501,7 @@
     if (cur?.state !== 'ok') return;
     pcoaFor = { ...pcoaFor, [processingIdx]: { ...cur, busy: true } };
     try {
-      const pcoa = await pyworker.pcoa(cur.table, depth);
+      const pcoa = await pyworker.pcoa(cur.table, depth, processingIdx);
       pcoaFor = { ...pcoaFor, [processingIdx]: { ...cur, pcoa, busy: false } };
       savePlotPrefs(studyIdx, protocol, { pcoaDepth: depth });
     } catch (e) {
@@ -609,7 +609,8 @@
   // The PERMANOVA for each group's current (variable, depth), recomputed whenever
   // either changes; a stale answer (an older request's) is dropped.
   let permFor = $state<Record<string, Permanova | string | null>>({});
-  let permSeq = 0;
+  // Per group, so one group's request doesn't drop another's answer.
+  const permSeq: Record<string, number> = {};
   $effect(() => {
     for (const g of groups) {
       const sel = selected[g.prep_protocol];
@@ -624,12 +625,12 @@
         untrack(() => (permFor = { ...permFor, [key]: 'A continuous variable has no groups to test.' }));
         continue;
       }
-      const seq = ++permSeq;
+      const seq = (permSeq[key] = (permSeq[key] ?? 0) + 1);
       const groups = coloring.groups;
       untrack(() => (permFor = { ...permFor, [key]: null }));
-      pyworker.permanova(groups).then(
-        (r) => seq === permSeq && (permFor = { ...permFor, [key]: r }),
-        (e) => seq === permSeq && (permFor = { ...permFor, [key]: `PERMANOVA failed: ${String(e)}` })
+      pyworker.permanova(groups, t!.key).then(
+        (r) => seq === permSeq[key] && (permFor = { ...permFor, [key]: r }),
+        (e) => seq === permSeq[key] && (permFor = { ...permFor, [key]: `PERMANOVA failed: ${String(e)}` })
       );
     }
   });

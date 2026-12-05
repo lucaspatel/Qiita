@@ -211,7 +211,9 @@ class MetameqValidator {
    *  `depth` (null: relative abundance). Lazily boots the worker on first call. */
   async pcoa(
     table: { samples: string[]; features: string[]; s: Int32Array; f: Int32Array; c: Float64Array },
-    depth: number | null = null
+    depth: number | null = null,
+    /** The table's key: its distances are kept under it for `permanova`. */
+    key = ''
   ): Promise<Pcoa> {
     await this.#ready('ordination');
     const id = `p-${Date.now()}-${Math.random().toString(36).slice(2)}`;
@@ -225,7 +227,8 @@ class MetameqValidator {
         s: table.s,
         f: table.f,
         c: table.c,
-        depth
+        depth,
+        key
       });
     });
   }
@@ -255,14 +258,14 @@ class MetameqValidator {
     });
   }
 
-  /** PERMANOVA of the last PCoA's distances by `groups` (sample -> value; null
-   *  leaves a sample out), as scikit-bio's permanova computes it. */
-  async permanova(groups: Record<string, string | null>): Promise<Permanova> {
+  /** PERMANOVA of table `key`'s last PCoA distances by `groups` (sample -> value;
+   *  null leaves a sample out), as scikit-bio's permanova computes it. */
+  async permanova(groups: Record<string, string | null>, key = ''): Promise<Permanova> {
     await this.#ready('ordination');
     const id = `m-${Date.now()}-${Math.random().toString(36).slice(2)}`;
     return new Promise((resolve, reject) => {
       this.#pending.set(id, { resolve, reject });
-      this.#worker!.postMessage({ type: 'permanova', id, groups });
+      this.#worker!.postMessage({ type: 'permanova', id, groups, key });
     });
   }
 }
