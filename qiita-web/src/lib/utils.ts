@@ -29,7 +29,7 @@ export function fmtDate(iso: unknown): string {
   return `${abs} (${relativeTime(d)})`;
 }
 
-function relativeTime(d: Date): string {
+export function relativeTime(d: Date): string {
   const rtf = new Intl.RelativeTimeFormat(undefined, { numeric: 'auto' });
   const diffSec = (d.getTime() - Date.now()) / 1000;
   const steps: [Intl.RelativeTimeFormatUnit, number][] = [
