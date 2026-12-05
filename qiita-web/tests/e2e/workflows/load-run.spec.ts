@@ -170,8 +170,9 @@ test('a run that already holds these samples in another pool is refused before a
   const { dialog } = await prepared(page, api, { runKnownAs: 3 });
 
   await expect(dialog.getByText('This run already holds 1 of these samples, loaded from older_plate.preflight.db')).toBeVisible();
-  await expect(dialog.getByText(/To load: .*the run already holds these samples/)).toBeVisible();
-  await expect(dialog.getByRole('button', { name: /^Load/ })).toBeDisabled();
+  await expect(dialog.getByRole('link', { name: 'older_plate.preflight.db' })).toBeVisible();
+  await expect(dialog.getByText(/To load:/)).toHaveCount(0); // the error already says why
+  await expect(dialog.getByRole('button', { name: 'Load', exact: true })).toBeDisabled();
   expect(writes).toEqual([]);
 });
 

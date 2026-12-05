@@ -416,7 +416,6 @@
     if (read.kind === 'pacbio' && !model.trim()) out.push('enter the instrument model');
     if (protocolIdx == null) out.push('pick the prep protocol');
     if (asvs && asvRef === null) out.push(`the ${ASVS.reference.name} reference isn’t loaded (ask a Qiita admin)`);
-    if (pool.state === 'ok' && pool.value.verdict.kind === 'overlap') out.push('the run already holds these samples');
     if (bams && (bams.missing.length || bams.ambiguous.length)) out.push('samples without a BAM');
     return out;
   });
@@ -428,6 +427,7 @@
       pool.state === 'ok' &&
       toLoad > 0 &&
       !blockers.length &&
+      !(pool.state === 'ok' && pool.value.verdict.kind === 'overlap') &&
       !busy &&
       !(asvs && asvRef === undefined) &&
       loadedFrom !== read.blob
@@ -845,8 +845,9 @@
             {#if v.kind === 'overlap'}
               <Alert tone="error">
                 This run already holds {v.pools.reduce((a, p) => a + p.biosamples, 0)} of these samples, loaded from
-                {v.pools.map((p) => poolLabel(p.pool)).join(', ')}. To load this sheet instead, ask a Qiita admin to remove that load first.
-                {#snippet actions()}{#each v.pools as p (p.pool.sequenced_pool_idx)}<TextLink href="/sequencing/pool/{runIdx ?? ''}/{p.pool.sequenced_pool_idx}" class="text-xs">View</TextLink>{/each}{/snippet}
+                {#each v.pools as p, i (p.pool.sequenced_pool_idx)}{i ? ', ' : ''}<TextLink href="/sequencing/pool/{runIdx ?? ''}/{p.pool.sequenced_pool_idx}"
+                    >{poolLabel(p.pool)}</TextLink
+                  >{/each}. To load this sheet instead, ask a Qiita admin to remove {v.pools.length === 1 ? 'that load' : 'those loads'} first.
               </Alert>
             {:else if v.kind === 'same'}
               {@const href = follow(runIdx, v.pool.sequenced_pool_idx, roster.state === 'ok' ? roster.value.rows[0].primary_study_idx : undefined)}
@@ -892,7 +893,7 @@
     <Button onclick={() => stay() || (open = false)}>Close</Button>
     {#if read}
       <Button variant="primary" disabled={!ready} onclick={load}>
-        {loadedFrom === read.blob ? 'Loaded' : pool.state === 'ok' && pool.value.status.state === 'done' ? 'Already loaded' : toLoad ? `Load ${toLoad} sample${toLoad === 1 ? '' : 's'}` : 'Load'}
+        {loadedFrom === read.blob ? 'Loaded' : pool.state === 'ok' && pool.value.status.state === 'done' ? 'Already loaded' : toLoad && pool.state === 'ok' && pool.value.verdict.kind !== 'overlap' ? `Load ${toLoad} sample${toLoad === 1 ? '' : 's'}` : 'Load'}
       </Button>
     {/if}
   {/snippet}
