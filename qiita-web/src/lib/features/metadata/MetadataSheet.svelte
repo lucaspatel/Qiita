@@ -267,6 +267,8 @@
       (p) => (!p.at || !pending.has(`${p.at.row}:${p.at.column}`)) && !(p.ai && dismissed.has(dismissKey(p)))
     )
   ]);
+  // A clean check needs no band below the toolbar; it says so beside Revalidate.
+  const band = $derived(shownProblems.length > 0 || (settings.llm.enabled && ai.running));
   const shownIssues = $derived(
     new Map([
       ...[...(outcome?.issues ?? new Map<string, string>())].filter(([k]) => !pending.has(k)),
@@ -378,7 +380,7 @@
   }
 </script>
 
-<!-- The changes not yet written: in the findings band once there is one, which keeps
+<!-- The changes not yet written: in the findings band while it shows, which keeps
      the toolbar to one row. -->
 {#snippet changed()}
   {#if changes.size || canUndo || canRedo}
@@ -441,8 +443,9 @@
           />
         {/if}
       </span>
+      {#if outcome && !band && !validating}<span role="status" class="text-sm text-teal-700">✓ Nothing to fix</span>{/if}
       <span class="ml-auto flex flex-wrap items-center gap-2">
-        {#if !outcome}{@render changed()}{/if}
+        {#if !band}{@render changed()}{/if}
         <TextInput
           type="search"
           placeholder="Search…"
@@ -458,7 +461,7 @@
 </div>
 {@render notice?.()}
 <!-- What the check found, and its fixes: between the toolbar and the grid, set apart. -->
-{#if outcome || repeats.length}
+{#if band}
   <div class="max-h-[35vh] overflow-y-auto border-b border-gray-200 bg-gray-50 px-4 py-3 sm:px-6">
     <!-- A reader is shown the findings but offered no fix: there is no Save for it. -->
     <ProblemList

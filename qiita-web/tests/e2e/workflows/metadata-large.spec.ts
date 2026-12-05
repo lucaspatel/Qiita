@@ -30,7 +30,7 @@ test(`a ${ROWS} × ${COLUMNS} sheet loads, is checked, and an edit far into it a
   const started = Date.now();
   await dialog.locator('input[type=file]').first().setInputFiles({ name: 'big.tsv', mimeType: 'text/tab-separated-values', buffer: Buffer.from(wideSheet(ROWS, COLUMNS)) });
   await expect(dialog.getByText(`${ROWS} rows × ${COLUMNS} columns`)).toBeVisible();
-  await expect(findings(page).getByText('Nothing to fix')).toBeVisible();
+  await expect(page.getByRole('status').getByText('Nothing to fix')).toBeVisible();
   expect(Date.now() - started, 'load and first check').toBeLessThan(10_000);
   // The grid renders only what is in view, however big the sheet.
   expect(await page.locator('[role=grid] tbody tr[data-index]').count()).toBeLessThan(100);
@@ -64,7 +64,7 @@ test(`a study of ${ROWS} stored samples opens on its Samples tab and saves an ed
   api.on('patch', '/api/v1/study/{study_idx}/biosample/{biosample_idx}/metadata', (ctx) => (writes.push(ctx.body), { results: {} }));
   await page.goto('/studies/QS7');
   await page.getByRole('button', { name: /^Samples/ }).click();
-  await expect(findings(page).getByText('Nothing to fix')).toBeVisible({ timeout: 30_000 });
+  await expect(page.getByRole('status').getByText('Nothing to fix')).toBeVisible({ timeout: 30_000 });
 
   const t0 = Date.now();
   await typeInto(page, 'host_age', ROWS - 1, '35');

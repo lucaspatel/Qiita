@@ -63,10 +63,10 @@ test('an empty required cell is called empty, not "\'\' is not a number"', async
 });
 
 test("filling metameq's defaults leaves nothing metameq then rejects", async ({ page, api }) => {
-  const { dialog, list } = await loadSheet(page, api, MIXED.map((r) => ({ ...r, collection_timestamp: '2026-01-04' })));
+  const { dialog } = await loadSheet(page, api, MIXED.map((r) => ({ ...r, collection_timestamp: '2026-01-04' })));
   await dialog.getByRole('button', { name: /^Fill \d+ defaults$/ }).click();
   await expect(dialog.getByText(/\d+ changed/)).toBeVisible();
-  await expect(list.getByText('Nothing to fix')).toBeVisible({ timeout: RECHECK });
+  await expect(page.getByRole('status').getByText('Nothing to fix')).toBeVisible({ timeout: RECHECK });
 });
 
 test('a repeated sample name is caught by the check', async ({ page, api }) => {

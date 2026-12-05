@@ -48,7 +48,7 @@ test('Validator spins through the first check, then joins the Host and Sample ty
   await isGuess(host(page));
   await isGuess(sampleType(page));
   // Pre-filled, so the sheet was checked without the user picking anything.
-  await expect(findings(page).getByText('Nothing to fix')).toBeVisible();
+  await expect(page.getByRole('status').getByText('Nothing to fix')).toBeVisible();
 });
 
 test('the toolbar has one sample type picker and no "untyped" count', async ({ page, api }) => {

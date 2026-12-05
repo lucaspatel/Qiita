@@ -142,7 +142,7 @@ test('undo reaches past a revalidation, and its findings follow', async ({ page,
   await typeInto(page, 'host_age', 0, '41');
   await expect(notAdult(page)).toHaveCount(0);
   await page.getByRole('button', { name: 'Revalidate' }).click();
-  await expect(findings(page).getByText('Nothing to fix')).toBeVisible();
+  await expect(page.getByRole('status').getByText('Nothing to fix')).toBeVisible();
   await undoButton(page).click();
   await changed(page, 0);
   await expect(notAdult(page)).toBeVisible();

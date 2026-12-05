@@ -46,7 +46,7 @@ async function openSamples(
   await page.goto('/studies/QS7');
   await page.getByRole('button', { name: /^Samples/ }).click();
   await expect(page.locator('[role=grid] tbody tr[data-index]')).toHaveCount(bios.length);
-  await expect(findings(page)).toBeVisible();
+  await expect(findings(page).or(page.getByRole('status').getByText('Nothing to fix'))).toBeVisible();
   return { writes };
 }
 
@@ -64,7 +64,7 @@ test('a stored value metameq rejects is fixed in its cell, saved, read back, and
 
   await typeInto(page, 'collection_timestamp', 1, '2025-12-01');
   await expect(page.getByText('1 changed')).toBeVisible();
-  await expect(findings(page).getByText('Nothing to fix')).toBeVisible();
+  await expect(page.getByRole('status').getByText('Nothing to fix')).toBeVisible();
   await expect(saveButton(page)).toHaveText('Save 1');
   await saveButton(page).click();
 
@@ -73,7 +73,7 @@ test('a stored value metameq rejects is fixed in its cell, saved, read back, and
   const td = await cell(page, 'collection_timestamp', 1);
   await expect(td).toHaveText('2025-12-01');
   await clear(td);
-  await expect(findings(page).getByText('Nothing to fix')).toBeVisible();
+  await expect(page.getByRole('status').getByText('Nothing to fix')).toBeVisible();
   await expect(saveButton(page)).toBeDisabled();
 });
 
@@ -147,7 +147,7 @@ test("a field stored under Qiita's name is checked as metameq's, and its finding
   await expect(page.locator('[role=grid] th', { hasText: /^latitude$/ })).toHaveCount(0);
 
   await typeInto(page, 'geographic_location_latitude', 1, '32.9');
-  await expect(findings(page).getByText('Nothing to fix')).toBeVisible();
+  await expect(page.getByRole('status').getByText('Nothing to fix')).toBeVisible();
 });
 
 test('a refused field stops the save before any sample is written, and says nothing was saved', async ({ page, api }) => {

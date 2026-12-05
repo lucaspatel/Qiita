@@ -52,7 +52,7 @@ const uploadButton = (page: Page) => page.getByRole('dialog').getByRole('button'
 const findings = (page: Page) => page.getByRole('region', { name: 'Things to fix' }).or(page.locator('section[aria-label="Things to fix"]'));
 /** The findings list, once the check has answered. */
 async function checked(page: Page) {
-  await expect(findings(page)).toBeVisible();
+  await expect(findings(page).or(page.getByRole('status').getByText('Nothing to fix'))).toBeVisible();
   return findings(page);
 }
 /** Whether a cell is marked as having a finding. */
@@ -67,9 +67,9 @@ test('a clean sheet passes every rule and uploads as it is', async ({ page, api 
   const rows = humans(3);
   await load(page, tsv(rows));
   await expect(dialog.getByText('3 rows × 8 columns')).toBeVisible();
-  const list = await checked(page);
-  await expect(list.getByText('Nothing to fix')).toBeVisible();
-  await expect(list.getByText('every rule passes')).toBeVisible();
+  await checked(page);
+  await expect(page.getByRole('status').getByText('Nothing to fix')).toBeVisible();
+  await expect(page.locator('section[aria-label="Things to fix"]')).toHaveCount(0);
   await expect(dialog.getByText(/\d+ changed/)).toHaveCount(0);
 
   await uploadButton(page).click();
@@ -129,7 +129,7 @@ test('editing a flagged cell clears its finding, counts as a change, and is what
 
   await typeInto(page, 'collection_timestamp', 1, '2026-01-04');
   await expect(dialog.getByText('1 changed')).toBeVisible();
-  await expect(list.getByText('Nothing to fix')).toBeVisible();
+  await expect(page.getByRole('status').getByText('Nothing to fix')).toBeVisible();
   const td = await cell(page, 'collection_timestamp', 1);
   await expect(td).toHaveText('2026-01-04');
   await clear(td);
@@ -166,7 +166,7 @@ test('Ctrl/Cmd-Z undoes one edit; Revert all puts back the sheet as loaded, find
   await typeInto(page, 'collection_timestamp', 0, '2026-01-04');
   await typeInto(page, 'host_age', 0, '71');
   await expect(dialog.getByText('2 changed')).toBeVisible();
-  await expect(list.getByText('Nothing to fix')).toBeVisible();
+  await expect(page.getByRole('status').getByText('Nothing to fix')).toBeVisible();
 
   // One step back: the last edit only.
   await (await cell(page, 'latitude', 0)).click();
@@ -203,7 +203,7 @@ test("metameq's defaults fill in as changes, add their column, and upload with t
 
   await dialog.getByRole('button', { name: 'Fill 3 defaults' }).click();
   await expect(dialog.getByText('3 changed')).toBeVisible();
-  await expect(list.getByText('Nothing to fix')).toBeVisible();
+  await expect(page.getByRole('status').getByText('Nothing to fix')).toBeVisible();
   expect(await columnValues(page, 'host_taxid')).toEqual(['9606', '9606', '9606']);
   await expect(dialog.getByRole('button', { name: /^Fill \d+ defaults$/ })).toHaveCount(0);
 
@@ -236,7 +236,7 @@ test.describe('Excel artifacts', () => {
     const { dialog, sent } = await openUploader(page, api);
     await load(page, Buffer.from('﻿' + tsv(humans(2), { eol: '\r\n' }) + '\r\n'));
     await expect(dialog.getByText('2 rows × 8 columns')).toBeVisible();
-    await expect((await checked(page)).getByText('Nothing to fix')).toBeVisible();
+    await expect(page.getByRole('status').getByText('Nothing to fix')).toBeVisible();
     await uploadButton(page).click();
     await expect(dialog.getByText(/✓ Created 2 biosamples/)).toBeVisible();
     expect(sent[0].rows[1].owner_biosample_id_value).toBe('gut.2');
@@ -252,7 +252,7 @@ test.describe('Excel artifacts', () => {
   test('values padded with spaces are read without them', async ({ page, api }) => {
     const { dialog, sent } = await openUploader(page, api);
     await load(page, tsv([{ ...humans(1)[0], host_common_name: ' human ', host_age: '34 ' }]));
-    await expect((await checked(page)).getByText('Nothing to fix')).toBeVisible();
+    await expect(page.getByRole('status').getByText('Nothing to fix')).toBeVisible();
     await uploadButton(page).click();
     await expect(dialog.getByText(/✓ Created 1 biosample/)).toBeVisible();
     expect(sent[0].rows[0].metadata).toMatchObject({ host_common_name: 'human', host_age: '34' });
@@ -416,6 +416,6 @@ test('a sheet whose names are not ids metameq can key by still loads and checks'
   await openUploader(page, api);
   // Names a lab really uses: spaces, a leading zero, punctuation.
   await load(page, tsv([{ ...humans(1)[0], sample_name: 'Patient 01 – week 2' }, { ...humans(2)[1], sample_name: '007' }]));
-  await expect((await checked(page)).getByText('Nothing to fix')).toBeVisible();
+  await expect(page.getByRole('status').getByText('Nothing to fix')).toBeVisible();
   expect(await columnValues(page, '__sample')).toEqual(['Patient 01 – week 2', '007']);
 });
