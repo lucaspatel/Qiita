@@ -443,12 +443,19 @@ test('samples the study lacks are each named, by name and by tube, with the stud
     { name: 'BLANK.IBD.5.A1', barcode: 'AGCCTTCGTCGC', tube: '364353076' },
     { name: '363888888', barcode: 'ACTTGGTGTAAG', tube: '' },
     { name: '363777777', barcode: 'TCCATACCGGAA', tube: '' },
-    { name: '363999999', barcode: 'GTTGATACGATG', tube: '363999999' }
+    { name: '363999999', barcode: 'GTTGATACGATG', tube: '363999999' },
+    // The same name on another plate: a second row.
+    { name: '363888888', barcode: 'CCTCGCATGACC', tube: '', plate: 'Plate_6', well: 'B1' }
   ]);
   await expect(dialog.getByLabel('Study for IBD_15663')).toHaveValue(String(IBD), { timeout: 150_000 });
-  const alert = dialog.getByText(/^3 samples aren’t in QS1083/);
+  const alert = dialog.getByText(/^4 samples aren’t in QS1083/);
   await expect(alert).toBeVisible({ timeout: 30_000 });
-  for (const line of ['363888888: no sample by that name', '363777777: no sample by that name', '363999999: no sample with tube 363999999'])
+  for (const line of [
+    '363888888 (row 2): no sample by that name',
+    '363888888 (row 5): no sample by that name',
+    '363777777: no sample by that name',
+    '363999999: no sample with tube 363999999'
+  ])
     await expect(dialog.getByRole('listitem').filter({ hasText: line })).toBeVisible();
   await expect(dialog.getByText('Pick the study to check the samples.')).toHaveCount(0);
   await dialog.getByLabel('Run ID').fill('AMP_RUN');

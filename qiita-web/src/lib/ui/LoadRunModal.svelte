@@ -180,9 +180,12 @@
         // Only samples the sheet names by nothing but a name need the study's biosamples.
         if (!mine.some((x) => !x.biosample_accession && !x.export_entity_id && !x.matrix_tube_id)) continue;
         const m = matchBiosamples(mine, await biosamplesOf(s), legacyStudyId(rec.data as { study_idx: number; extra_metadata?: unknown }));
+        // Every row a name stands for: same-named blanks on two plates are two rows.
+        const rows = (n: string, why: string) =>
+          mine.filter((x) => x.sample_name === n && !x.matrix_tube_id).map((x) => `${nameOf.get(x.item_id) ?? n}: ${why}`);
         named[project] = [
-          ...m.unmatched.map((n) => `${n}: no sample by that name`),
-          ...m.ambiguous.map((n) => `${n}: more than one sample by that name`),
+          ...m.unmatched.flatMap((n) => rows(n, 'no sample by that name')),
+          ...m.ambiguous.flatMap((n) => rows(n, 'more than one sample by that name')),
           ...m.tubes.map(([n, t]) => `${n}: no sample with tube ${t}`)
         ];
         for (const [name, qb] of m.fills) biosamples.push([name, 'biosample_export_entity_id', qb]);
@@ -801,6 +804,9 @@
             <div class="mt-3 -mx-4 border-y border-gray-200">
               <Grid columns={OUTCOME_COLS} rows={outcome.rows} pageSize={25} searchPlaceholder="Filter samples…" />
             </div>
+            {#if outcome.rows.some((r) => r.outcome === 'ASVs' && r.asvs == null)}
+              <p class="mt-2 text-xs text-gray-500">—: sequenced in another run too, so its ASVs can’t be told apart here.</p>
+            {/if}
           {/if}
         </section>
       {/if}
@@ -930,7 +936,11 @@
                 <Alert tone="info">This sheet is loading now. <TextLink {href}>Follow it</TextLink></Alert>
               {:else if st.state === 'failed'}
                 <Alert tone="warn">
-                  The last load of this sheet failed: {failureText(st.ticket.failure_reason)} Load tries again; if it fails again, ask a Qiita admin.
+                  The last load of this sheet {st.ticket.state === 'cancelled'
+                    ? 'was cancelled.'
+                    : st.ticket.state === 'no_data'
+                      ? 'found no reads.'
+                      : `failed: ${failureText(st.ticket.failure_reason)}`} Load tries again; if it fails again, ask a Qiita admin.
                   {#snippet actions()}<TextLink href="/tickets/{st.ticket.work_ticket_idx}" class="text-xs">Job details</TextLink>{/snippet}
                 </Alert>
               {:else if st.state === 'per-sample'}
