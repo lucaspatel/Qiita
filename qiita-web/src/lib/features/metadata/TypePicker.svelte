@@ -1,10 +1,13 @@
 <script lang="ts">
-  // One axis (host or sample type) of what metameq validates each row against: a
-  // column that holds it, or one type for every row; and a type for the rows that
-  // choice leaves untyped (metameq skips those rows).
+  // One axis (host or sample type) of what metameq validates each row against, as one
+  // dropdown: a column that holds it, one type for every row, a type for the rows that
+  // choice leaves untyped (metameq skips those), or clearing the types set by row.
+  // The closed dropdown names what the last check used; `guess` marks it as detected,
+  // not picked. Choosing any option, the current one included, is a pick.
   import type { AxisResolution, ResolvedAxisContext, TypeColumn } from '$lib/pyodide/types';
+  import { tick } from 'svelte';
   import Select from '$lib/ui/Select.svelte';
-  import TextLink from '$lib/ui/TextLink.svelte';
+  import { cn } from '$lib/utils';
 
   let {
     label,
@@ -12,6 +15,8 @@
     types,
     context,
     rows,
+    guess = false,
+    class: className = '',
     onchange
   }: {
     label: string;
@@ -22,59 +27,75 @@
     context: ResolvedAxisContext | null;
     /** Types set on single rows, by sample name. */
     rows: Record<string, string>;
+    /** What `context` names was detected, not picked. */
+    guess?: boolean;
+    class?: string;
     onchange: (r: AxisResolution) => void;
   } = $props();
 
-  const selected = $derived(
-    context?.mode === 'value' ? `v:${context.value}` : context?.column ? `c:${context.column}` : ''
-  );
+  const current = $derived(context?.mode === 'value' ? context.value : context?.column);
   const untyped = $derived(context?.unrecognized ?? []);
-  const base = (): AxisResolution =>
-    selected.startsWith('v:') ? { value: selected.slice(2) } : selected ? { column: selected.slice(2) } : {};
-
-  function pick(v: string) {
-    const r: AxisResolution = v.startsWith('v:') ? { value: v.slice(2) } : { column: v.slice(2) };
-    onchange(Object.keys(rows).length ? { ...r, rows } : r);
-  }
-  function setUntyped(type: string) {
-    if (!type) return;
-    onchange({ ...base(), rows: { ...rows, ...Object.fromEntries(untyped.map((s) => [s, type])) } });
-  }
-  function clearRows() {
-    onchange(base());
-  }
   const nRows = $derived(Object.keys(rows).length);
+  const base = (): AxisResolution =>
+    context?.mode === 'value' ? { value: context.value } : context?.column ? { column: context.column } : {};
+  const shown = $derived(
+    !current ? `${label}: pick…` : `${label}: ${context?.mode === 'value' ? current : `from ${current}`}${guess ? ' (guess)' : ''}`
+  );
+  const title = $derived(
+    [
+      shown,
+      untyped.length && `${untyped.length} ${untyped.length === 1 ? 'row' : 'rows'} untyped`,
+      nRows && `${nRows} set by row`
+    ]
+      .filter(Boolean)
+      .join(' · ')
+  );
+
+  // The closed dropdown always shows `shown`, so a pick of the current option fires too.
+  let choice = $state('');
+  async function pick(e: Event) {
+    const v = (e.currentTarget as HTMLSelectElement).value;
+    await tick();
+    choice = '';
+    if (v === 'x') return onchange(base());
+    const keep = nRows ? { rows } : {};
+    if (v.startsWith('u:'))
+      return onchange({ ...base(), rows: { ...rows, ...Object.fromEntries(untyped.map((s) => [s, v.slice(2)])) } });
+    onchange(v.startsWith('v:') ? { value: v.slice(2), ...keep } : { column: v.slice(2), ...keep });
+  }
 </script>
 
-<div class="flex flex-wrap items-center gap-x-2 gap-y-1 text-sm">
-  <span class="inline-flex items-center gap-1.5 text-gray-500">
-    {label}
-    {#if !selected}<span class="size-1.5 rounded-full bg-amber-500" title="Pick one: no row is checked until you do"></span>{/if}
-  </span>
-  <Select value={selected} class="w-56" onchange={(e: Event) => pick((e.currentTarget as HTMLSelectElement).value)}>
-    {#if !selected}<option value="" disabled>Pick…</option>{/if}
-    {#if columns.length}
-      <optgroup label="From a column">
-        {#each columns as c (c.column)}
-          <option value="c:{c.column}">{c.column} · {c.recognized}/{c.total}</option>
-        {/each}
-      </optgroup>
-    {/if}
-    <optgroup label="Same for all">
-      {#each types as t (t)}<option value="v:{t}">{t}</option>{/each}
+<Select
+  bind:value={choice}
+  aria-label={label}
+  {title}
+  class={cn(
+    'max-w-72 [&_option]:text-gray-900 [&_option]:not-italic [&>select]:truncate',
+    guess && '[&>select]:text-gray-500 [&>select]:italic',
+    !current && '[&>select]:text-amber-700',
+    className
+  )}
+  onchange={pick}
+>
+  <option value="" disabled hidden>{shown}</option>
+  {#if columns.length}
+    <optgroup label="From a column">
+      {#each columns as c (c.column)}
+        <option value="c:{c.column}">{c.column} · {c.recognized}/{c.total}</option>
+      {/each}
     </optgroup>
-  </Select>
+  {/if}
+  <optgroup label="Same for all">
+    {#each types as t (t)}<option value="v:{t}">{t}</option>{/each}
+  </optgroup>
   {#if untyped.length}
-    <span class="text-amber-700" title={untyped.join(', ')}>{untyped.length} untyped</span>
-    <Select value="" class="w-40" onchange={(e: Event) => setUntyped((e.currentTarget as HTMLSelectElement).value)}>
-      <option value="" disabled>Set to…</option>
-      {#each types as t (t)}<option value={t}>{t}</option>{/each}
-    </Select>
+    <optgroup label="{untyped.length} untyped as">
+      {#each types as t (t)}<option value="u:{t}">{t}</option>{/each}
+    </optgroup>
   {/if}
   {#if nRows}
-    <span class="text-gray-500" title={Object.entries(rows).map(([s, t]) => `${s}: ${t}`).join('\n')}>
-      {nRows} set by row
-      <TextLink tone="muted" onclick={clearRows}>clear</TextLink>
-    </span>
+    <optgroup label="Set by row">
+      <option value="x">Clear {nRows}</option>
+    </optgroup>
   {/if}
-</div>
+</Select>

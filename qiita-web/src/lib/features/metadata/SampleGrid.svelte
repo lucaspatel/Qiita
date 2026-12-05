@@ -15,7 +15,6 @@
   } from '$lib/features/metadata/samples';
   import GeoMap from '$lib/ui/GeoMap.svelte';
   import Modal from '$lib/ui/Modal.svelte';
-  import Select from '$lib/ui/Select.svelte';
   import Button from '$lib/ui/Button.svelte';
   import Toggle from '$lib/ui/Toggle.svelte';
   import Alert from '$lib/ui/Alert.svelte';
@@ -40,8 +39,9 @@
     loading?: boolean;
   } = $props();
 
-  // The pinned first column: which identity handle names each row. Only handles the
-  // data carries are offered; reset if the current choice stops resolving.
+  // The pinned first column: which identity handle names each row, picked from its
+  // header's right-click menu. Only handles the data carries are offered; reset if the
+  // current choice stops resolving.
   const identities = $derived(availableIdentities(samples));
   let identity = $state<IdentitySource>('biosample_accession');
   $effect(() => {
@@ -90,7 +90,14 @@
   {columns}
   names={sheet.names}
   rows={sheet.rows}
-  idColumn={{ label: IDENTITY_LABEL[identity], values: samples.map((s) => sampleIdentity(s, identity)) }}
+  idColumn={{
+    label: IDENTITY_LABEL[identity],
+    values: samples.map((s) => sampleIdentity(s, identity)),
+    menu: {
+      title: 'Name samples by',
+      items: identities.map((src) => ({ label: IDENTITY_LABEL[src], checked: src === identity, onselect: () => (identity = src) }))
+    }
+  }}
   bind:changes
   editable={canEdit}
   shown={(c) => showLocal || c.scope === 'global'}
@@ -98,12 +105,6 @@
   {loading}
 >
   {#snippet lead()}
-    <label class="inline-flex items-center gap-1.5 text-sm text-gray-700">
-      <span class="text-gray-500">ID</span>
-      <Select bind:value={identity} class="w-40">
-        {#each identities as src (src)}<option value={src}>{IDENTITY_LABEL[src]}</option>{/each}
-      </Select>
-    </label>
     <Toggle bind:checked={showLocal} label="Show local metadata" class="select-none" />
     <Button variant="outline" onclick={() => (mapOpen = true)} disabled={!points.length}>Map</Button>
   {/snippet}

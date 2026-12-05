@@ -13,7 +13,7 @@
   import TextInput from '$lib/ui/TextInput.svelte';
   import TextLink from '$lib/ui/TextLink.svelte';
   import ProblemList from '$lib/ui/ProblemList.svelte';
-  import Grid, { type Col } from '$lib/ui/grid/Grid.svelte';
+  import Grid, { type Col, type HeaderMenu } from '$lib/ui/grid/Grid.svelte';
   import { metameq } from '$lib/pyodide/pyodide.svelte';
   import type {
     AxisResolution,
@@ -62,8 +62,9 @@
     names: string[];
     /** Each row's stored values, by column key. */
     rows: Record<string, string>[];
-    /** The pinned first column, naming each row to a person; never checked or edited. */
-    idColumn: { label: string; values: string[] };
+    /** The pinned first column, naming each row to a person; never checked or edited.
+     *  `menu` opens on right-clicking its header (which handle names the rows). */
+    idColumn: { label: string; values: string[]; menu?: HeaderMenu };
     /** Out: the values changed and not yet written. */
     changes?: Changes;
     /** Cells can be typed into, pasted and filled. */
@@ -93,7 +94,12 @@
       .map((key): Column => ({ key, label: key, scope: 'local' }))
   ]);
   const gridColumns = $derived<Col<Record<string, string>>[]>([
-    { name: ID, label: idColumn.label, locked: 'Names the sample' },
+    {
+      name: ID,
+      label: idColumn.label,
+      locked: idColumn.menu ? 'Names the sample · Right-click to change' : 'Names the sample',
+      headerMenu: idColumn.menu
+    },
     ...allColumns.filter(shown).map((c) => ({ name: c.key, label: c.label, scope: c.scope }))
   ]);
   const gridRows = $derived(
@@ -131,19 +137,19 @@
   let lastTaxonomy: TypeTaxonomy | null = null;
   let lastExtension: Problem[] = [];
   let suggesting = $state(false);
-  // What each row is checked as: the caller's picks, and the last check's account of it.
+  // What each row is checked as: the caller's picks, the best column for an axis the
+  // check couldn't infer (a guess, until picked), and the last check's account of it.
   let resolution = $state<TypeResolution>({});
+  let guessed = $state<TypeResolution>({});
+  const checkedAs = (): TypeResolution => ({
+    host: resolution.host ?? guessed.host,
+    sample: resolution.sample ?? guessed.sample
+  });
   let types = $state<{
     taxonomy: TypeTaxonomy;
     columns: { host: TypeColumn[]; sample: TypeColumn[] };
     context: { host: ResolvedAxisContext | null; sample: ResolvedAxisContext | null };
   } | null>(null);
-  const axisLabel = (c: ResolvedAxisContext | null) => (c?.mode === 'value' ? c.value : c?.column);
-  const untypedCount = $derived(
-    (types?.context.host?.unrecognized?.length ?? 0) + (types?.context.sample?.unrecognized?.length ?? 0)
-  );
-  const unpicked = $derived(!!types && (!axisLabel(types.context.host) || !axisLabel(types.context.sample)));
-  let typesOpen = $state(false);
   function resolve(axis: 'host' | 'sample', r: AxisResolution) {
     resolution = { ...resolution, [axis]: r };
     runValidate();
@@ -160,6 +166,7 @@
     changes = new Map();
     pending = new Set();
     resolution = {};
+    guessed = {};
     types = null;
   });
   // Check once the rows are in, and again whenever they are replaced (after a save).
@@ -183,7 +190,7 @@
     try {
       const input = metameqInput(sheet, changes);
       const file = new File([input.tsv], 'metadata.tsv', { type: 'text/tab-separated-values' });
-      const result = (await metameq.validate(file, resolution)) as MetameqValidationResult & { review?: Review };
+      const result = (await metameq.validate(file, checkedAs())) as MetameqValidationResult & { review?: Review };
       if (result.taxonomy && result.typeColumns)
         types = {
           taxonomy: result.taxonomy,
@@ -191,6 +198,13 @@
           context: result.resolvedContext ?? { host: null, sample: null }
         };
       if (result.needsTypeResolution) {
+        // An axis with no pick and no guess yet: check against its best column.
+        const guess = (result.unresolved ?? []).filter((a) => !resolution[a] && !guessed[a] && result.typeColumns?.[a]?.[0]);
+        if (guess.length) {
+          guessed = { ...guessed, ...Object.fromEntries(guess.map((a) => [a, { column: result.typeColumns![a][0].column }])) };
+          recheck = true;
+          return;
+        }
         outcome = { issues: new Map(), problems: [], errors: [], reviewed: false, needsType: true };
         return;
       }
@@ -224,7 +238,7 @@
   const shownProblems = $derived<Problem[]>([
     ...(outcome?.errors ?? []).map((e): Problem => ({ level: 'error', message: `Couldn't validate: ${lastLine(e)}` })),
     ...(outcome?.needsType
-      ? [{ level: 'warning', message: `Not checked: pick a ${[!types?.context.host && 'host', !types?.context.sample && 'sample type'].filter(Boolean).join(' and ')} under Validator` } as Problem]
+      ? [{ level: 'warning', message: `Not checked: pick a ${[!types?.context.host && 'host', !types?.context.sample && 'sample type'].filter(Boolean).join(' and ')} beside Validator` } as Problem]
       : []),
     ...(['host', 'sample'] as const).flatMap((axis): Problem[] => {
       const n = types?.context[axis]?.unrecognized?.length ?? 0;
@@ -289,30 +303,47 @@
     <div class="flex w-full flex-wrap items-center gap-x-3 gap-y-2">
       <span class="shrink-0 text-sm text-gray-500 tabular-nums">{gridRows.length} × {gridColumns.length}</span>
       {@render lead?.()}
-      <!-- The check runs in the background from the start; this shows what it checks as. -->
-      <Button
-        variant="outline"
-        aria-expanded={typesOpen}
-        title={validating ? (metameq.has('validation') ? 'Checking…' : `Loading the checker, ${metameq.loadProgress}%`) : undefined}
-        onclick={() => (typesOpen = !typesOpen)}
-      >
-        {#if validating}
-          <svg class="size-3.5 animate-spin" viewBox="0 0 24 24" fill="none" aria-hidden="true">
-            <circle cx="12" cy="12" r="10" stroke="currentColor" stroke-width="3" class="opacity-25" />
-            <path d="M22 12a10 10 0 0 0-10-10" stroke="currentColor" stroke-width="3" stroke-linecap="round" />
-          </svg>
-        {/if}
-        Validator
-        {#if !validating && unpicked}<span class="font-normal text-amber-700">· pick a type</span>
-        {:else if !validating && untypedCount}<span class="font-normal text-amber-700">· {untypedCount} untyped</span>{/if}
-        <svg class="size-4 transition-transform {typesOpen ? 'rotate-180' : ''}" viewBox="0 0 20 20" fill="currentColor" aria-hidden="true"
-          ><path
-            fill-rule="evenodd"
-            d="M5.22 8.22a.75.75 0 0 1 1.06 0L10 11.94l3.72-3.72a.75.75 0 1 1 1.06 1.06l-4.25 4.25a.75.75 0 0 1-1.06 0L5.22 9.28a.75.75 0 0 1 0-1.06Z"
-            clip-rule="evenodd"
-          /></svg
+      <!-- The check runs in the background from the start. Once it has run, the host and
+           sample type it checked against join the button; changing either checks again. -->
+      <span class="isolate inline-flex items-stretch rounded-md shadow-xs" role="group" aria-label="Validator">
+        <Button
+          variant="secondary"
+          class="shadow-none {types ? 'rounded-r-none' : ''}"
+          title={validating ? (metameq.has('validation') ? 'Checking…' : `Loading the checker, ${metameq.loadProgress}%`) : 'Check again'}
+          onclick={() => runValidate()}
         >
-      </Button>
+          {#if validating}
+            <svg class="size-3.5 animate-spin" viewBox="0 0 24 24" fill="none" aria-hidden="true">
+              <circle cx="12" cy="12" r="10" stroke="currentColor" stroke-width="3" class="opacity-25" />
+              <path d="M22 12a10 10 0 0 0-10-10" stroke="currentColor" stroke-width="3" stroke-linecap="round" />
+            </svg>
+          {/if}
+          Validator
+        </Button>
+        {#if types}
+          {@const hostValue = types.context.host?.mode === 'value' ? types.context.host.value : undefined}
+          <TypePicker
+            label="Host"
+            columns={types.columns.host}
+            types={types.taxonomy.hostTypes}
+            context={types.context.host}
+            rows={resolution.host?.rows ?? types.context.host?.rows ?? {}}
+            guess={!resolution.host}
+            class="-ml-px focus-within:z-10 [&>select]:rounded-none"
+            onchange={(r) => resolve('host', r)}
+          />
+          <TypePicker
+            label="Sample type"
+            columns={types.columns.sample}
+            types={hostValue ? (types.taxonomy.sampleTypesByHost[hostValue] ?? []) : Object.keys(types.taxonomy.hostOfSampleType).sort()}
+            context={types.context.sample}
+            rows={resolution.sample?.rows ?? types.context.sample?.rows ?? {}}
+            guess={!resolution.sample}
+            class="-ml-px focus-within:z-10 [&>select]:rounded-l-none"
+            onchange={(r) => resolve('sample', r)}
+          />
+        {/if}
+      </span>
       <span class="ml-auto flex flex-wrap items-center gap-2">
         {#if changes.size}
           <span class="text-sm text-teal-700" title="Not saved">{changes.size} changed</span>
@@ -340,33 +371,6 @@
         {@render actions?.()}
       </span>
     </div>
-    {#if typesOpen}
-      {#if types}
-        {@const hostValue = types.context.host?.mode === 'value' ? types.context.host.value : undefined}
-        <div class="flex flex-wrap items-center gap-x-5 gap-y-2">
-          <TypePicker
-            label="Host"
-            columns={types.columns.host}
-            types={types.taxonomy.hostTypes}
-            context={types.context.host}
-            rows={resolution.host?.rows ?? {}}
-            onchange={(r) => resolve('host', r)}
-          />
-          <TypePicker
-            label="Sample type"
-            columns={types.columns.sample}
-            types={hostValue ? (types.taxonomy.sampleTypesByHost[hostValue] ?? []) : Object.keys(types.taxonomy.hostOfSampleType).sort()}
-            context={types.context.sample}
-            rows={resolution.sample?.rows ?? {}}
-            onchange={(r) => resolve('sample', r)}
-          />
-        </div>
-      {:else}
-        <p class="text-sm text-gray-500">
-          {metameq.has('validation') ? 'Checking…' : `Loading the checker, ${metameq.loadProgress}%…`}
-        </p>
-      {/if}
-    {/if}
   </div>
 </div>
 {@render notice?.()}
