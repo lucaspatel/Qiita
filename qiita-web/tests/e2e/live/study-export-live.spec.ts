@@ -1,5 +1,5 @@
 // Live checks of the study export against a local stack (see metadata-live.spec.ts):
-// QS1083 (192 samples, an amplicon table of 173 × 4021, with its gg2-mini view saved)
+// QS1083 (192 samples, an amplicon table of 173 × 4021, filtered by gg2-mini)
 // and QS1. Skipped unless QIITA_LIVE=1. Nothing here writes: any write the page tries
 // fails the test. Each zip is saved to QIITA_LIVE_EXPORT_DIR, when set, with a
 // screenshot of the export in progress.
@@ -20,21 +20,14 @@ test.use({ baseURL: process.env.QIITA_LIVE_WEB ?? 'http://127.0.0.1:5180', viewp
 test.setTimeout(600_000);
 
 const OUT = process.env.QIITA_LIVE_EXPORT_DIR;
-const GG2 = { name: 'gg2-mini', version: '2024.09-b' };
 
-async function signIn(page: Page, views: Record<string, unknown[]> = {}) {
+async function signIn(page: Page) {
   const token =
     process.env.QIITA_TOKEN ??
     readFileSync(process.env.QIITA_LIVE_TOKEN_FILE ?? join(homedir(), '.qiita-local/v2/secrets/admin.token'), 'utf8').trim();
-  await page.addInitScript(
-    ([t, v]) => {
-      for (const k of ['qiita_token', 'qiita_token:custom']) localStorage.setItem(k, t as string);
-      const envs = Object.keys(localStorage).filter((k) => k.startsWith('qiita_token:')).map((k) => k.slice('qiita_token:'.length));
-      for (const [key, list] of Object.entries(v as Record<string, unknown[]>))
-        for (const env of envs) localStorage.setItem(`${key}:${env}`, JSON.stringify(list));
-    },
-    [token, views] as const
-  );
+  await page.addInitScript((t) => {
+    for (const k of ['qiita_token', 'qiita_token:custom']) localStorage.setItem(k, t);
+  }, token);
   const writes: string[] = [];
   await page.route('**/_env/**', (route) => {
     const m = route.request().method();
@@ -71,10 +64,8 @@ async function exportStudy(page: Page, study: string) {
 
 const rows = (s: string) => s.replace(/\n$/, '').split('\n').map((l) => l.split('\t'));
 
-test('QS1083: metadata, the 173-sample table with its gg2-mini taxonomy, README', async ({ page }) => {
-  const { writes, errors } = await signIn(page, {
-    'qiita-web:table-views:15663:short_read_amplicon': [{ from: 'table:amplicon:orient_primer=false,trim=150', taxonomy: GG2 }]
-  });
+test('QS1083: metadata, the 173-sample table filtered by gg2-mini, README', async ({ page }) => {
+  const { writes, errors } = await signIn(page);
   const { name, files, text } = await exportStudy(page, 'QS1083');
   expect(name).toMatch(/^QS1083_ibd-ccfa_\d{8}\.zip$/);
   const t = 'feature_tables/amplicon_trim150';
@@ -88,7 +79,8 @@ test('QS1083: metadata, the 173-sample table with its gg2-mini taxonomy, README'
       `${t}/feature-table.tsv`,
       `${t}/sample-metadata.tsv`,
       `${t}/dna-sequences.fasta`,
-      `${t}/taxonomy_gg2-mini_2024.09-b.tsv`,
+      `${t}/gg2-mini_2024.09-b/feature-table.biom`,
+      `${t}/gg2-mini_2024.09-b/taxonomy.tsv`,
       `${t}/left_out.tsv`
     ])
   );
@@ -100,6 +92,10 @@ test('QS1083: metadata, the 173-sample table with its gg2-mini taxonomy, README'
   const readme = text('README.md');
   expect(readme).toContain('Legacy Qiita study id: 15663');
   expect(readme).toContain(`173 samples (173 biosamples) × ${(table.length - 1).toLocaleString('en-US')} features`);
+  const gg2 = JSON.parse(text(`${t}/gg2-mini_2024.09-b/feature-table.biom`));
+  expect(gg2.rows.length).toBe(rows(text(`${t}/gg2-mini_2024.09-b/taxonomy.tsv`)).length - 1);
+  expect(gg2.rows.every((r: { metadata: { taxonomy: string[] } }) => r.metadata.taxonomy[0]?.startsWith('d__'))).toBe(true);
+  expect(readme).toMatch(new RegExp(`\\| gg2-mini 2024\\.09-b \\| ${(table.length - 1).toLocaleString('en-US')} \\| ${gg2.rows.length.toLocaleString('en-US')} \\| \\d+\\.\\d% \\|`));
   for (const [path, bytes] of Object.entries(files)) if (!path.endsWith('.biom')) expect(strFromU8(bytes), path).not.toMatch(/_idx/);
   expect(writes).toEqual([]);
   expect(errors).toEqual([]);
