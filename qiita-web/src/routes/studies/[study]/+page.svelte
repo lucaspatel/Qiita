@@ -15,6 +15,7 @@
   import SampleUploader from '$lib/features/metadata/SampleUploader.svelte';
   import SampleGrid from '$lib/features/metadata/SampleGrid.svelte';
   import StudyPools from '$lib/ui/StudyPools.svelte';
+  import StudyExport from '$lib/features/study-export/StudyExport.svelte';
   import Tabs from '$lib/ui/Tabs.svelte';
   import Spinner from '$lib/ui/Spinner.svelte';
   import FieldRow from '$lib/ui/FieldRow.svelte';
@@ -180,8 +181,9 @@
   <div class="mb-4">
     {#if record.ok}
       <Card bodyClass="">
-        <div class="border-b border-gray-200 px-4 pt-1 sm:px-6">
-          <Tabs tabs={TABS} bind:active={tab} />
+        <div class="flex items-center gap-3 border-b border-gray-200 px-4 pt-1 sm:px-6">
+          <div class="min-w-0 flex-1"><Tabs tabs={TABS} bind:active={tab} /></div>
+          {#if studyIdx && (record.data.study_idx ?? studyIdx) === studyIdx}<StudyExport {studyIdx} record={record.data} />{/if}
         </div>
         <!-- The samples and access grids run flush to the card edges; other tabs are padded. -->
         <div class={tab === 'samples' || tab === 'access' ? '' : 'px-4 py-4 sm:px-6'}>
