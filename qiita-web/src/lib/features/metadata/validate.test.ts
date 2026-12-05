@@ -184,6 +184,77 @@ describe('extensionFixes', () => {
   });
 });
 
+describe("metameq's names for Qiita's columns", () => {
+  // Qiita's spellings, with the mess a real study carries.
+  const sheet = {
+    names: ['QB1', 'QB2', 'QB3'],
+    columns: ['geographic_location_latitude', 'host_sex', 'collection_timestamp', 'ph'],
+    rows: [
+      { geographic_location_latitude: '32.7', host_sex: 'female', collection_timestamp: '2020-01-01', ph: '7' },
+      { geographic_location_latitude: 'abc', host_sex: 'Male ', collection_timestamp: 'yesterday', ph: '' },
+      { geographic_location_latitude: '', host_sex: 'not provided', collection_timestamp: '', ph: 'x' }
+    ]
+  };
+  const input = inputOf(sheet);
+  const at = (p: { at?: { row: number; column: string } }) => (p.at ? `${p.at.row}:${p.at.column}` : '');
+
+  it("hands metameq a copy of each column under metameq's name, and checks the sheet as it is", () => {
+    expect(input.headers).toEqual([SAMPLE_NAME, 'geographic_location_latitude', 'host_sex', 'collection_timestamp', 'ph']);
+    const [head, second] = input.tsv.split('\n').map((l) => l.split('\t'));
+    expect(head.slice(5)).toEqual(['collection_date', 'latitude', 'sex']);
+    expect(second.slice(5)).toEqual(['2020-01-01', '32.7', 'female']);
+    expect(input.columnOf.get('latitude')).toBe('geographic_location_latitude');
+    // Not on the sheet under any name: metameq's name stands.
+    expect(input.columnOf.has('env_biome')).toBe(false);
+  });
+
+  it("places metameq's findings on the sheet's own column, once per cell and message", () => {
+    const date = "'yesterday' is not a date.";
+    const { problems } = placeReview(
+      review([
+        { ...issue('QB2', 'latitude', 'error', "'abc' is not a number."), value: 'abc' },
+        { ...issue('QB2', 'sex', 'error', "'Male ' is not an allowed value."), value: 'Male ' },
+        { ...issue('QB2', 'collection_date', 'error', date), value: 'yesterday' },
+        { ...issue('QB2', 'collection_timestamp', 'error', date), value: 'yesterday' },
+        issue('QB3', 'env_biome', 'error', 'Required.'),
+        issue('QB1', 'ph', 'error', 'not a number')
+      ]),
+      input,
+      'id'
+    );
+    expect(problems.map((p) => [at(p), p.message])).toEqual([
+      ['1:geographic_location_latitude', "'abc' is not a number."],
+      ['1:host_sex', "'Male ' is not an allowed value."],
+      ['1:collection_timestamp', date],
+      ['0:ph', 'not a number'],
+      ['', 'env_biome: required, missing from 1 sample']
+    ]);
+  });
+
+  it("fills an empty cell once, on the sheet's column, whichever name metameq filled it under", () => {
+    const extended = [
+      { sample_name: 'QB1', geographic_location_latitude: '32.7', latitude: 32.7, sex: 'female', env_biome: 'not applicable' },
+      { sample_name: 'QB2', geographic_location_latitude: 'abc', latitude: 'abc', sex: 'Male ', env_biome: 'not applicable' },
+      { sample_name: 'QB3', geographic_location_latitude: null, latitude: 'not applicable', collection_date: 'not applicable', collection_timestamp: 'not applicable', env_biome: 'not applicable' }
+    ];
+    expect(extensionFixes(input, extended).map((p) => [at(p), p.fix?.value])).toEqual([
+      ['0:env_biome', 'not applicable'],
+      ['1:env_biome', 'not applicable'],
+      ['2:geographic_location_latitude', 'not applicable'],
+      ['2:collection_timestamp', 'not applicable'],
+      ['2:env_biome', 'not applicable']
+    ]);
+  });
+
+  it("reads a column already under metameq's name as itself", () => {
+    const legacy = inputOf({ names: ['a'], columns: ['sex', 'host_sex', 'latitude'], rows: [{ sex: 'female', host_sex: 'F', latitude: '1' }] });
+    expect(legacy.tsv.split('\n')[0].split('\t')).toEqual([SAMPLE_NAME, 'sex', 'host_sex', 'latitude']);
+    expect(legacy.columnOf.has('sex')).toBe(false);
+    const { problems } = placeReview(review([{ ...issue('a', 'sex', 'error', 'bad'), value: 'female' }]), legacy, 'id');
+    expect(problems.map(at)).toEqual(['0:sex']);
+  });
+});
+
 describe('withEdits', () => {
   const sheet = sheetOf([sample(1, { host: 'human' })]);
 

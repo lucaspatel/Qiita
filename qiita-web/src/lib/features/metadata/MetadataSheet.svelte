@@ -200,6 +200,10 @@
       const input = metameqInput(sheet, changes);
       const file = new File([input.tsv], 'metadata.tsv', { type: 'text/tab-separated-values' });
       const result = (await metameq.validate(file, checkedAs())) as MetameqValidationResult & { review?: Review };
+      // Only the sheet's own columns hold a type, not the copies metameq reads too.
+      const own = new Set(input.headers);
+      if (result.typeColumns)
+        for (const a of ['host', 'sample'] as const) result.typeColumns[a] = result.typeColumns[a].filter((c) => own.has(c.column));
       if (result.taxonomy && result.typeColumns)
         types = {
           taxonomy: result.taxonomy,

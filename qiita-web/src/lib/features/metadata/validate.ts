@@ -5,6 +5,7 @@
 
 import type { Problem } from '$lib/table/model';
 import { issueIndex, type Fix } from '$lib/table/model';
+import { METAMEQ_ALIASES } from './metameqAliases';
 import type { IssueKind, Review, Suggestion } from './review';
 
 /** metameq keys every row by this column. */
@@ -39,20 +40,41 @@ export function columnsOf(sheet: Sheet, changes: Changes): string[] {
 export const cellOf = (sheet: Sheet, changes: Changes, row: number, column: string): string =>
   changes.get(`${row}:${column}`)?.to ?? sheet.rows[row]?.[column] ?? '';
 
-export type MetameqInput = { headers: string[]; rows: string[][]; tsv: string };
+export type MetameqInput = {
+  /** The sheet's own columns, `sample_name` first, and its rows under them. */
+  headers: string[];
+  rows: string[][];
+  /** What metameq reads: the sheet, plus a copy of each column it names otherwise. */
+  tsv: string;
+  /** metameq's name for a field -> the sheet column its findings belong on. */
+  columnOf: Map<string, string>;
+};
 
 /** A value as one TSV cell: a tab or line break inside it would split the cell and
  *  shift every cell after it onto the wrong field. */
 const asCell = (v: string) => v.replace(/[\t\r\n]+/g, ' ');
 
 /** The sheet as metameq's input: `sample_name`, then every column, one row per sheet row
- *  in order, so input row i is sheet row i. A changed cell carries its new value. */
+ *  in order, so input row i is sheet row i. A changed cell carries its new value. A
+ *  column metameq knows by another name (METAMEQ_ALIASES) goes in under that name too. */
 export function metameqInput(sheet: Sheet, changes: Changes = new Map()): MetameqInput {
   const fields = columnsOf(sheet, changes).filter((k) => k !== SAMPLE_NAME);
   const headers = [SAMPLE_NAME, ...fields];
   const rows = sheet.names.map((name, r) => [name, ...fields.map((k) => cellOf(sheet, changes, r, k))].map(asCell));
-  const tsv = [headers, ...rows].map((cells) => cells.join('\t')).join('\n');
-  return { headers, rows, tsv };
+  const at = new Map(headers.map((h, i) => [h, i]));
+  const columnOf = new Map<string, string>();
+  const copies: [string, number][] = [];
+  for (const [field, names] of Object.entries(METAMEQ_ALIASES)) {
+    if (at.has(field)) continue;
+    const found = names.find((n) => at.has(n));
+    if (found === undefined) continue;
+    columnOf.set(field, found);
+    copies.push([field, at.get(found)!]);
+  }
+  const tsv = [[...headers, ...copies.map(([f]) => f)], ...rows.map((cells) => [...cells, ...copies.map(([, i]) => cells[i])])]
+    .map((cells) => cells.join('\t'))
+    .join('\n');
+  return { headers, rows, tsv, columnOf };
 }
 
 const LEVEL: Record<IssueKind, Problem['level']> = { error: 'error', type: 'warning' };
@@ -80,7 +102,7 @@ function rowsByName(input: MetameqInput): Map<string, number[]> {
 
 /** metameq's findings on the sheet. `idColumn` is the grid column holding the sample
  *  name, where a finding on `sample_name` belongs. Several findings on one cell are all
- *  kept. A suggestion is carried as the finding's fix, except on the id column, which
+ *  kept, once each (a column metameq reads under two names fails twice alike). A suggestion is carried as the finding's fix, except on the id column, which
  *  names the sample. Unknown host/sample types are left out: the type picker owns those
  *  rows. metameq names a row by its sample name alone, so a finding on a repeated name
  *  goes to the row of that name holding the value it found. */
@@ -96,17 +118,22 @@ export function placeReview(review: Review, input: MetameqInput, idColumn: strin
   const fields = new Set(input.headers);
   // A field metameq requires that the sheet doesn't have: one line, with a count.
   const absent = new Map<string, { level: Problem['level']; samples: Set<string> }>();
+  const seen = new Set<string>();
   const problems: Problem[] = review.issues.filter((issue) => issue.kind !== 'type').flatMap((issue): Problem[] => {
-    const row = rowOf(issue.sample, issue.field, issue.value);
+    const field = input.columnOf.get(issue.field) ?? issue.field;
+    const row = rowOf(issue.sample, field, issue.value);
     const level = LEVEL[issue.kind];
-    if (!fields.has(issue.field) && !issue.value) {
-      const a = absent.get(issue.field) ?? { level, samples: new Set<string>() };
+    if (!fields.has(field) && !issue.value) {
+      const a = absent.get(field) ?? { level, samples: new Set<string>() };
       a.samples.add(issue.sample);
-      absent.set(issue.field, a);
+      absent.set(field, a);
       return [];
     }
-    if (row === undefined || !fields.has(issue.field)) return [{ level, message: `${issue.field}: ${issue.message}` }];
-    const column = issue.field === SAMPLE_NAME ? idColumn : issue.field;
+    if (row === undefined || !fields.has(field)) return [{ level, message: `${field}: ${issue.message}` }];
+    const key = `${row}:${field}:${issue.message}`;
+    if (seen.has(key)) return [];
+    seen.add(key);
+    const column = field === SAMPLE_NAME ? idColumn : field;
     const p: Problem = { level, message: issue.message, at: { row, column, label: issue.sample, value: issue.value ?? undefined } };
     const fix = column === idColumn ? undefined : fixOf(issue.suggestions[0]);
     if (fix) p.fix = fix;
@@ -120,7 +147,8 @@ export function placeReview(review: Review, input: MetameqInput, idColumn: strin
   return { issues, problems };
 }
 
-/** Each empty or absent cell metameq's extension fills, as a fix of metameq's own value.
+/** Each empty or absent cell metameq's extension fills, as a fix of metameq's own value,
+ *  on the sheet's column for the field.
  *  `extended` is its extended metadata, one record per row, keyed by sample name: the
  *  k-th record of a name is the k-th row of that name. */
 export function extensionFixes(input: MetameqInput, extended: Record<string, unknown>[] | null | undefined): Problem[] {
@@ -131,10 +159,13 @@ export function extensionFixes(input: MetameqInput, extended: Record<string, unk
     const name = String(record[SAMPLE_NAME] ?? '');
     const row = unclaimed.get(name)?.shift();
     if (row === undefined) continue;
-    for (const [column, raw] of Object.entries(record)) {
+    const fixed = new Set<string>();
+    for (const [field, raw] of Object.entries(record)) {
       const value = raw == null ? '' : String(raw);
+      const column = input.columnOf.get(field) ?? field;
       const c = colOf.get(column);
-      if (column === SAMPLE_NAME || !value.trim() || (c !== undefined && input.rows[row][c].trim())) continue;
+      if (column === SAMPLE_NAME || !value.trim() || (c !== undefined && input.rows[row][c].trim()) || fixed.has(column)) continue;
+      fixed.add(column);
       out.push({
         level: 'warning',
         message: c === undefined ? `missing; metameq adds '${value}'` : `empty; metameq fills '${value}'`,
