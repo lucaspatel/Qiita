@@ -2,12 +2,15 @@
   // A feature table shown dense: one row per sample, one column per feature, the
   // count in each cell. The table itself stays sparse (COO); each cell looks its
   // count up. Features run most abundant first, and Grid renders only the rows and
-  // columns in view. A feature's header shows the start of its sequence, its lineage
-  // on hover, and sorts samples by it (largest first).
+  // columns in view. A feature's header shows its deepest named taxon (else the start
+  // of its sequence), its lineage on hover, and sorts samples by it (largest first).
+  // The sample filter narrows rows; the feature filter narrows columns by lineage,
+  // sequence or ID.
   import { downloadBiom } from '$lib/miint/biom';
   import type { FeatureTable } from '$lib/featureTable';
   import Button from './Button.svelte';
   import Grid, { type Col } from './grid/Grid.svelte';
+  import TextInput from './TextInput.svelte';
 
   let {
     table,
@@ -43,17 +46,29 @@
   const rows = $derived<SampleRow[]>(table.samples.map((name, s) => ({ name, s, biosample: table.biosampleOf[name] ?? name })));
 
   const short = (f: number) => {
+    const taxon = table.taxonomyOf.get(table.features[f])?.split(';').at(-1);
+    if (taxon) return taxon;
     const seq = table.sequenceOf.get(table.features[f]) ?? table.features[f];
     return seq.length > 10 ? `${seq.slice(0, 10)}…` : seq;
   };
 
+  let featureQuery = $state('');
+  const shownFeatures = $derived.by(() => {
+    const q = featureQuery.trim().toLowerCase();
+    if (!q) return view.order;
+    return view.order.filter((f) => {
+      const id = table.features[f];
+      return [id, table.taxonomyOf.get(id), table.sequenceOf.get(id)].some((x) => x?.toLowerCase().includes(q));
+    });
+  });
+
   const columns = $derived<Col<SampleRow>[]>([
     { name: 'sample', label: idHeader, width: ID_W, mono: true, value: (r) => (r.name === r.biosample ? r.biosample : `${r.biosample} ${r.name}`), cell: sampleCell },
-    ...view.order.map(
+    ...shownFeatures.map(
       (f): Col<SampleRow> => ({
         name: String(f),
         label: short(f),
-        hint: table.taxonomyOf.get(table.features[f]) ?? table.features[f],
+        hint: [table.taxonomyOf.get(table.features[f]), table.features[f]].filter(Boolean).join(' · '),
         width: COL_W,
         align: 'right',
         mono: true,
@@ -75,9 +90,21 @@
   {r.biosample}{#if r.name !== r.biosample}<span class="ml-1.5 text-gray-400">{r.name}</span>{/if}
 {/snippet}
 
+{#snippet featureFilter()}
+  <TextInput
+    size="xs"
+    class="w-56"
+    aria-label="Filter features"
+    placeholder={table.taxonomy ? 'Filter features: taxon, sequence…' : 'Filter features: sequence, ID…'}
+    bind:value={featureQuery}
+  />
+{/snippet}
+
 {#snippet summary()}
   <span class="text-xs text-gray-500">
-    {shown.length} sample{shown.length === 1 ? '' : 's'} · {view.order.length.toLocaleString()} features · raw counts
+    {shown.length} sample{shown.length === 1 ? '' : 's'} ·
+    {shownFeatures.length === view.order.length ? '' : `${shownFeatures.length.toLocaleString()} of `}{view.order.length.toLocaleString()}
+    features · raw counts
   </span>
   <Button
     size="xs"
@@ -110,5 +137,6 @@
   columnMenu={false}
   searchColumns={['sample']}
   searchPlaceholder="Filter samples…"
+  toolbar={featureFilter}
   {summary}
 />
