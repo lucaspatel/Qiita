@@ -13,6 +13,7 @@
   import MetadataSheet from './MetadataSheet.svelte';
   import { createFields, planFields, type FieldCreate } from './fields';
   import type { Column } from './samples';
+  import { repeatedNames } from './sheetChecks';
   import { readSheet } from './upload';
   import { cellOf, columnsOf, SAMPLE_NAME, type Changes, type Sheet } from './validate';
 
@@ -128,7 +129,9 @@
     }));
   }
 
-  const ready = $derived(!!ownerIdx && idCol >= 0 && cells.length > 0 && !submitting);
+  // Two rows of one name would be one sample twice: the sheet's findings name them.
+  const repeated = $derived(repeatedNames(sheet.names, SAMPLE_NAME).length > 0);
+  const ready = $derived(!!ownerIdx && idCol >= 0 && cells.length > 0 && !repeated && !submitting);
 
   async function createAndImport(): Promise<ApiResult<BulkImportResult>> {
     const planned = await planFields(studyIdx, metadataColumns);
@@ -209,7 +212,12 @@
           · tubes {#if tubeColumn}by <code class="text-gray-800">{tubeColumn}</code>{:else}<span class="text-gray-400">none in sheet</span>{/if}
         {/if}
       </span>
-      <Button variant="primary" class="ml-auto" onclick={upload} disabled={!ready}
+      <Button
+        variant="primary"
+        class="ml-auto"
+        onclick={upload}
+        disabled={!ready}
+        title={repeated ? 'Each sample needs its own name: see the rows listed below' : undefined}
         >{submitting ? 'Uploading…' : `Upload ${cells.length} sample${cells.length === 1 ? '' : 's'}`}</Button
       >
     </div>

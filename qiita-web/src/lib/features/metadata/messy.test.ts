@@ -1,6 +1,6 @@
 // The metadata helpers over sheets as labs really send them: repeated names, blanks named
 // alike, Excel's damage, missing-value spellings, and edits that change nothing. Each case
-// states what the user should end up with; `it.fails` marks one the code gets wrong today.
+// states what the user should end up with.
 
 import { describe, expect, it } from 'vitest';
 import type { Biosample, MetaField } from '$lib/api';
@@ -29,14 +29,14 @@ describe('a sheet whose sample names repeat', () => {
     expect(input.rows.map((r) => r[0])).toEqual(['gut.1', 'gut.2', 'gut.1']);
   });
 
-  it.fails("puts a finding on the repeated name's own row, not the last row of that name", () => {
+  it("puts a finding on the repeated name's own row, not the last row of that name", () => {
     // metameq names a row by its sample name alone; with two of a name, the finding on
     // the first row's bad pH lands on the third row, whose pH is fine.
     const { issues } = placeReview(review([issue('gut.1', 'ph', 'x')]), input, 'id');
     expect([...issues.keys()]).toEqual(['0:ph']);
   });
 
-  it.fails("offers metameq's default to each row of a repeated name", () => {
+  it("offers metameq's default to each row of a repeated name", () => {
     const fixes = extensionFixes(input, [
       { sample_name: 'gut.1', ph: 'x', host_taxid: '9606' },
       { sample_name: 'gut.2', ph: '7', host_taxid: '9606' },

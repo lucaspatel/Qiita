@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { sheetChecks } from './sheetChecks';
+import { repeatedNames, sheetChecks } from './sheetChecks';
 import { metameqInput, type Sheet } from './validate';
 
 const sheet = (rows: Record<string, string>[]): Sheet => ({ names: rows.map((_, i) => `s${i + 1}`), columns: Object.keys(rows[0]), rows });
@@ -37,5 +37,18 @@ describe('sheetChecks', () => {
 
   it('does not flag a subject code as a name', () => {
     expect(sheetChecks(metameqInput(sheet([{ patient_id: 'P1' }, { patient_id: 'P2' }])))).toEqual([]);
+  });
+});
+
+describe('repeatedNames', () => {
+  it('flags each row of a name used twice, naming the rows', () => {
+    const message = "'BLANK' is used more than once (rows 2, 4): each sample needs its own name";
+    expect(repeatedNames(['a', 'BLANK', 'b', ' BLANK '], 'id')).toEqual([
+      { level: 'error', message, at: { row: 1, column: 'id', label: 'row 2', value: 'BLANK' } },
+      { level: 'error', message, at: { row: 3, column: 'id', label: 'row 4', value: 'BLANK' } }
+    ]);
+  });
+  it('passes unique names and leaves empty ones to other checks', () => {
+    expect(repeatedNames(['a', 'b', '', ''], 'id')).toEqual([]);
   });
 });

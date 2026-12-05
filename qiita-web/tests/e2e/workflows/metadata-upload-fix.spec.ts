@@ -322,7 +322,6 @@ test('a checker that cannot run says so, and the sheet still uploads', async ({ 
 });
 
 test('a repeated sample name is flagged before upload, on both rows', async ({ page, api }) => {
-  test.fail(true, 'nothing checks sample_name for repeats: both rows go to the server, whose 409 names only the second');
   const { dialog } = await openUploader(page, api);
   await load(page, tsv([...humans(2), { ...humans(1)[0], host_age: '35' }]));
   await checked(page);
@@ -331,7 +330,6 @@ test('a repeated sample name is flagged before upload, on both rows', async ({ p
 });
 
 test('blanks and controls named the same way on every plate are told apart before upload', async ({ page, api }) => {
-  test.fail(true, 'two rows both named BLANK are not flagged; the user learns of it only from the server refusal');
   const { dialog } = await openUploader(page, api);
   await load(page, tsv([...humans(2), { sample_name: 'BLANK', ...BLANK }, { sample_name: 'BLANK', ...BLANK }]));
   await checked(page);

@@ -70,18 +70,34 @@ function fixOf(s: Suggestion | undefined): Fix | undefined {
   return s ? { value: s.value, label: s.label, source: s.rule === 'llm' ? 'llm' : 'suggested' } : undefined;
 }
 
+/** Each sample name's rows, in sheet order. A name the sheet repeats has several; the
+ *  sheet's own check flags it (`repeatedNames`), and findings still land by row. */
+function rowsByName(input: MetameqInput): Map<string, number[]> {
+  const out = new Map<string, number[]>();
+  input.rows.forEach((cells, r) => (out.get(cells[0]) ?? out.set(cells[0], []).get(cells[0])!).push(r));
+  return out;
+}
+
 /** metameq's findings on the sheet. `idColumn` is the grid column holding the sample
  *  name, where a finding on `sample_name` belongs. Several findings on one cell are all
  *  kept. A suggestion is carried as the finding's fix, except on the id column, which
  *  names the sample. Unknown host/sample types are left out: the type picker owns those
- *  rows. */
+ *  rows. metameq names a row by its sample name alone, so a finding on a repeated name
+ *  goes to the row of that name holding the value it found. */
 export function placeReview(review: Review, input: MetameqInput, idColumn: string): Placed {
-  const rowOf = new Map(input.rows.map((cells, r) => [cells[0], r]));
+  const rowsOf = rowsByName(input);
+  const colOf = new Map(input.headers.map((h, i) => [h, i]));
+  const rowOf = (sample: string, field: string, value: string | null): number | undefined => {
+    const rows = rowsOf.get(sample);
+    const c = colOf.get(field);
+    if (!rows || rows.length === 1 || c === undefined) return rows?.[0];
+    return rows.find((r) => input.rows[r][c].trim() === (value ?? '').trim()) ?? rows[0];
+  };
   const fields = new Set(input.headers);
   // A field metameq requires that the sheet doesn't have: one line, with a count.
   const absent = new Map<string, { level: Problem['level']; samples: Set<string> }>();
   const problems: Problem[] = review.issues.filter((issue) => issue.kind !== 'type').flatMap((issue): Problem[] => {
-    const row = rowOf.get(issue.sample);
+    const row = rowOf(issue.sample, issue.field, issue.value);
     const level = LEVEL[issue.kind];
     if (!fields.has(issue.field) && !issue.value) {
       const a = absent.get(issue.field) ?? { level, samples: new Set<string>() };
@@ -98,21 +114,22 @@ export function placeReview(review: Review, input: MetameqInput, idColumn: strin
   });
   for (const [field, a] of absent) {
     const n = a.samples.size;
-    problems.push({ level: a.level, message: `${field}: required, missing from ${n === rowOf.size ? 'every sample' : `${n} ${n === 1 ? 'sample' : 'samples'}`}` });
+    problems.push({ level: a.level, message: `${field}: required, missing from ${n === rowsOf.size ? 'every sample' : `${n} ${n === 1 ? 'sample' : 'samples'}`}` });
   }
   const issues = issueIndex(problems.flatMap((p) => (p.at ? [{ row: p.at.row, column: p.at.column, message: p.message }] : [])));
   return { issues, problems };
 }
 
 /** Each empty or absent cell metameq's extension fills, as a fix of metameq's own value.
- *  `extended` is its extended metadata, one record per sample, keyed by sample name. */
+ *  `extended` is its extended metadata, one record per row, keyed by sample name: the
+ *  k-th record of a name is the k-th row of that name. */
 export function extensionFixes(input: MetameqInput, extended: Record<string, unknown>[] | null | undefined): Problem[] {
-  const rowOf = new Map(input.rows.map((cells, r) => [cells[0], r]));
+  const unclaimed = rowsByName(input);
   const colOf = new Map(input.headers.map((h, i) => [h, i]));
   const out: Problem[] = [];
   for (const record of extended ?? []) {
     const name = String(record[SAMPLE_NAME] ?? '');
-    const row = rowOf.get(name);
+    const row = unclaimed.get(name)?.shift();
     if (row === undefined) continue;
     for (const [column, raw] of Object.entries(record)) {
       const value = raw == null ? '' : String(raw);

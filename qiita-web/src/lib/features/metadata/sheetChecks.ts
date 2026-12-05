@@ -1,5 +1,6 @@
-// Plain checks on a sheet that metameq doesn't make: columns that repeat each other, and
-// columns that may hold personal information. Deterministic, local, no LLM. Drawn from
+// Plain checks on a sheet that metameq doesn't make: sample names used twice, columns
+// that repeat each other, and columns that may hold personal information. Deterministic,
+// local, no LLM. Drawn from
 // the coded checks of AmandaBirmingham/metadata-cleanup-skill (S3-01, S3-02, S3-05,
 // S3-06); the LLM's PII check (src/lib/llm/checks.ts) covers what patterns can't.
 
@@ -37,4 +38,20 @@ export function sheetChecks(input: MetameqInput): Problem[] {
     });
   }
   return out;
+}
+
+/** A sample name on more than one row, as an error on each of its rows' `column` cell:
+ *  each sample needs its own name, or the rows can't be told apart (the server refuses
+ *  the second). Runs on every sheet, whether or not metameq can. */
+export function repeatedNames(names: string[], column: string): Problem[] {
+  const rows = new Map<string, number[]>();
+  names.forEach((n, r) => {
+    const name = n.trim();
+    if (name) (rows.get(name) ?? rows.set(name, []).get(name)!).push(r);
+  });
+  return [...rows].flatMap(([name, rs]) => {
+    if (rs.length < 2) return [];
+    const message = `'${name}' is used more than once (rows ${rs.map((r) => r + 1).join(', ')}): each sample needs its own name`;
+    return rs.map((row): Problem => ({ level: 'error', message, at: { row, column, label: `row ${row + 1}`, value: name } }));
+  });
 }

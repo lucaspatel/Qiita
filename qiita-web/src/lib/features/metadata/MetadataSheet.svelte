@@ -42,7 +42,7 @@
   import { CHECKS } from '$lib/llm/checks';
   import { runChecks, type CheckReport } from '$lib/llm/runner';
   import LlmChecks from './LlmChecks.svelte';
-  import { sheetChecks } from './sheetChecks';
+  import { repeatedNames, sheetChecks } from './sheetChecks';
   import TypePicker from './TypePicker.svelte';
   import ConfirmDialog from '$lib/ui/ConfirmDialog.svelte';
   import { SheetHistory } from './history';
@@ -64,7 +64,7 @@
   }: {
     /** The fields, each checked whether shown or not. */
     columns: Column[];
-    /** Each row's sample name: metameq's key for it, unique. */
+    /** Each row's sample name: metameq's key for it. A name on two rows is flagged. */
     names: string[];
     /** Each row's stored values, by column key. */
     rows: Record<string, string>[];
@@ -240,10 +240,15 @@
     return { issues: p.issues, problems: [...p.problems, ...lastExtension] };
   }
 
+  // A sample name used twice: found from the names alone, so shown whether or not the
+  // check can run.
+  const repeats = $derived(repeatedNames(names, ID));
+
   // The findings as shown: none on a cell changed since the check, and a failed or
   // skipped check as a table-level problem, so everything reads from one list.
   const lastLine = (msg: string) => msg.trim().split('\n').filter(Boolean).at(-1) ?? msg;
   const shownProblems = $derived<Problem[]>([
+    ...repeats,
     ...(outcome?.errors ?? []).map((e): Problem => ({ level: 'error', message: `Couldn't validate: ${lastLine(e)}` })),
     ...(outcome?.needsType
       ? [{ level: 'warning', message: `Not checked: pick a ${[!types?.context.host && 'host', !types?.context.sample && 'sample type'].filter(Boolean).join(' and ')}` } as Problem]
@@ -259,7 +264,10 @@
     )
   ]);
   const shownIssues = $derived(
-    new Map([...(outcome?.issues ?? new Map<string, string>())].filter(([k]) => !pending.has(k)))
+    new Map([
+      ...[...(outcome?.issues ?? new Map<string, string>())].filter(([k]) => !pending.has(k)),
+      ...repeats.map((p): [string, string] => [`${p.at!.row}:${ID}`, p.message])
+    ])
   );
   const autoFixable = $derived(shownProblems.filter((p) => p.fix?.source === 'auto'));
 
@@ -446,10 +454,17 @@
 </div>
 {@render notice?.()}
 <!-- What the check found, and its fixes: between the toolbar and the grid, set apart. -->
-{#if outcome}
+{#if outcome || repeats.length}
   <div class="max-h-[35vh] overflow-y-auto border-b border-gray-200 bg-gray-50 px-4 py-3 sm:px-6">
     <!-- A reader is shown the findings but offered no fix: there is no Save for it. -->
-    <ProblemList problems={shownProblems} onpick={pick} onfix={editable ? applyFixes : undefined} ondismiss={dismiss} onai={(c) => llmChecks?.show(c)}>
+    <ProblemList
+      problems={shownProblems}
+      columnLabel={(c) => (c === ID ? idColumn.label : c)}
+      onpick={pick}
+      onfix={editable ? applyFixes : undefined}
+      ondismiss={dismiss}
+      onai={(c) => llmChecks?.show(c)}
+    >
       {#snippet actions()}
         {@render changed()}
         {#if settings.llm.enabled}

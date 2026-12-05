@@ -17,6 +17,7 @@
   let {
     problems,
     sheetTitle = (k: string) => k,
+    columnLabel = (c: string) => c,
     onpick,
     onfix,
     note,
@@ -26,6 +27,8 @@
   }: {
     problems: Problem[];
     sheetTitle?: (key: string) => string;
+    /** A column's name as the reader knows it (the grid's header). */
+    columnLabel?: (column: string) => string;
     onpick?: (p: Problem) => void;
     onfix?: (fixable: Problem[]) => void;
     /** Dismiss a group of AI findings. */
@@ -140,7 +143,7 @@
                 class="mr-1 rounded bg-gray-50 px-1 text-[10px] font-medium text-gray-600 ring-1 ring-gray-500/20 ring-inset hover:bg-gray-100"
                 title="AI suggestion · {Math.round(g.ai.confidence * 100)}% · {g.ai.reason}"
                 onclick={() => onai?.(g.ai!.check)}>AI</button
-              >{/if}{#if g.column}<span class="font-mono text-gray-900">{g.column}</span>&nbsp;·&nbsp;{/if}{g.message}
+              >{/if}{#if g.column}<span class="font-mono text-gray-900">{columnLabel(g.column)}</span>&nbsp;·&nbsp;{/if}{g.message}
           </span>
           {#if g.ai && ondismiss}
             <button type="button" class="text-gray-400 hover:text-gray-900" title="Dismiss" aria-label="Dismiss" onclick={() => ondismiss(g.items)}>×</button>
