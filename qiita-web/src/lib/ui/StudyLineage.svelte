@@ -1049,6 +1049,7 @@
                   node={fromNode}
                   onSubmitted={() => load(studyIdx)}
                   onView={(v) => addView(g, fromNode, v)}
+                  views={(viewsFor[g.prep_protocol] ?? []).filter((v) => v.from === fromNode.id)}
                 />
               {/key}
             {/if}
