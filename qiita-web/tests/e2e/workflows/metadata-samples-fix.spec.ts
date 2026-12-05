@@ -151,12 +151,12 @@ test("saving over another person's newer value warns instead of overwriting it",
   expect(writes).toEqual([]);
 });
 
-test('undo drops every change, leaving nothing to save', async ({ page, api }) => {
+test('Revert all drops every change, leaving nothing to save', async ({ page, api }) => {
   await openSamples(page, api, [stored(1, { host_age: 'adult' }), stored(2)]);
   await typeInto(page, 'host_age', 0, '41');
   await typeInto(page, 'latitude', 1, '33.1');
   await expect(saveButton(page)).toHaveText('Save 2');
-  await page.getByRole('button', { name: 'Undo' }).click();
+  await page.getByRole('button', { name: 'Revert all' }).click();
   await expect(saveButton(page)).toBeDisabled();
   await expect(await cell(page, 'host_age', 0)).toHaveText('adult');
   await flagged(await cell(page, 'host_age', 0));

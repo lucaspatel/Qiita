@@ -75,6 +75,7 @@
     resizable = false,
     columnMenu,
     editButtons = true,
+    keepHistory = true,
     selectable = false,
     editable = false,
     canEditRows: canEditRowsProp = true,
@@ -125,6 +126,9 @@
     /** Editable: Undo/Redo (and add row/column) buttons in the toolbar. Off for a host
      *  that puts them in its own toolbar, through `undo`, `redo` and `undoState`. */
     editButtons?: boolean;
+    /** Editable: keep an undo history of edits, on ⌘Z and ⇧⌘Z. Off for a host that keeps
+     *  its own: the grid records nothing and leaves those keys to it. */
+    keepHistory?: boolean;
     /** Click or drag to select cells, and copy them. */
     selectable?: boolean;
     editable?: boolean;
@@ -546,10 +550,12 @@
       .map((w) => ({ row: w.row, column: w.column, from: text(field(rows[w.row], w.column)), to: w.value }))
       .filter((b) => b.from !== b.to);
     if (!batch.length) return;
-    past.push(batch);
-    if (past.length > 200) past.shift();
-    future = [];
-    histV++;
+    if (keepHistory) {
+      past.push(batch);
+      if (past.length > 200) past.shift();
+      future = [];
+      histV++;
+    }
     emit(batch, 'to');
   }
 
@@ -567,7 +573,7 @@
     onchange?.({ rows, columns });
   }
   function apply(next: Partial<Snap>) {
-    history.push(now());
+    if (keepHistory) history.push(now());
     take(next);
   }
   /** Whether there is an edit to undo, and one to redo. */
@@ -726,12 +732,12 @@
       table.selectAllCells();
       return;
     }
-    if (isEditable && mod && k.toLowerCase() === 'z') {
+    if (isEditable && keepHistory && mod && k.toLowerCase() === 'z') {
       e.preventDefault();
       e.shiftKey ? redo() : undo();
       return;
     }
-    if (isEditable && mod && k.toLowerCase() === 'y') {
+    if (isEditable && keepHistory && mod && k.toLowerCase() === 'y') {
       e.preventDefault();
       redo();
       return;

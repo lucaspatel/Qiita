@@ -6,7 +6,7 @@
   // tinted, its old value in its tooltip. metameq is the only judge; the fixes offered
   // are the values its extension fills in and, on request, the metadata assistant's.
   import type { Snippet } from 'svelte';
-  import { tick } from 'svelte';
+  import { tick, untrack } from 'svelte';
   import { settings } from '$lib/settings.svelte';
   import type { Problem } from '$lib/table/model';
   import Button from '$lib/ui/Button.svelte';
@@ -40,6 +40,8 @@
   } from './validate';
   import { collectRepairTargets, proposeRepairs, mergeRepairs } from './repair';
   import TypePicker from './TypePicker.svelte';
+  import ConfirmDialog from '$lib/ui/ConfirmDialog.svelte';
+  import { SheetHistory } from './history';
 
   let {
     columns,
@@ -253,18 +255,72 @@
   );
   const autoFixable = $derived(shownProblems.filter((p) => p.fix?.source === 'auto'));
 
-  function change(next: Changes, touched: Iterable<string>) {
-    changes = next;
-    pending = new Set([...pending, ...touched]);
+  // --- the history: each action one step, undone and redone here (the grid keeps none)
+  const history = new SheetHistory();
+  let historyV = $state(0);
+  const canUndo = $derived.by(() => {
+    void historyV;
+    return history.canUndo;
+  });
+  const canRedo = $derived.by(() => {
+    void historyV;
+    return history.canRedo;
+  });
+  /** Show the history's changes, and check again the cells that moved. */
+  function show(cells: string[] | undefined) {
+    if (!cells?.length) return;
+    historyV++;
+    changes = history.now;
+    pending = new Set([...pending, ...cells]);
     runValidate();
   }
-  const applyFixes = (fixable: Problem[]) =>
-    change(withFixes(changes, fixable), fixable.flatMap((p) => (p.at ? [`${p.at.row}:${p.at.column}`] : [])));
+  const change = (next: Changes) => show(history.record(next));
+  const undo = () => show(history.undo());
+  const redo = () => show(history.redo());
+  // Changes replaced from outside: a save wrote some (or all), or the sheet started over.
+  $effect(() => {
+    if (changes === history.now) return;
+    history.commit(changes);
+    untrack(() => historyV++);
+  });
+
+  const applyFixes = (fixable: Problem[]) => change(withFixes(changes, fixable));
   function onedit(edits: { row: number; column: string; value: string }[]) {
     const cells = edits.filter((e) => e.column !== ID);
-    if (cells.length) change(withEdits(sheet, changes, cells), cells.map((e) => `${e.row}:${e.column}`));
+    if (cells.length) change(withEdits(sheet, changes, cells));
   }
-  const undoAll = () => change(new Map(), changes.keys());
+  const CONFIRM_REVERT_ABOVE = 5;
+  let confirmRevert = $state(false);
+  function revertAll() {
+    confirmRevert = false;
+    change(new Map());
+  }
+  const askRevert = () => (changes.size > CONFIRM_REVERT_ABOVE ? (confirmRevert = true) : revertAll());
+
+  // ⌘Z / ⇧⌘Z (and Ctrl-Y off a Mac), from anywhere in the sheet but a text box, or from
+  // nowhere in particular when the sheet is on top (a fix's Apply leaves no focus).
+  const MAC = typeof navigator !== 'undefined' && /Mac|iP(hone|ad)/.test(navigator.platform);
+  const MOD = MAC ? '⌘' : 'Ctrl-';
+  let toolbarEl = $state<HTMLElement>();
+  function mine(t: EventTarget | null): boolean {
+    const scope = toolbarEl?.parentElement;
+    if (!scope || confirmRevert) return false;
+    if (t instanceof Element && t !== document.body) return scope.contains(t);
+    const top = [...document.querySelectorAll('[role=dialog]')].at(-1);
+    return top ? top.contains(scope) : !scope.closest('[role=dialog]');
+  }
+  function onkey(e: KeyboardEvent) {
+    if (!editable || e.defaultPrevented || e.altKey || !(e.metaKey || e.ctrlKey)) return;
+    const k = e.key.toLowerCase();
+    const redoKey = (k === 'z' && e.shiftKey) || (k === 'y' && !MAC && !e.shiftKey);
+    if (!(redoKey || (k === 'z' && !e.shiftKey))) return;
+    const t = e.target;
+    if (t instanceof Element && t.closest('input:not([type=checkbox]):not([type=radio]), textarea, select, [contenteditable]')) return;
+    if (!mine(t)) return;
+    e.preventDefault();
+    if (redoKey) redo();
+    else undo();
+  }
 
   // Ask the user's endpoint about the values metameq's rules reject, and fold its guesses
   // into the same findings. Advisory: a failure leaves metameq's findings untouched.
@@ -301,13 +357,21 @@
 <!-- The changes not yet written: in the findings band once there is one, which keeps
      the toolbar to one row. -->
 {#snippet changed()}
-  {#if changes.size}
-    <span class="text-sm text-teal-700" title="Not saved">{changes.size} changed</span>
-    <TextLink tone="muted" class="text-sm" onclick={undoAll}>Undo</TextLink>
+  {#if changes.size || canUndo || canRedo}
+    {#if changes.size}<span class="text-sm text-teal-700" title="Not saved">{changes.size} changed</span>{/if}
+    <span class="isolate inline-flex">
+      <Button size="xs" variant="outline" class="rounded-r-none" onclick={undo} disabled={!canUndo} title="Undo ({MOD}Z)">Undo</Button>
+      <Button size="xs" variant="outline" class="-ml-px rounded-l-none" onclick={redo} disabled={!canRedo} title="Redo (⇧{MOD}Z)"
+        >Redo</Button
+      >
+    </span>
+    {#if changes.size}<TextLink tone="muted" class="text-sm" onclick={askRevert}>Revert all</TextLink>{/if}
   {/if}
 {/snippet}
 
-<div class="border-b border-gray-200 px-4 py-3 sm:px-6">
+<svelte:window onkeydown={onkey} />
+
+<div bind:this={toolbarEl} class="border-b border-gray-200 px-4 py-3 sm:px-6">
   <div class="flex w-full flex-col gap-2">
     <div class="flex w-full flex-wrap items-center gap-x-3 gap-y-2">
       <span class="shrink-0 text-sm text-gray-500 tabular-nums">{gridRows.length} × {gridColumns.length}</span>
@@ -400,6 +464,7 @@
   {editable}
   onedit={editable ? onedit : undefined}
   editButtons={false}
+  keepHistory={false}
   pinFirst
   selectable
   compact
@@ -407,3 +472,7 @@
   count={false}
   columnMenu={false}
 />
+
+<ConfirmDialog bind:open={confirmRevert} title="Revert all {changes.size} changes?" confirmLabel="Revert all" onconfirm={revertAll}>
+  Every changed cell goes back to its stored value. Undo ({MOD}Z) brings them back.
+</ConfirmDialog>

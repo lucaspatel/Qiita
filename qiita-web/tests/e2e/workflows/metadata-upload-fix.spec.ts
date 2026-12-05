@@ -153,7 +153,7 @@ test('a fix that is still wrong keeps the cell flagged with the new value', asyn
   await expect(list.getByText("'yesterday' is not a date", { exact: false })).toHaveCount(0);
 });
 
-test('undo puts back the sheet as loaded, findings and all; Ctrl/Cmd-Z undoes one edit', async ({ page, api }) => {
+test('Ctrl/Cmd-Z undoes one edit; Revert all puts back the sheet as loaded, findings and all', async ({ page, api }) => {
   const { dialog } = await openUploader(page, api);
   await load(page, tsv([{ sample_name: 'gut.1', ...HUMAN_STOOL, collection_timestamp: 'yesterday', host_age: 'old' }]));
   const list = await checked(page);
@@ -171,8 +171,8 @@ test('undo puts back the sheet as loaded, findings and all; Ctrl/Cmd-Z undoes on
   await expect(await cell(page, 'host_age', 0)).toHaveText('old');
   await expect(list.getByText("'old' is not a number", { exact: false })).toBeVisible();
 
-  // Undo: everything back as it was loaded.
-  await dialog.getByRole('button', { name: 'Undo' }).click();
+  // Revert all: everything back as it was loaded.
+  await dialog.getByRole('button', { name: 'Revert all' }).click();
   await expect(dialog.getByText(/\d+ changed/)).toHaveCount(0);
   await expect(await cell(page, 'collection_timestamp', 0)).toHaveText('yesterday');
   await expect(list.getByText('2 things to fix')).toBeVisible();
