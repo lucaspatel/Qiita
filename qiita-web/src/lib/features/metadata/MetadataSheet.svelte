@@ -448,7 +448,8 @@
 <!-- What the check found, and its fixes: between the toolbar and the grid, set apart. -->
 {#if outcome}
   <div class="max-h-[35vh] overflow-y-auto border-b border-gray-200 bg-gray-50 px-4 py-3 sm:px-6">
-    <ProblemList problems={shownProblems} onpick={pick} onfix={applyFixes} ondismiss={dismiss} onai={(c) => llmChecks?.show(c)}>
+    <!-- A reader is shown the findings but offered no fix: there is no Save for it. -->
+    <ProblemList problems={shownProblems} onpick={pick} onfix={editable ? applyFixes : undefined} ondismiss={dismiss} onai={(c) => llmChecks?.show(c)}>
       {#snippet actions()}
         {@render changed()}
         {#if settings.llm.enabled}
@@ -460,7 +461,7 @@
             endpoint={settings.llm.baseUrl}
           />
         {/if}
-        {#if autoFixable.length}
+        {#if editable && autoFixable.length}
           <Button variant="outline" title="Fill in the {autoFixable.length} values metameq's standard gives" onclick={() => applyFixes(autoFixable)}
             >Fill {autoFixable.length} defaults</Button
           >

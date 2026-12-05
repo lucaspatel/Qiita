@@ -185,10 +185,10 @@ test.describe('a reader without write access', () => {
   });
 
   test('is not offered fixes they cannot save', async ({ page, api }) => {
-    test.fail(true, '"Fill N defaults" and each finding\'s fix button still show, and make changes a reader has no Save for');
     const bios = [studyBiosample(1, Object.fromEntries(Object.entries(HUMAN_STOOL).filter(([k]) => k !== 'host_taxid')))];
     await openSamples(page, api, bios, { member: false });
     await expect(findings(page).getByText("missing; metameq adds '9606'")).toBeVisible();
     await expect(page.getByRole('button', { name: /^Fill \d+ defaults?$/ })).toHaveCount(0, { timeout: 2_000 });
+    await expect(findings(page).getByRole('button', { name: /^Apply/ })).toHaveCount(0);
   });
 });
