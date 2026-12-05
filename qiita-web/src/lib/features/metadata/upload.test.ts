@@ -1,5 +1,6 @@
 import { describe, expect, it } from 'vitest';
-import { readSheet } from './upload';
+import type { Biosample, MetaField } from '$lib/api';
+import { alreadyStored, readSheet } from './upload';
 
 describe('readSheet', () => {
   it('drops the empty column a trailing tab on each line makes', () => {
@@ -25,5 +26,29 @@ describe('readSheet', () => {
   });
   it('says an empty file is empty', () => {
     expect(readSheet('\n\t\n')).toEqual({ error: 'The file is empty.' });
+  });
+});
+
+describe('alreadyStored', () => {
+  const field = (display_name: string, value: string): MetaField => ({ display_name, description: null, data_type: 'text', value }) as MetaField;
+  const bio = (n: number, local: Record<string, string>): Biosample =>
+    ({
+      biosample_idx: n,
+      export_entity_id: `QB${n}`,
+      global_metadata: {},
+      local_metadata: Object.fromEntries(Object.entries(local).map(([k, v]) => [k, field(k, v)]))
+    }) as unknown as Biosample;
+  const stored = [bio(1, { sample_name: 'gut.1', ph: '7' }), bio(2, { sample_name: 'gut.2', ph: '6' })];
+
+  it('tells rows identical to a stored sample from ones that differ, and leaves new ones out', () => {
+    const rows = [
+      { sample_name: 'gut.1', ph: '7' },
+      { sample_name: 'gut.2', ph: '8' },
+      { sample_name: 'gut.3', ph: '7' }
+    ];
+    expect(alreadyStored(['gut.1', 'gut.2', 'gut.3'], rows, stored, 'sample_name')).toEqual({ same: [0], differ: [1] });
+  });
+  it('reads a column the stored sample lacks as a difference, an empty one as none', () => {
+    expect(alreadyStored(['gut.1', 'gut.2'], [{ ph: '7', diet: 'vegan' }, { ph: '6', diet: '' }], stored, 'sample_name')).toEqual({ same: [1], differ: [0] });
   });
 });

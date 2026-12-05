@@ -6,7 +6,7 @@
 import { expect, type Locator, type Page } from '@playwright/test';
 import type { FakeApi } from '../api';
 import { BLANK, HUMAN_STOOL, humans, tsv, type Row } from '../data/metadata';
-import { stubStudy } from '../data/studies';
+import { idxs, stubStudy, studyBiosample } from '../data/studies';
 import { biosampleField, bulkImported, globalField } from '../data/workflows';
 import { cell, columnValues, test, typeInto } from '../fixtures';
 import { fakeMetameq, type FakeMetameqOptions } from '../metameq';
@@ -20,9 +20,15 @@ const FIELDS = [
   ...KNOWN.map((display_name, i) => biosampleField({ biosample_study_field_idx: i + 2, display_name, unique_in_study: false }))
 ];
 
-async function openUploader(page: Page, api: FakeApi, { metameq = {} as FakeMetameqOptions, fields = FIELDS } = {}) {
+/** `stored`: the study's samples, each row as its study-local metadata. */
+async function openUploader(page: Page, api: FakeApi, { metameq = {} as FakeMetameqOptions, fields = FIELDS, stored = [] as Row[] } = {}) {
   await fakeMetameq(page, metameq);
   stubStudy(api);
+  if (stored.length)
+    // Newest handler wins: list-idxs goes after the {idx} route it would otherwise match.
+    api
+      .on('get', '/api/v1/study/{study_idx}/biosample/{biosample_idx}', ({ params }) => studyBiosample(Number(params.biosample_idx), {}, stored[Number(params.biosample_idx) - 1]))
+      .reply('get', '/api/v1/study/{study_idx}/biosample/list-idxs', idxs(stored.map((_, i) => i + 1)));
   api.reply('get', '/api/v1/study/{study_idx}/biosample-field', fields);
   api.reply('get', '/api/v1/biosample-global-field', [globalField()]);
   const sent: Bulk[] = [];
@@ -379,12 +385,30 @@ test('a numeric column with "NA" for a missing value is still created as a numbe
 });
 
 test('re-uploading a sheet the study already has says there is nothing to add', async ({ page, api }) => {
-  test.fail(true, 'the sheet is sent again; the user sees only the server\'s 409 and "fix the named row", for rows that need no fixing');
+  const { dialog, sent } = await openUploader(page, api, { stored: humans(2) });
+  await load(page, tsv(humans(2)));
+  await expect(dialog.getByText(/nothing new to add/i)).toBeVisible({ timeout: 3_000 });
+  await expect(uploadButton(page)).toBeDisabled();
+  expect(sent).toHaveLength(0);
+});
+
+test('a sheet adding to what the study has uploads only the new rows, and names the rest', async ({ page, api }) => {
+  const stored = humans(2);
+  const { dialog, sent } = await openUploader(page, api, { stored });
+  await load(page, tsv([stored[0], { ...stored[1], host_age: '35' }, ...humans(3).slice(2)]));
+  await expect(dialog.getByText('1 already in this study as it is (gut.1), left out.')).toBeVisible();
+  await expect(dialog.getByText(/1 already in this study with other values \(gut\.2\).*Samples tab/)).toBeVisible();
+  await uploadButton(page).click();
+  await expect(dialog.getByText(/✓ Created 1 biosample/)).toBeVisible();
+  expect(sent[0].rows.map((r) => r.owner_biosample_id_value)).toEqual(['gut.3']);
+});
+
+test('a refusal because a sample is already in the study does not ask for a fix to the sheet', async ({ page, api }) => {
   const { dialog } = await openUploader(page, api);
   api.on('post', '/api/v1/study/{study_idx}/biosample/bulk', () => ({ status: 409, detail: 'row 1: sample_name gut.1 already exists in this study' }));
   await load(page, tsv(humans(2)));
   await uploadButton(page).click();
-  await expect(dialog.getByText(/already in (this|the) study|nothing to (add|upload)/i)).toBeVisible({ timeout: 3_000 });
+  await expect(dialog.getByText('changed on the Samples tab, not added again', { exact: false })).toBeVisible();
   await expect(dialog.getByText('fix the named row', { exact: false })).toHaveCount(0);
 });
 
