@@ -170,9 +170,6 @@ export type SequencingRun = Schemas['SequencingRunResponse'];
 export type SequencedPoolSummary = Schemas['SequencedPoolSummary'];
 export type SequencedPool = Schemas['SequencedPoolResponse'];
 export type PoolReadMetrics = Schemas['PoolReadMetrics'];
-export type PoolExceptions = Schemas['PoolExceptionsResponse'];
-export type PoolExceptionFlag = PoolExceptions['samples'][number]['flags'][number];
-export type PoolWorkTicketSummary = Schemas['PoolWorkTicketSummary'];
 export type PoolQcReport = Schemas['PoolQCReport'];
 export type Processing = Schemas['Processing'];
 export type ProcessingList = Schemas['ProcessingListResponse'];
@@ -406,22 +403,6 @@ export const api = {
         ...T()
       })
     ),
-  /** A pool's read-mask tickets by state (tickets, not samples). Run creator or wet_lab_admin+. */
-  poolTicketSummary: (sequencing_run_idx: number, sequenced_pool_idx: number) =>
-    call(
-      client.GET('/api/v1/sequencing-run/{sequencing_run_idx}/sequenced-pool/{sequenced_pool_idx}/work-ticket/summary', {
-        params: { path: { sequencing_run_idx, sequenced_pool_idx } },
-        ...T()
-      })
-    ),
-  /** Only a pool's anomalous samples, each with its flags. wet_lab_admin+. */
-  poolExceptions: (sequencing_run_idx: number, sequenced_pool_idx: number) =>
-    call(
-      client.GET(
-        '/api/v1/sequencing-run/{sequencing_run_idx}/sequenced-pool/{sequenced_pool_idx}/sequenced-sample/exceptions',
-        { params: { path: { sequencing_run_idx, sequenced_pool_idx } }, ...T() }
-      )
-    ),
   /** A pool's merged QC report. wet_lab_admin+. */
   poolQcReport: (sequencing_run_idx: number, sequenced_pool_idx: number) =>
     call(
@@ -460,6 +441,9 @@ export const api = {
         ...T()
       })
     ),
+  /** One sequenced sample: its prep_sample, protocol and read counts. wet_lab_admin+. */
+  sequencedSample: (sequenced_sample_idx: number) =>
+    call(client.GET('/api/v1/sequenced-sample/{sequenced_sample_idx}', { params: { path: { sequenced_sample_idx } }, ...T() })),
   /** Read masks over a pool, with per-state sample counts. */
   masks: (sequenced_pool_idx: number) =>
     call(client.GET('/api/v1/mask-definition', { params: { query: { sequenced_pool_idx } }, ...T() })),

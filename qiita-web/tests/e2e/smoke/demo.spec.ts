@@ -64,25 +64,11 @@ test('demo, Ideas tab: every mockup renders within the screen', async ({ page },
   const select = page.getByRole('combobox', { name: 'Idea' });
   // Read from the DOM: the select is hidden on a wide screen.
   const names = await page.locator('select[aria-label="Idea"] option').allTextContents();
-  expect(names).toHaveLength(10);
+  expect(names).toHaveLength(8);
   for (const [i, name] of names.entries()) {
     if (info.project.use.isMobile) await select.selectOption({ index: i });
     else await page.getByRole('navigation', { name: 'Ideas' }).getByRole('button', { name: name.replace(/^\d+\. /, '') }).click();
     await expect(page.getByText(/Feeds:/)).toBeVisible();
     await expectFitsViewport(page);
   }
-});
-
-test('demo, Ideas tab: the FastQC mockup opens a sample report within the screen', async ({ page }, info) => {
-  await page.goto('/demo');
-  await page.getByRole('navigation', { name: 'Demos' }).getByRole('button', { name: 'Ideas' }).click();
-  if (info.project.use.isMobile) await page.getByRole('combobox', { name: 'Idea' }).selectOption({ label: '5. FastQC' });
-  else await page.getByRole('navigation', { name: 'Ideas' }).getByRole('button', { name: 'FastQC' }).click();
-  await page.getByRole('button', { name: '11788.S01741', exact: true }).click();
-  // It opens on the worst call that isn't expected for amplicons: R2's 3' quality drop.
-  await expect(page.getByRole('heading', { name: /Per base sequence quality/ })).toBeVisible();
-  await expect(page.getByRole('button', { name: 'R2', exact: true })).toHaveAttribute('aria-pressed', 'true');
-  await expectFitsViewport(page);
-  await page.getByRole('button', { name: '← All samples' }).click();
-  await expect(page.getByRole('button', { name: 'R1+R2', exact: true })).toBeVisible();
 });

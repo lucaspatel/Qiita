@@ -102,26 +102,6 @@ export const completion = (o: Partial<S['PoolCompletionStatus']> = {}): S['PoolC
   ...o
 });
 
-export const ticketSummary = (o: Partial<S['PoolWorkTicketSummary']> = {}): S['PoolWorkTicketSummary'] => ({
-  sequenced_pool_idx: 1,
-  sequencing_run_idx: 1,
-  sample_count: 96,
-  read_mask: { samples_with_read_mask_ticket: 94, samples_without_read_mask_ticket: 2 },
-  ticket_state_counts: { completed: 90, in_flight: 4 },
-  ...o
-});
-
-export const exceptions = (o: Partial<S['PoolExceptionsResponse']> = {}): S['PoolExceptionsResponse'] => ({
-  sequenced_pool_idx: 1,
-  sequencing_run_idx: 1,
-  count: 2,
-  samples: [
-    { sequenced_sample_idx: 11, prep_sample_idx: 11, biosample_accession: 'SAMEA1000011', quality_filtered_read_count_r1r2: 0, flags: ['no_reads', 'missing_ena_run_accession'] },
-    { sequenced_sample_idx: 12, prep_sample_idx: 12, biosample_accession: 'SAMEA1000012', quality_filtered_read_count_r1r2: 512_000, flags: ['missing_ena_run_accession'] }
-  ],
-  ...o
-});
-
 const mate = (): S['MateQCAggregate'] => ({
   reads: 1000,
   total_bases: 150_000,
@@ -169,7 +149,64 @@ export const poolSample = (o: Partial<S['SequencedSampleListItem']> = {}): S['Se
   ...o
 });
 
-export const referenceIndex = (o: Partial<S['ReferenceIndex']> = {}): S['ReferenceIndex'] => ({
+/** One mate of a stored qc_report.json (the producer's shape): `reads` reads around a
+ *  quality mode and a GC peak, 151 bp unless told otherwise. */
+export const qcMate = (o: { reads?: number; q?: number; gc?: Record<string, number>; lengths?: Record<string, number> } = {}) => {
+  const reads = o.reads ?? 40_000;
+  const q = o.q ?? 36;
+  return {
+    reads,
+    total_bases: reads * 151,
+    mean_quality: q,
+    gc_content: 0.52,
+    n_content: 0.001,
+    min_length: 151,
+    max_length: 151,
+    mean_length: 151,
+    quality_histogram: { [q - 1]: reads / 4, [q]: reads / 2, [q + 1]: reads / 4 },
+    gc_histogram: o.gc ?? { '50': reads / 4, '52': reads / 2, '54': reads / 4 },
+    length_histogram: o.lengths ?? { '151': reads }
+  };
+};
+export const qcDoc = (r1: ReturnType<typeof qcMate> | null = qcMate(), r2: ReturnType<typeof qcMate> | null = qcMate()) => ({
+  point: 'raw',
+  layout: r2 ? 'paired' : 'single',
+  read_pairs: r1?.reads ?? 0,
+  mates: { r1, r2 }
+});
+
+export const sequencedSample = (o: Partial<S['SequencedSampleResponse']> = {}): S['SequencedSampleResponse'] => ({
+  raw_read_count_r1r2: null,
+  biological_read_count_r1r2: null,
+  quality_filtered_read_count_r1r2: null,
+  spikein_read_count_r1r2: null,
+  sequenced_sample_idx: 1,
+  prep_sample_idx: 1,
+  biosample_idx: 1,
+  owner_idx: 1,
+  prep_protocol_idx: 1,
+  metadata_checklist: null,
+  sequenced_pool_idx: 1,
+  sequenced_pool_item_id: '1',
+  ena_experiment_accession: null,
+  ena_run_accession: null,
+  last_submission_at: null,
+  submission_error: null,
+  last_metadata_change_at: null,
+  created_by_idx: 1,
+  created_at: at,
+  effective_updated_at: at,
+  retired: false,
+  retired_by_idx: null,
+  retired_at: null,
+  retire_reason: null,
+  global_metadata: {},
+  caller_system_role: 'system_admin',
+  fraction_passing_quality_filter: null,
+  ...o
+});
+
+export const referenceIndex =(o: Partial<S['ReferenceIndex']> = {}): S['ReferenceIndex'] => ({
   reference_index_idx: 1,
   reference_idx: 1,
   index_type: 'minimap2',
@@ -251,8 +288,6 @@ export function sequencingLab(api: FakeApi) {
       const r = Number(params.sequencing_run_idx);
       return p === 1 ? completion() : completion({ sequenced_pool_idx: p, sequencing_run_idx: r, samples_completed: 46, samples_in_flight: 0, sample_count: 48, complete: true });
     })
-    .on('get', '/api/v1/sequencing-run/{sequencing_run_idx}/sequenced-pool/{sequenced_pool_idx}/work-ticket/summary', () => ticketSummary())
-    .on('get', '/api/v1/sequencing-run/{sequencing_run_idx}/sequenced-pool/{sequenced_pool_idx}/sequenced-sample/exceptions', () => exceptions())
     .on('get', '/api/v1/sequencing-run/{sequencing_run_idx}/sequenced-pool/{sequenced_pool_idx}/qc-report', () => qcReport())
     .on('get', '/api/v1/sequencing-run/{sequencing_run_idx}/sequenced-pool/{sequenced_pool_idx}/sequenced-sample/list', () => ({
       samples: [poolSample(), poolSample({ sequenced_sample_idx: 2, prep_sample_idx: 2, biosample_idx: 2, sequenced_pool_item_id: '2', biosample_accession: 'SAMEA1000002', ena_run_accession: null })],

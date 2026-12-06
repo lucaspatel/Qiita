@@ -1,4 +1,9 @@
-// Scales and ticks for the mockups' hand-drawn SVG charts.
+// Scales, ticks and colours for hand-drawn SVG charts.
+
+/** Categorical in fixed order (validated: CVD ΔE ≥ 13 adjacent); status for state only. */
+export const CAT = ['#0d9488', '#7c3aed', '#ea580c', '#2563eb'];
+export const STATUS = { ok: '#16a34a', warn: '#d97706', fail: '#dc2626' } as const;
+export const INK = { axis: '#d1d5db', grid: '#f3f4f6', muted: '#6b7280', mark: '#9ca3af' };
 
 export const scale = (d0: number, d1: number, r0: number, r1: number) => (v: number) => r0 + ((v - d0) / (d1 - d0 || 1)) * (r1 - r0);
 

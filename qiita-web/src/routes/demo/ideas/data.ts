@@ -13,7 +13,7 @@ export function rng(seed: number) {
     return ((t ^ (t >>> 14)) >>> 0) / 4294967296;
   };
 }
-export const normal = (r: () => number) => Math.sqrt(-2 * Math.log(r() || 1e-9)) * Math.cos(2 * Math.PI * r());
+const normal = (r: () => number) => Math.sqrt(-2 * Math.log(r() || 1e-9)) * Math.cos(2 * Math.PI * r());
 
 export const median = (v: number[]) => {
   const s = [...v].sort((a, b) => a - b);
@@ -26,10 +26,7 @@ export const quantile = (v: number[], q: number) => {
   return s[Math.min(s.length - 1, Math.floor(q * (s.length - 1)))];
 };
 
-/** Colors. Categorical in fixed order (validated: CVD ΔE ≥ 13 adjacent); status for state only. */
-export const CAT = ['#0d9488', '#7c3aed', '#ea580c', '#2563eb'];
-export const STATUS = { ok: '#16a34a', warn: '#d97706', fail: '#dc2626' } as const;
-export const INK = { axis: '#d1d5db', grid: '#f3f4f6', muted: '#6b7280', mark: '#9ca3af' };
+export { CAT, STATUS, INK } from '$lib/chart';
 
 export const RUN = { id: 'i100-0412', instrument: 'MiSeq i100', date: '2026-11-28', idx: 412 };
 
@@ -51,7 +48,7 @@ export type Sample = {
 const TYPES = ['stool', 'saliva', 'skin'];
 
 /** One pool's samples. `size` 384 fills a plate; smaller ones fill row-major. */
-export function makePool(pool: number, size: number, seed: number, opts: { lowCol?: number; contaminated?: boolean } = {}): Sample[] {
+function makePool(pool: number, size: number, seed: number, opts: { lowCol?: number; contaminated?: boolean } = {}): Sample[] {
   const r = rng(seed);
   const wells = ROWS_384.flatMap((row, ri) => COLS_384.map((col) => ({ well: `${row}${col}`, row: ri, col })));
   const out: Sample[] = [];
@@ -204,7 +201,6 @@ export const FAILED: FailedTicket[] = (() => {
 // ---- QC checks ----------------------------------------------------------------
 
 export type Check = { name: string; value: string; threshold: string; severity: Severity; reason: string };
-export const CHECK_NAMES = ['data_type', 'composition', 'host_fraction', 'read_retention', 'amplicon_region', 'orientation', 'classifier'];
 
 export function checks(s: Sample): Check[] {
   const r = rng(s.raw + s.row * 31 + s.col);

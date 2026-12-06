@@ -9,7 +9,7 @@
 <script lang="ts">
   // One pool's reads per sample as a dot strip: samples and blanks on two rows,
   // the sample median as a tick.
-  import Tip from './Tip.svelte';
+  import Tip from '$lib/ui/ChartTip.svelte';
   import { CAT, INK, STATUS, fmt, median, type Samp } from './run.data';
 
   let { samples, axis = false }: { samples: Samp[]; axis?: boolean } = $props();

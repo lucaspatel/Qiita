@@ -4,8 +4,8 @@
   import Card from '$lib/ui/Card.svelte';
   import SegmentedControl from '$lib/ui/SegmentedControl.svelte';
   import Caption from './Caption.svelte';
-  import Tip from './Tip.svelte';
-  import { path, scale, ticks } from './chart';
+  import Tip from '$lib/ui/ChartTip.svelte';
+  import { path, scale, ticks } from '$lib/chart';
   import { CAT, GROUPS, INK, alpha, fmt, median, quantile, rarefaction, rng } from './data';
 
   let metric = $state<'shannon' | 'observed'>('shannon');

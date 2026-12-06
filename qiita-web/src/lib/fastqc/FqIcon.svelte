@@ -1,7 +1,7 @@
 <script lang="ts">
-  import type { Severity } from './data';
+  import type { Sev } from './report';
   import { statusIcon } from './fqicon';
-  let { sev }: { sev: Severity } = $props();
+  let { sev }: { sev: Sev } = $props();
 </script>
 
 <!-- A raw snippet draws once; the key redraws it when the call changes. -->

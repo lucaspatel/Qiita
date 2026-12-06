@@ -7,18 +7,14 @@
   import Attrition from './Attrition.svelte';
   import Extras from './Extras.svelte';
   import PlateHeatmap from './PlateHeatmap.svelte';
-  import PoolQc from './PoolQc.svelte';
   import Resequenced from './Resequenced.svelte';
   import RunBarcodes from './RunBarcodes.svelte';
   import RunDashboard from './RunDashboard.svelte';
-  import FastQc from './FastQc.svelte';
   import RackLookup from './RackLookup.svelte';
 
   const IDEAS: { id: string; label: string; view: Component }[] = [
-    { id: 'pool-qc', label: 'Pool QC', view: PoolQc },
     { id: 'run', label: 'Run summary', view: RunDashboard },
     { id: 'barcodes', label: 'Barcodes', view: RunBarcodes },
-    { id: 'fastqc', label: 'FastQC', view: FastQc },
     { id: 'attrition', label: 'Attrition', view: Attrition },
     { id: 'plate', label: 'Plate heatmap', view: PlateHeatmap },
     { id: 'diversity', label: 'Diversity', view: AlphaDiversity },

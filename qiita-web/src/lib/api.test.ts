@@ -318,8 +318,6 @@ describe('each helper fills its path from its arguments', () => {
     ['sequencingRun', () => api.sequencingRun(5), 'GET', '/sequencing-run/5'],
     ['runPools', () => api.runPools(5), 'GET', '/sequencing-run/5/sequenced-pool'],
     ['pool', () => api.pool(5, 6), 'GET', '/sequencing-run/5/sequenced-pool/6'],
-    ['poolTicketSummary', () => api.poolTicketSummary(5, 6), 'GET', '/sequencing-run/5/sequenced-pool/6/work-ticket/summary'],
-    ['poolExceptions', () => api.poolExceptions(5, 6), 'GET', '/sequencing-run/5/sequenced-pool/6/sequenced-sample/exceptions'],
     ['poolQcReport', () => api.poolQcReport(5, 6), 'GET', '/sequencing-run/5/sequenced-pool/6/qc-report'],
     ['poolSamples', () => api.poolSamples(5, 6), 'GET', '/sequencing-run/5/sequenced-pool/6/sequenced-sample/list'],
     ['processing', () => api.processing({ sequenced_pool_idx: 6 }), 'GET', '/processing?sequenced_pool_idx=6'],
