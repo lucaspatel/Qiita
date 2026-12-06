@@ -219,6 +219,63 @@ def pacbio_protocol_from_blob(blob: bytes) -> dict[str, PacbioProtocol]:
         return pacbio_protocol_by_sample_idx(conn)
 
 
+@dataclass(frozen=True, slots=True)
+class SamplePosition:
+    """Where a sample sat: its input plate and well, and its well on the library
+    (compression) plate."""
+
+    input_plate: str
+    input_well: str | None
+    prepped_well: str
+
+
+# The pre-flight table whose idx each composer assigns as `sequenced_pool_item_id`:
+# amplicon keys on the prepped sample, PacBio on pacbio_sample, Illumina on
+# illumina_sample (see `amplicon_barcode_by_item_id`, `pacbio_protocol_by_sample_idx`).
+_ITEM_ID_SOURCE = {
+    "amplicon": ("prepped_sample", "prepped_sample_idx"),
+    "pacbio": ("pacbio_sample", "pacbio_sample_idx"),
+    "illumina": ("illumina_sample", "illumina_sample_idx"),
+}
+
+
+def sample_positions(conn: sqlite3.Connection) -> dict[str, SamplePosition]:
+    """Map each sample's `sequenced_pool_item_id` to its plate position.
+
+    Reads the plate tables directly: run_preflight has no accessor for the input
+    well, and its omnibus views spell the columns per legacy format.
+    """
+    from run_preflight.db import SHEET_TYPE_AMPLICON  # noqa: PLC0415
+
+    sheet_type = run_sheet_type(conn)
+    if sheet_type == SHEET_TYPE_AMPLICON:
+        table, idx = _ITEM_ID_SOURCE["amplicon"]
+    elif is_pacbio_sheet_type(sheet_type):
+        table, idx = _ITEM_ID_SOURCE["pacbio"]
+    else:
+        table, idx = _ITEM_ID_SOURCE["illumina"]
+    rows = conn.execute(
+        f"""
+        SELECT k.{idx}, ip.plate_name, ins.well, prs.prepped_well
+        FROM {table} k
+        JOIN prepped_sample prs ON prs.prepped_sample_idx = k.prepped_sample_idx
+        JOIN compression_sample cs ON cs.compression_sample_idx = prs.compression_sample_idx
+        JOIN input_sample ins ON ins.input_sample_idx = cs.input_sample_idx
+        JOIN input_plate ip ON ip.input_plate_idx = ins.input_plate_idx
+        """  # noqa: S608 - table and column come from _ITEM_ID_SOURCE
+    ).fetchall()
+    return {
+        str(item_idx): SamplePosition(input_plate=plate, input_well=well, prepped_well=prepped)
+        for item_idx, plate, well, prepped in rows
+    }
+
+
+def sample_positions_from_blob(blob: bytes) -> dict[str, SamplePosition]:
+    """`sample_positions` over a stored blob."""
+    with open_blob(blob) as conn:
+        return sample_positions(conn)
+
+
 class AmpliconPreflightError(ValueError):
     """An amplicon pre-flight that cannot supply a demux roster: not an amplicon
     sheet, no samples, or a sample missing its barcode or an identifier. The

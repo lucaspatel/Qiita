@@ -22,7 +22,7 @@ their DB work to the sibling repository modules.
 import logging
 import sqlite3
 from datetime import datetime
-from typing import Annotated
+from typing import Annotated, NamedTuple
 
 import asyncpg
 from fastapi import APIRouter, Depends, Header, HTTPException, Response
@@ -90,8 +90,10 @@ from ..ena_import.registration import (
 from ..host_filter_resolver import resolve_host_filter_many
 from ..preflight import (
     PacbioProtocol,
+    SamplePosition,
     open_blob,
     pacbio_protocol_by_sample_idx,
+    sample_positions,
 )
 from ..repositories._sample_helpers import (
     fetch_global_metadata,
@@ -433,14 +435,28 @@ async def list_sequenced_sample_idxs_in_run(
     )
 
 
-def _pacbio_facts_by_item_id(blob: bytes) -> dict[str, PacbioProtocol]:
-    """Return the PacBio protocol facts for a blob, keyed on ``str(pacbio_sample_idx)``
-    — which IS the ``sequenced_pool_item_id`` the PacBio composer assigns (the barcode
-    is only the BAM-locating key). ``{}`` for a non-PacBio blob, so the caller can
+class _SheetFacts(NamedTuple):
+    """A pool's per-sample pre-flight facts, each keyed on ``sequenced_pool_item_id``."""
+
+    pacbio: dict[str, PacbioProtocol]
+    positions: dict[str, SamplePosition]
+
+
+_NO_SHEET_FACTS = _SheetFacts(pacbio={}, positions={})
+
+
+def _sheet_facts_by_item_id(blob: bytes) -> _SheetFacts:
+    """Read a blob's PacBio protocol facts and plate positions in one open.
+
+    The PacBio map keys on ``str(pacbio_sample_idx)`` — which IS the
+    ``sequenced_pool_item_id`` the PacBio composer assigns (the barcode is only the
+    BAM-locating key) — and is ``{}`` for a non-PacBio blob, so the caller can
     probe without branching on platform.
     """
     with open_blob(blob) as conn:
-        return pacbio_protocol_by_sample_idx(conn)
+        return _SheetFacts(
+            pacbio=pacbio_protocol_by_sample_idx(conn), positions=sample_positions(conn)
+        )
 
 
 async def _pool_sample_facts_by_item_id(
@@ -448,18 +464,20 @@ async def _pool_sample_facts_by_item_id(
     *,
     sequencing_run_idx: int,
     sequenced_pool_idx: int,
-) -> dict[str, PacbioProtocol]:
-    """Return the pool's PacBio protocol facts, keyed on ``sequenced_pool_item_id``.
+) -> _SheetFacts:
+    """Return the pool's per-sample pre-flight facts.
 
     The single seam where the roster sources its per-sample PRE-FLIGHT facts. The
-    blob is asked only for what it is genuinely the source of — library prep — which
-    is PacBio-only, so an Illumina pool simply gets ``{}``. (Host filtering is a
-    separate matter: it resolves from the sample's own ``host_taxon_id`` metadata.)
+    blob is asked only for what it is genuinely the source of — library prep: the
+    PacBio protocol (an Illumina pool simply gets ``{}``) and where each sample sat
+    on its plates. (Host filtering is a separate matter: it resolves from the
+    sample's own ``host_taxon_id`` metadata.)
 
-    Degrades to ``{}`` on an unparseable blob: the roster must not 500 because a pool's
-    pre-flight is corrupt. The submit path refuses separately when a PacBio pool's facts
-    are missing (it keys on the run's ``platform`` column, not on this), so a blob that
-    will not parse cannot silently mask a PacBio pool with its long-read chain off.
+    Degrades to no facts on an unparseable blob: the roster must not 500 because a
+    pool's pre-flight is corrupt. The submit path refuses separately when a PacBio
+    pool's facts are missing (it keys on the run's ``platform`` column, not on this),
+    so a blob that will not parse cannot silently mask a PacBio pool with its
+    long-read chain off.
     """
     row = await fetch_sequenced_pool_preflight(
         pool,
@@ -467,18 +485,18 @@ async def _pool_sample_facts_by_item_id(
         sequenced_pool_idx=sequenced_pool_idx,
     )
     if row is None or row["run_preflight_blob"] is None:
-        return {}
+        return _NO_SHEET_FACTS
     try:
-        return _pacbio_facts_by_item_id(bytes(row["run_preflight_blob"]))
+        return _sheet_facts_by_item_id(bytes(row["run_preflight_blob"]))
     except (sqlite3.DatabaseError, ValueError) as exc:
         _log.warning(
             "could not parse stored run-preflight for sequenced_pool %s (run %s);"
-            " its PacBio protocol facts will be absent: %s",
+            " its PacBio protocol facts and plate positions will be absent: %s",
             sequenced_pool_idx,
             sequencing_run_idx,
             exc,
         )
-        return {}
+        return _NO_SHEET_FACTS
 
 
 @router.get(PATH_SEQUENCED_SAMPLE_LIST_BY_POOL)
@@ -523,10 +541,9 @@ async def list_sequenced_samples_in_pool(
         limit=_SEQUENCED_SAMPLE_HARD_CAP + 1,
     )
     rows, truncated = cap_rows(rows, _SEQUENCED_SAMPLE_HARD_CAP)
-    # PacBio protocol facts from the pool's stored pre-flight, keyed by
-    # sequenced_pool_item_id. Empty for an Illumina pool (it has none) and for a
-    # pool whose blob cannot be parsed.
-    pacbio_by_item_id = await _pool_sample_facts_by_item_id(
+    # Pre-flight facts (PacBio protocol, plate positions), keyed by
+    # sequenced_pool_item_id. Empty for a pool whose blob is absent or cannot be parsed.
+    sheet_facts = await _pool_sample_facts_by_item_id(
         pool,
         sequencing_run_idx=sequencing_run_idx,
         sequenced_pool_idx=sequenced_pool_idx,
@@ -551,11 +568,16 @@ async def list_sequenced_samples_in_pool(
         item_id = item["sequenced_pool_item_id"]
         # PacBio protocol facts; absent (None) for an Illumina pool. The read-mask
         # submit derives lima_enabled / syndna_enabled from these.
-        facts = pacbio_by_item_id.get(item_id)
+        facts = sheet_facts.pacbio.get(item_id)
         if facts is not None:
             item["sheet_type"] = facts.sheet_type
             item["twist_adaptor_id"] = facts.twist_adaptor_id
             item["syndna_is_twisted"] = facts.syndna_is_twisted
+        position = sheet_facts.positions.get(item_id)
+        if position is not None:
+            item["input_plate"] = position.input_plate
+            item["input_well"] = position.input_well
+            item["prepped_well"] = position.prepped_well
         item["host_filter"] = host_filter_by_biosample[item["biosample_idx"]]
         samples.append(SequencedSampleListItem.model_validate(item))
     return SequencedSampleListResponse(

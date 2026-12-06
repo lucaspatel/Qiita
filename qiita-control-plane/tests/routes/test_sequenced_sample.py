@@ -1700,6 +1700,9 @@ async def _seed_pool_sample(ctx, *, run_idx, pool_idx, study_idx, protocol_idx, 
         "sheet_type": None,
         "twist_adaptor_id": None,
         "syndna_is_twisted": None,
+        "input_plate": None,
+        "input_well": None,
+        "prepped_well": None,
         # A freshly seeded sample has no work tickets, so both list routes report
         # has_read_mask_ticket False.
         "has_read_mask_ticket": False,
@@ -3289,14 +3292,14 @@ async def test_list_run_samples_missing_scope_403(ctx, no_prep_sample_read_clien
 
 async def test_list_pool_samples_carries_pacbio_protocol_facts(ctx, build_case5_preflight):
     """A PacBio pool's roster carries sheet_type / twist_adaptor_id /
-    syndna_is_twisted, all derived from the stored blob.
+    syndna_is_twisted and the sample's plate position, all derived from the stored blob.
 
     This is the keying that matters: the PacBio composer uses `pacbio_sample_idx`
     as the sequenced_pool_item_id (NOT the barcode — that only locates the BAM on
     disk and is not unique across PacBio protocols), so the sample-idx-keyed map
     from the pre-flight lines up with the roster.
     """
-    from qiita_control_plane.preflight import pacbio_protocol_from_blob
+    from qiita_control_plane.preflight import pacbio_protocol_from_blob, sample_positions_from_blob
 
     # The SAME builder the ingest-CLI and preflight-reader tests use, so this route
     # is exercised against exactly the bytes those pin. Accessions are populated:
@@ -3348,6 +3351,12 @@ async def test_list_pool_samples_carries_pacbio_protocol_facts(ctx, build_case5_
     assert sample["sheet_type"] == expected.sheet_type == "pacbio_absquant"
     assert sample["twist_adaptor_id"] == expected.twist_adaptor_id
     assert sample["syndna_is_twisted"] is False
+    position = sample_positions_from_blob(blob)[item_id]
+    assert (sample["input_plate"], sample["input_well"], sample["prepped_well"]) == (
+        position.input_plate,
+        position.input_well,
+        position.prepped_well,
+    )
 
 
 # ---------------------------------------------------------------------------
