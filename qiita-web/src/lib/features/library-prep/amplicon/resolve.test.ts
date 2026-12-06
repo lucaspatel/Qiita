@@ -37,6 +37,24 @@ describe('resolve', () => {
     expect(r.cells[0][well].cell).toEqual({ state: 'sample', study: '25071', qb: 'QB1' });
   });
 
+  it('an unread well needs settling until left out', () => {
+    const { prep, demo } = demoPrep();
+    prep.racks[0] = { ...prep.racks[0], unread: ['H12'] };
+    const r = resolve(prep, demo.registry);
+    expect(r.unread).toEqual([{ r: 0, well: 'H12' }]);
+    expect(r.needFix).toBe(1);
+    prep.decisions[wellKey(0, 'H12')] = { exclude: true };
+    expect(resolve(prep, demo.registry).needFix).toBe(0);
+  });
+
+  it('a biosample in no study is a problem, said so', () => {
+    const { prep, demo } = demoPrep();
+    const { tube, well } = prep.racks[0].tubes[3];
+    const r = resolve(prep, new Map(demo.registry).set(tube, { kind: 'unlinked', qb: 'QB9' }));
+    expect(problemOf(r.cells[0][well].cell)).toBe('in no study');
+    expect(r.needFix).toBe(1);
+  });
+
   it('a sample marked as a blank is a blank', () => {
     const { prep, demo } = demoPrep();
     const well = prep.racks[0].tubes.find((t) => demo.registry.get(t.tube)?.kind === 'ok')!.well;

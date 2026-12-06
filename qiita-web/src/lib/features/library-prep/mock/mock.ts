@@ -8,7 +8,7 @@ import { IBD_PLATES_5_6 } from './fixture';
 import { WELLS_96, positionOf } from '../amplicon/plate';
 import type { Resolution } from '../amplicon/resolve';
 import { emptyRun, type Plate, type RunFacts, type StudyFacts } from '../amplicon/sampleSheet';
-import type { Rack, RackTube } from '../amplicon/visionmate';
+import type { Rack, RackTube } from '../amplicon/rackScan';
 
 /** A primer-plate well's Golay barcode from the EMP primer plates (kl-metapool's
  *  table, which belongs on the server in the real flow); '' when unknown. */

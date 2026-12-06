@@ -5,7 +5,8 @@
   // racks is enough to know which samples and studies are in the box, and anything
   // Qiita-miint can't place is settled before the plates are laid out. It ends in
   // the per-study sample sheets kl-run-preflight builds the run's pre-flight from.
-  // One task per screen. Local data only (lib/libraryPrep/); nothing is sent.
+  // One task per screen. A scanned rack's tubes are looked up in Qiita-miint; the demo
+  // racks resolve against the mock (features/library-prep/mock). Nothing is written.
   import { tick, untrack } from 'svelte';
   import { api, type PrepProtocol } from '$lib/api';
   import { scopedKey } from '$lib/environment';
@@ -29,11 +30,12 @@
   import DescList from '$lib/ui/DescList.svelte';
   import DescItem from '$lib/ui/DescItem.svelte';
   import { MIN_BLANKS } from '$lib/features/library-prep/amplicon/validate';
-  import { parseVisionMate } from '$lib/features/library-prep/amplicon/visionmate';
+  import { parseRackScan, TUBE_DIGITS } from '$lib/features/library-prep/amplicon/rackScan';
   import { RUN_FOLDERS, STUDIES, demoBox, empGolay, type Demo } from '$lib/features/library-prep/mock/mock';
   import { PLATE_COLUMNS, STUDY_COLUMNS } from '$lib/features/library-prep/amplicon/sampleSheet';
   import { EACH, OTHER, emptyAmplicon, removeRack, wellKey, type AmpliconPrep, type Decision } from '$lib/features/library-prep/amplicon/state';
-  import { problemOf, rememberStudies, studiesOfRack as studiesOf, type Registry } from '$lib/features/library-prep/amplicon/resolve';
+  import { problemOf, rememberStudies, studiesOfRack as studiesOf, type Resolution } from '$lib/features/library-prep/amplicon/resolve';
+  import { lookupTubes, type StudyInfo, type TubeApi } from '$lib/features/library-prep/amplicon/tubeLookup';
   import { autoPlace, seedFacts, type LastPrep } from '$lib/features/library-prep/amplicon/layout';
   import { deriveAmplicon } from '$lib/features/library-prep/amplicon/model';
   import { AMPLICON_GRID_COLUMNS } from '$lib/features/library-prep/amplicon/columns';
@@ -146,12 +148,43 @@
    *  amplicon/state.ts). Drafts save it whole. */
   let prep = $state<AmpliconPrep>(emptyAmplicon());
   let demo = $state.raw<Demo | null>(null);
-  let checking = $state(false);
 
-  function check() {
-    checking = true;
-    setTimeout(() => (checking = false), 600); // the mock's round trip
+  // --- what Qiita-miint knows about the scanned tubes ---
+  // Demo racks resolve against the mock; every other rack's tubes are looked up once.
+  let looked = $state.raw<Map<string, Resolution>>(new Map());
+  let studyInfo = $state.raw<Map<string, StudyInfo>>(new Map());
+  let asked = $state.raw<Set<string>>(new Set());
+  let inFlight = $state.raw<Set<string>>(new Set());
+  let lookupError = $state('');
+  const checking = $derived(inFlight.size > 0);
+  const tubeApi: TubeApi = {
+    lookup: (tubes, key) => api.lookupBiosamples('matrix_tube_id', tubes, key),
+    studiesOf: (b) => api.biosampleStudies(b),
+    study: (s) => api.studyRecord(s)
+  };
+  const demoRackIds = $derived(new Set(demo?.racks.map((r) => r.rackId)));
+  const toLookUp = $derived([
+    ...new Set(prep.racks.flatMap((r) => (demoRackIds.has(r.rackId) ? [] : r.tubes.map((t) => t.tube))).filter((t) => !asked.has(t)))
+  ]);
+  $effect(() => {
+    const tubes = toLookUp;
+    if (tubes.length && !lookupError) untrack(() => lookUp(tubes));
+  });
+  async function lookUp(tubes: string[]) {
+    asked = new Set([...asked, ...tubes]);
+    inFlight = new Set([...inFlight, ...tubes]);
+    try {
+      const r = await lookupTubes(tubeApi, tubes, new Set(studyInfo.keys()));
+      looked = new Map([...looked, ...r.registry]);
+      studyInfo = new Map([...studyInfo, ...r.studies]);
+    } catch (e) {
+      lookupError = e instanceof Error ? e.message : String(e);
+      asked = new Set([...asked].filter((t) => !tubes.includes(t)));
+    } finally {
+      inFlight = new Set([...inFlight].filter((t) => !tubes.includes(t)));
+    }
   }
+  const registry = $derived(demo ? new Map([...looked, ...demo.registry]) : looked);
   function download(name: string, text: string) {
     const a = document.createElement('a');
     a.href = URL.createObjectURL(new Blob([text], { type: 'text/plain' }));
@@ -169,10 +202,9 @@
     (prep.decisions = { ...prep.decisions, [keyOf(r, well)]: { ...(prep.decisions[keyOf(r, well)] ?? {}), ...d } });
   /** "Edit blanks" on the Plates step: a view setting, not part of the prep. */
   let editBlanks = $state(false);
-  const NO_REGISTRY: Registry = new Map();
   const barcodeOf = (primerPlate: string, well96: string) =>
     demo?.barcodes.get(`${primerPlate}:${well96}`) ?? empGolay(primerPlate, well96);
-  const model = $derived(deriveAmplicon(prep, demo?.registry ?? NO_REGISTRY, barcodeOf, (k) => titleOf(k)));
+  const model = $derived(deriveAmplicon(prep, registry, barcodeOf, (k) => titleOf(k)));
   const cells = $derived(model.resolved.cells);
   const all = $derived(model.resolved.all);
   const unknown = $derived(model.resolved.unknown);
@@ -200,7 +232,7 @@
   const nameOf = (key: string) =>
     key === OTHER
       ? prep.studyFacts[OTHER]?.project_name || 'Sheet-only study'
-      : (STUDIES.find((s) => String(s.study_idx) === key)?.title ?? `#${key}`);
+      : (studyInfo.get(key)?.title ?? STUDIES.find((s) => String(s.study_idx) === key)?.title ?? `#${key}`);
 
   // --- 4. plates: four quadrants ---
   let dragQuad = $state<number | null>(null); // the quadrant a scan is being dragged over
@@ -209,14 +241,28 @@
     void prep.racks.length;
     untrack(() => autoPlace(prep, demo?.plates));
   });
-  // Per-quadrant scan: a rack is dropped onto one position, placed there directly.
+  // Per-quadrant scan: a rack is dropped onto one position, placed there directly. A
+  // scan with a problem is refused, its problems shown on the quadrant.
+  let dropErrors = $state<Record<number, { fileName: string; problems: string[] }>>({});
   async function dropToQuadrant(i: number, files: FileList | null) {
     if (!files?.length) return;
-    demo ??= demoBox();
-    const parsed = await parseVisionMate(files[0].name, await files[0].text());
+    const parsed = parseRackScan(files[0].name, await files[0].text());
+    const { [i]: _was, ...rest } = dropErrors;
+    dropErrors = parsed.problems.length ? { ...rest, [i]: { fileName: parsed.fileName, problems: parsed.problems } } : rest;
+    if (parsed.problems.length) return;
     prep.racks = [...prep.racks, parsed];
     prep.rackAt[i] = prep.racks.length - 1;
-    check();
+  }
+  /** The code printed on an unread tube, typed in: the well holds that tube now. */
+  function typeTube(r: number, well: string, raw: string) {
+    const v = raw.trim();
+    const rack = prep.racks[r];
+    if (!/^\d{1,10}$/.test(v) || !rack.unread?.includes(well)) return;
+    prep.racks[r] = {
+      ...rack,
+      tubes: [...rack.tubes, { well, tube: v.padStart(TUBE_DIGITS, '0'), rackId: rack.rackId }],
+      unread: (rack.unread ?? []).filter((w) => w !== well)
+    };
   }
   // Load a demo rack into one quadrant (the next demo rack not already placed).
   function demoToQuadrant(i: number) {
@@ -226,7 +272,6 @@
     const rack = next ?? demo.racks[i] ?? demoBox().racks[i];
     prep.racks = [...prep.racks, rack];
     prep.rackAt[i] = prep.racks.length - 1;
-    check();
   }
   // Clear a quadrant: drop its rack entirely and renumber everything keyed by rack
   // index (rackAt, and the r:well decision records) so nothing dangles.
@@ -241,14 +286,16 @@
   // unassigned. Rendered as a paginated list below the plates.
   type Attn =
     | { kind: 'unknown-rack'; r: number; rackId: string; n: number }
-    | { kind: 'unknown'; r: number; well: string; tube: string }
+    | { kind: 'unknown'; r: number; well: string; tube: string; why: string }
+    | { kind: 'unread'; r: number; well: string }
     | { kind: 'multi'; r: number; well: string; studies: number[] }
     | { kind: 'duplicate'; r: number; well: string; other: string }
     | { kind: 'mixed-blank'; r: number; rackId: string; studies: string[] };
   const attention = $derived.by<Attn[]>(() => {
     const out: Attn[] = [];
     for (const u of unknownRacks) out.push({ kind: 'unknown-rack', r: u.r, rackId: u.rack.rackId, n: u.n });
-    for (const x of looseUnknown) out.push({ kind: 'unknown', r: x.r, well: x.well, tube: x.tube });
+    for (const x of model.resolved.unread) out.push({ kind: 'unread', ...x });
+    for (const x of looseUnknown) out.push({ kind: 'unknown', r: x.r, well: x.well, tube: x.tube, why: problemOf(x.cell) });
     for (const x of multi) out.push({ kind: 'multi', r: x.r, well: x.well, studies: (x.cell as { studies: number[] }).studies });
     for (const x of dupes) out.push({ kind: 'duplicate', r: x.r, well: x.well, other: (x.cell as { other: string }).other });
     for (const { rack, r } of mixedRacks) if (!prep.blanksTo[rack.rackId]) out.push({ kind: 'mixed-blank', r, rackId: rack.rackId, studies: studiesOfRack(r) });
@@ -269,8 +316,13 @@
       if (cell.state === 'sample') out[well] = { fill: colorOf(cell.study), title: `${tube}${cell.qb ? ` · ${cell.qb}` : ''}` };
       else if (cell.state === 'blank') out[well] = { fill: '#9ca3af', title: `blank · ${tube}`, mark: 'B' };
       else if (cell.state === 'excluded') out[well] = { fill: '#e5e7eb', title: `left out · ${tube}`, mark: '×' };
+      else if (cell.state === 'unknown' && inFlight.has(tube)) out[well] = { fill: '#e5e7eb', title: `${tube} · looking up` };
       else out[well] = { fill: '#fecaca', ring: 'ring-red-500', title: `${tube} · ${problemOf(cell)}`, mark: '!' };
     }
+    for (const well of prep.racks[r]?.unread ?? [])
+      out[well] = prep.decisions[keyOf(r, well)]?.exclude
+        ? { fill: '#e5e7eb', title: 'no read · left out', mark: '×' }
+        : { fill: '#fecaca', ring: 'ring-red-500', title: 'no read', mark: '?' };
     return out;
   }
   /** In "Edit blanks", a click makes a sample a blank or undoes that; a tube the
@@ -1034,9 +1086,19 @@
             <span class="text-sm font-semibold text-gray-900">Plate {i + 1}</span>
             <p class="mt-1 text-xs text-gray-500">drop its rack scan</p>
             <p class="mt-2 text-xs text-gray-500">
-              <label class="cursor-pointer font-medium text-teal-700 hover:text-teal-600">choose<input type="file" accept=".tsv,.txt" class="hidden" onchange={(e) => dropToQuadrant(i, e.currentTarget.files)} /></label>
+              <label class="cursor-pointer font-medium text-teal-700 hover:text-teal-600">choose<input type="file" accept=".csv,.tsv,.txt" aria-label="Rack scan for plate {i + 1}" class="hidden" onchange={(e) => dropToQuadrant(i, e.currentTarget.files)} /></label>
               · <TextLink onclick={() => demoToQuadrant(i)}>demo</TextLink>
             </p>
+            {#if dropErrors[i]}
+              {@const err = dropErrors[i]}
+              <div role="alert" class="mt-3 w-full max-w-xs text-left text-xs text-red-700">
+                <p class="truncate font-medium">{err.fileName} refused</p>
+                <ul class="mt-1 list-disc pl-4">
+                  {#each err.problems.slice(0, 4) as p (p)}<li class="break-words">{p}</li>{/each}
+                  {#if err.problems.length > 4}<li>{err.problems.length - 4} more</li>{/if}
+                </ul>
+              </div>
+            {/if}
           </div>
         {:else}
           {@const r = prep.rackAt[i]!}
@@ -1057,8 +1119,22 @@
       {/each}
     </div>
 
+    {#if studyKeys.length}
+      <ul class="mt-4 flex flex-wrap gap-x-4 gap-y-1 text-xs text-gray-700" aria-label="Studies on the plates">
+        {#each studyKeys as k (k)}
+          <li class="flex items-center gap-1.5"><span class="size-2.5 rounded-full" style="background:{colorOf(k)}"></span>{nameOf(k)} <span class="font-semibold tabular-nums">{all.filter((x) => x.cell.state === 'sample' && x.cell.study === k).length}</span></li>
+        {/each}
+      </ul>
+    {/if}
+
+    {#if lookupError}
+      <Alert tone="error" class="mt-4" title="Couldn't look up tubes" onretry={() => (lookupError = '')}>{lookupError}</Alert>
+    {:else if checking}
+      <p class="mt-4"><Spinner inline label="Looking up {inFlight.size} tubes" /> <span class="text-xs text-gray-500">Looking up {inFlight.size} tubes…</span></p>
+    {/if}
+
     <!-- One list for everything flagged; entries drop off as they are settled, up to 10 a page. -->
-    {#if attention.length}
+    {#if attention.length && !checking && !lookupError}
       <div class="mt-5 rounded-md border border-red-200">
         <div class="flex items-center gap-2 border-b border-red-100 bg-red-50 px-3 py-2 text-sm">
           <span class="font-medium text-red-800">{attention.length} to settle</span>
@@ -1070,10 +1146,26 @@
                 <span class="font-mono text-xs text-gray-700">{a.rackId}</span>
                 <span class="text-red-700">whole rack's study not in Qiita-miint · {a.n} tubes</span>
                 <span class="ml-auto"><Button size="xs" onclick={() => { prep.sheetOnly = { ...prep.sheetOnly, [a.rackId]: true }; prep.studyFacts[OTHER] ??= { ...(demo?.otherStudy ?? { project_name: '', project_abbreviation: '', center_project_name: '', experiment_design_description: '' }) }; }}>Sample sheet only</Button></span>
+              {:else if a.kind === 'unread'}
+                <span class="font-mono text-xs text-gray-700">{prep.racks[a.r].rackId} {a.well}</span>
+                <span class="text-red-700">no read</span>
+                <span class="ml-auto flex flex-wrap items-center gap-1">
+                  <TextInput
+                    size="xs"
+                    mono
+                    class="w-32"
+                    inputmode="numeric"
+                    placeholder="code on tube"
+                    aria-label="Tube code at {prep.racks[a.r].rackId} {a.well}"
+                    onkeydown={(e) => e.key === 'Enter' && typeTube(a.r, a.well, e.currentTarget.value)}
+                    onchange={(e) => typeTube(a.r, a.well, e.currentTarget.value)}
+                  />
+                  <Button size="xs" onclick={() => decide(a.r, a.well, { exclude: true })}>Leave out</Button>
+                </span>
               {:else if a.kind === 'unknown'}
                 <span class="font-mono text-xs text-gray-700">{prep.racks[a.r].rackId} {a.well}</span>
                 <span class="font-mono text-xs text-gray-500">{a.tube}</span>
-                <span class="text-red-700">not in Qiita-miint</span>
+                <span class="text-red-700">{a.why}</span>
                 <span class="ml-auto flex gap-1"><Button size="xs" onclick={() => decide(a.r, a.well, { blank: true })}>Blank</Button><Button size="xs" onclick={() => decide(a.r, a.well, { exclude: true })}>Leave out</Button></span>
               {:else if a.kind === 'multi'}
                 <span class="font-mono text-xs text-gray-700">{prep.racks[a.r].rackId} {a.well}</span>
