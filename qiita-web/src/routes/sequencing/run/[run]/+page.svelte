@@ -173,8 +173,8 @@
               {#each v.studies as s (s.study_idx)} · <a class="text-teal-700 underline" href={studyHref(s)}>{s.label}</a>{/each}
               · <span class="tabular-nums"
                 >{pm.sample_count} samples{#if pm.raw_read_count_r1r2 != null}
-                  {" · "}{compact(pm.raw_read_count_r1r2)} reads{/if}{#if pm.fraction_passing_quality_filter != null}
-                  {" · "}{pct(pm.fraction_passing_quality_filter)} pass QC{/if}</span
+                  · {compact(pm.raw_read_count_r1r2)} reads{/if}{#if pm.fraction_passing_quality_filter != null}
+                  · {pct(pm.fraction_passing_quality_filter)} pass QC{/if}</span
               >
               · ENA <span class="tabular-nums {pe.state === 'all' ? 'text-green-700' : pe.state === 'partial' ? 'text-amber-700' : ''}">{pe.done}/{pe.of}</span>
             </p>
