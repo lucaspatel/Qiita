@@ -1,94 +1,65 @@
 <script lang="ts">
-  // Failure triage: failed tickets grouped by action, step and normalised reason, so
-  // forty failures read as four problems.
-  import Badge from '$lib/ui/Badge.svelte';
+  // Failure triage: a run's failed tickets grouped by cause, each with what to do
+  // about it. Thirty failures read as four problems.
   import Button from '$lib/ui/Button.svelte';
   import Card from '$lib/ui/Card.svelte';
   import Icon from '$lib/ui/Icon.svelte';
-  import SegmentedControl from '$lib/ui/SegmentedControl.svelte';
-  import Select from '$lib/ui/Select.svelte';
   import Caption from './Caption.svelte';
-  import { FAILED, RUN_POOLS } from './data';
+  import RunNeedsBackend from './RunNeedsBackend.svelte';
+  import { FAILURES, RUN } from './run.data';
 
-  let pool = $state('all');
-  let kind = $state<'all' | 'transient' | 'permanent'>('all');
-  let open = $state<string | null>(FAILED[0].pattern);
-
-  const shown = $derived(FAILED.filter((t) => (pool === 'all' || t.pool === pool) && (kind === 'all' || t.type === kind)));
-  const groups = $derived.by(() => {
-    const by: Record<string, typeof FAILED> = {};
-    for (const t of shown) (by[`${t.action}|${t.step}|${t.pattern}`] ??= []).push(t);
-    return Object.entries(by)
-      .map(([key, ts]) => ({ key, ts, first: ts[0], pools: [...new Set(ts.map((t) => t.pool))].sort() }))
-      .sort((a, b) => b.ts.length - a.ts.length);
-  });
+  const total = FAILURES.reduce((a, g) => a + g.count, 0);
+  const retriable = FAILURES.filter((g) => g.retriable).reduce((a, g) => a + g.count, 0);
+  let log = $state<string | null>(null);
 </script>
 
 <Caption
-  what="Failure triage: failed tickets grouped by what went wrong, with a log tail and whether a retry can help."
-  feeds="GET /work-ticket?state=failed&all=true → failure_type, failure_stage, failure_step_name, failure_reason, retry_count; step log tail"
+  what="Failure triage: what went wrong in this run, and what to do about each."
+  feeds="GET /work-ticket?state=failed → failure_type, failure_step_name, failure_reason; step logs"
 />
 
-<Card title="Failed tickets ({shown.length})" bodyClass="">
-  {#snippet actions()}
-    <div class="flex flex-wrap items-center gap-2">
-      <SegmentedControl
-        label="Kind"
-        size="xs"
-        bind:value={kind}
-        options={[
-          { value: 'all', label: 'All' },
-          { value: 'transient', label: 'Retriable' },
-          { value: 'permanent', label: 'Permanent' }
-        ]}
-      />
-      <Select bind:value={pool} aria-label="Pool" class="w-36 py-1 text-xs">
-        <option value="all">All pools</option>
-        {#each RUN_POOLS as p (p.id)}<option value={p.name}>{p.name}</option>{/each}
-      </Select>
-    </div>
-  {/snippet}
-  {#if !groups.length}
-    <p class="px-4 py-6 text-sm text-gray-500 sm:px-6">No failed tickets match.</p>
-  {/if}
-  <ul class="divide-y divide-gray-100">
-    {#each groups as g (g.key)}
-      {@const isOpen = open === g.first.pattern}
-      <li>
-        <button
-          type="button"
-          class="flex w-full items-start gap-3 px-4 py-3 text-left hover:bg-gray-50 sm:px-6"
-          aria-expanded={isOpen}
-          onclick={() => (open = isOpen ? null : g.first.pattern)}
-        >
-          <Icon name={isOpen ? 'chevron-down' : 'chevron-right'} class="mt-0.5 size-4 shrink-0 text-gray-400" />
-          <span class="w-8 shrink-0 text-right text-lg leading-6 font-semibold text-gray-900 tabular-nums">{g.ts.length}</span>
-          <span class="min-w-0 flex-1">
-            <span class="block text-sm font-medium text-gray-900">{g.first.pattern}</span>
-            <span class="mt-0.5 block text-xs text-gray-500">
-              <span class="font-mono">{g.first.action}</span> › <span class="font-mono">{g.first.step}</span> · {g.first.stage} · {g.pools.join(', ')}
-            </span>
-          </span>
-          <Badge tone={g.first.type === 'transient' ? 'sky' : 'gray'}>{g.first.type === 'transient' ? 'Retriable' : 'Permanent'}</Badge>
-        </button>
-        {#if isOpen}
-          <div class="space-y-3 bg-gray-50/60 px-4 pt-1 pb-4 sm:pl-[4.75rem] sm:pr-6">
-            <p class="text-sm text-gray-700">
-              e.g. ticket <span class="font-mono">#{g.first.idx}</span>, {g.first.pool}, {g.first.at}: {g.first.reason}
-            </p>
-            <pre class="overflow-x-auto rounded-md bg-gray-900 px-3 py-2 font-mono text-xs leading-5 text-gray-100">{g.first.log.join('\n')}</pre>
-            <div class="flex flex-wrap items-center gap-2">
-              {#if g.first.type === 'transient'}
-                <Button size="xs" variant="primary">Retry {g.ts.length}</Button>
-                <span class="text-xs text-gray-500">already retried {Math.max(...g.ts.map((t) => t.retries))}× at most</span>
-              {:else}
-                <span class="text-xs text-gray-500">Retrying won't help: the input needs fixing.</span>
-              {/if}
-              <Button size="xs" variant="ghost" class="ml-auto">List {g.ts.length} tickets</Button>
+<div class="space-y-4">
+  <div class="flex flex-wrap items-baseline justify-between gap-x-4 gap-y-1">
+    <h2 class="text-lg font-semibold text-gray-900">{total} failed tickets, {FAILURES.length} causes</h2>
+    <p class="text-sm text-gray-500"><span class="font-mono text-gray-700">{RUN.name}</span> · {retriable} retriable</p>
+  </div>
+
+  <Card bodyClass="">
+    <ul class="divide-y divide-gray-100">
+      {#each FAILURES as g (g.cause)}
+        {@const open = log === g.cause}
+        <li class="flex gap-3 px-4 py-4 sm:gap-5 sm:px-6">
+          <span class="w-8 shrink-0 text-right text-2xl leading-7 font-semibold text-gray-900 tabular-nums">{g.count}</span>
+          <div class="min-w-0 flex-1">
+            <div class="flex flex-wrap items-center gap-x-2">
+              <h3 class="text-sm font-semibold text-gray-900">{g.cause}</h3>
+              <span class="rounded px-1.5 text-[11px] font-medium {g.retriable ? 'bg-blue-50 text-blue-700' : 'bg-gray-100 text-gray-600'}">
+                {g.retriable ? 'retriable' : "retry won't help"}
+              </span>
             </div>
+            <p class="mt-0.5 text-xs text-gray-500">{g.where} · <span class="font-mono">{g.step}</span></p>
+            <div class="mt-2 flex flex-col gap-2 sm:flex-row sm:items-center sm:gap-4">
+              <p class="min-w-0 flex-1 text-sm text-gray-800">{g.todo}</p>
+              <div class="flex shrink-0 items-center gap-2">
+                {#if g.cause === 'Too few reads to denoise'}<RunNeedsBackend what="a re-prep list" />{/if}
+                <Button size="xs" variant={g.retriable ? 'primary' : 'secondary'}>{g.action}</Button>
+                <button
+                  type="button"
+                  class="flex items-center gap-0.5 rounded px-1 py-0.5 text-xs text-gray-500 hover:bg-gray-100 hover:text-gray-900"
+                  aria-expanded={open}
+                  onclick={() => (log = open ? null : g.cause)}
+                >
+                  <Icon name={open ? 'chevron-down' : 'chevron-right'} class="size-3.5" />Log
+                </button>
+              </div>
+            </div>
+            {#if open}
+              <p class="mt-3 mb-1 text-xs text-gray-500">#{g.example.ticket} · <span class="font-mono">{g.example.sample}</span> · {g.example.at}</p>
+              <pre class="overflow-x-auto rounded-md bg-gray-900 px-3 py-2 font-mono text-xs leading-5 text-gray-100">{g.log.join('\n')}</pre>
+            {/if}
           </div>
-        {/if}
-      </li>
-    {/each}
-  </ul>
-</Card>
+        </li>
+      {/each}
+    </ul>
+  </Card>
+</div>
