@@ -10377,6 +10377,12 @@ export interface components {
             twist_adaptor_id?: string | null;
             /** Syndna Is Twisted */
             syndna_is_twisted?: boolean | null;
+            /** Input Plate */
+            input_plate?: string | null;
+            /** Input Well */
+            input_well?: string | null;
+            /** Prepped Well */
+            prepped_well?: string | null;
             /**
              * Has Read Mask Ticket
              * @default false
