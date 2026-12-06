@@ -11,14 +11,18 @@
   import PoolQc from './PoolQc.svelte';
   import QcVerdict from './QcVerdict.svelte';
   import Resequenced from './Resequenced.svelte';
+  import RunBarcodes from './RunBarcodes.svelte';
   import RunDashboard from './RunDashboard.svelte';
+  import RunNextSteps from './RunNextSteps.svelte';
   import FastQc from './FastQc.svelte';
 
   const IDEAS: { id: string; label: string; view: Component }[] = [
     { id: 'pool-qc', label: 'Pool QC', view: PoolQc },
-    { id: 'run', label: 'Run dashboard', view: RunDashboard },
+    { id: 'run', label: 'Run summary', view: RunDashboard },
+    { id: 'next', label: 'Next steps', view: RunNextSteps },
+    { id: 'barcodes', label: 'Barcodes', view: RunBarcodes },
     { id: 'failures', label: 'Failure triage', view: FailureTriage },
-    { id: 'verdict', label: 'QC verdict', view: QcVerdict },
+    { id: 'verdict', label: 'Sample QC', view: QcVerdict },
     { id: 'fastqc', label: 'FastQC', view: FastQc },
     { id: 'attrition', label: 'Attrition', view: Attrition },
     { id: 'plate', label: 'Plate heatmap', view: PlateHeatmap },
