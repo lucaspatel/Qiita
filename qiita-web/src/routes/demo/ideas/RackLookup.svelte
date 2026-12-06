@@ -5,7 +5,7 @@
   import Card from '$lib/ui/Card.svelte';
   import Icon from '$lib/ui/Icon.svelte';
   import { cn } from '$lib/utils';
-  import IdeaHead from './IdeaHead.svelte';
+  import Caption from './Caption.svelte';
   import { COLS, RACK, RACK_STUDIES, ROWS, TUBES, groupBy, type Tube } from './rack.data';
 
   // Categorical slots 1-3 (validated all-pairs); a fourth study would fold into "Other".
@@ -27,7 +27,7 @@
   const dim = (t: Tube) => focus !== null && !(t.kind === 'study' && t.study === focus);
 </script>
 
-<IdeaHead title="Whose tubes are these?" feeds="POST /biosample/lookup-by-matrix-tube-id · GET /biosample/{'{b}'} · /biosample/{'{b}'}/study/list" />
+<Caption what="Rack lookup: whose tubes are these?" feeds="POST /biosample/lookup-by-matrix-tube-id · GET /biosample/{'{b}'} · /biosample/{'{b}'}/study/list" />
 
 <div class="mb-3 flex flex-wrap items-center gap-x-3 gap-y-2">
   <p class="mr-auto text-sm text-gray-700"><span class="font-semibold text-gray-900">Rack {RACK.id}</span> · {filled} tubes · scanned {RACK.scanned}</p>

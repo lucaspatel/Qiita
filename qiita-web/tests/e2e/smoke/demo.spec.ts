@@ -64,7 +64,7 @@ test('demo, Ideas tab: every mockup renders within the screen', async ({ page },
   const select = page.getByRole('combobox', { name: 'Idea' });
   // Read from the DOM: the select is hidden on a wide screen.
   const names = await page.locator('select[aria-label="Idea"] option').allTextContents();
-  expect(names).toHaveLength(8);
+  expect(names).toHaveLength(5);
   for (const [i, name] of names.entries()) {
     if (info.project.use.isMobile) await select.selectOption({ index: i });
     else await page.getByRole('navigation', { name: 'Ideas' }).getByRole('button', { name: name.replace(/^\d+\. /, '') }).click();

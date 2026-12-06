@@ -3,9 +3,6 @@
   import type { Component } from 'svelte';
   import { cn } from '$lib/utils';
   import Select from '$lib/ui/Select.svelte';
-  import AlphaDiversity from './AlphaDiversity.svelte';
-  import Attrition from './Attrition.svelte';
-  import Extras from './Extras.svelte';
   import PlateHeatmap from './PlateHeatmap.svelte';
   import Resequenced from './Resequenced.svelte';
   import RunBarcodes from './RunBarcodes.svelte';
@@ -15,11 +12,8 @@
   const IDEAS: { id: string; label: string; view: Component }[] = [
     { id: 'run', label: 'Run summary', view: RunDashboard },
     { id: 'barcodes', label: 'Barcodes', view: RunBarcodes },
-    { id: 'attrition', label: 'Attrition', view: Attrition },
-    { id: 'plate', label: 'Plate heatmap', view: PlateHeatmap },
-    { id: 'diversity', label: 'Diversity', view: AlphaDiversity },
-    { id: 'reseq', label: 'Resequenced', view: Resequenced },
-    { id: 'extras', label: 'Extras', view: Extras },
+    { id: 'plate', label: 'Plate view', view: PlateHeatmap },
+    { id: 'reseq', label: 'Re-prep list', view: Resequenced },
     { id: 'rack', label: 'Rack lookup', view: RackLookup }
   ];
   let active = $state(IDEAS[0].id);
