@@ -1,11 +1,11 @@
 <script lang="ts">
-  // One sequencing run: what it is, its read totals, and each pool's state, with its
-  // reads per sample and depth problems from the pool's sample list (the QC reports
+  // One sequencing run: what it is, its read totals, and each pool's reads per sample
+  // and depth problems from the pool's sample list (the QC reports
   // are several times its size, too much to fetch for every pool).
   import { page } from '$app/state';
   import { auth } from '$lib/auth.svelte';
-  import { api, type PoolCompletion, type SequencedPool, type SequencingRun } from '$lib/api';
-  import { compact, enaState, instrumentOf, isEnaImportRun, isoDay, pct, readsState, runDate } from '$lib/runs';
+  import { api, type SequencedPool, type SequencingRun } from '$lib/api';
+  import { compact, enaState, instrumentOf, isEnaImportRun, isoDay, pct, runDate } from '$lib/runs';
   import { loadRuns, peekRuns, type StudyRef } from '$lib/sequencingRuns';
   import { studyHref } from '$lib/studyRef';
   import PageHeading from '$lib/ui/PageHeading.svelte';
@@ -17,7 +17,6 @@
   import LoginPrompt from '$lib/ui/LoginPrompt.svelte';
   import PanelMessage, { errorText } from '$lib/ui/PanelMessage.svelte';
   import PrincipalName from '$lib/ui/PrincipalName.svelte';
-  import ReadsStateBadge from '$lib/ui/ReadsStateBadge.svelte';
   import ReadFunnel from '$lib/ui/ReadFunnel.svelte';
   import ReadsPerSample from '$lib/fastqc/ReadsPerSample.svelte';
   import { depthSummary, isBlank, sampleMedian, type Counted, type Dot } from '$lib/fastqc/report';
@@ -26,7 +25,6 @@
 
   type PoolView = {
     pool: SequencedPool;
-    completion: PoolCompletion | null;
     studies: StudyRef[];
     /** Raw reads per sample; null when the sample list is out of reach. */
     counted: (Counted & { item: string })[] | null;
@@ -58,14 +56,9 @@
     run = r.data;
     pools = await Promise.all(
       p.data.sequenced_pool.map(async (s): Promise<PoolView> => {
-        const [d, c, l] = await Promise.all([
-          api.pool(idx, s.sequenced_pool_idx),
-          api.poolCompletion(idx, s.sequenced_pool_idx),
-          api.poolSamples(idx, s.sequenced_pool_idx)
-        ]);
+        const [d, l] = await Promise.all([api.pool(idx, s.sequenced_pool_idx), api.poolSamples(idx, s.sequenced_pool_idx)]);
         return {
           pool: d.ok ? d.data : { ...s, read_metrics: r.data.read_metrics },
-          completion: c.ok ? c.data : null,
           studies: [],
           counted: l.ok
             ? l.data.samples.map((x) => ({
@@ -155,15 +148,12 @@
       <ul class="divide-y divide-gray-100">
         {#each pools as v (v.pool.sequenced_pool_idx)}
           {@const pm = v.pool.read_metrics}
-          {@const st = v.completion ? readsState(v.completion) : null}
-          {@const pe = enaState(pm)}
           {@const why = v.counted ? depthSummary(v.counted) : null}
           {@const dots = (v.counted ?? []).flatMap((c): Dot[] => (c.reads == null ? [] : [{ item: c.item, label: c.item, blank: c.blank, reads: c.reads }]))}
           <li class="px-4 py-3 sm:px-6">
             <div class="flex flex-wrap items-center gap-x-3 gap-y-1">
               <a class="font-medium text-teal-700 hover:underline" href="/sequencing/pool/{runIdx}/{v.pool.sequenced_pool_idx}">Pool #{v.pool.sequenced_pool_idx}</a>
               {#if why}<span class="text-sm {why === 'OK' ? 'text-green-700' : why === 'No counts yet' ? 'text-gray-500' : 'text-amber-800'}" data-testid="pool-qc">{why}</span>{/if}
-              <span class="ml-auto"><ReadsStateBadge state={st?.state ?? null} reason={st?.reason ?? 'Status unavailable.'} /></span>
             </div>
             {#if dots.length}
               <div class="mt-1"><ReadsPerSample {dots} median={sampleMedian(v.counted ?? [])} label="Pool #{v.pool.sequenced_pool_idx}: reads per sample, log scale" compact /></div>
@@ -176,7 +166,6 @@
                   · {compact(pm.raw_read_count_r1r2)} reads{/if}{#if pm.fraction_passing_quality_filter != null}
                   · {pct(pm.fraction_passing_quality_filter)} pass QC{/if}</span
               >
-              · ENA <span class="tabular-nums {pe.state === 'all' ? 'text-green-700' : pe.state === 'partial' ? 'text-amber-700' : ''}">{pe.done}/{pe.of}</span>
             </p>
           </li>
         {:else}
