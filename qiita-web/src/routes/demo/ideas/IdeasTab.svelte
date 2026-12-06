@@ -3,15 +3,9 @@
   import type { Component } from 'svelte';
   import { cn } from '$lib/utils';
   import Select from '$lib/ui/Select.svelte';
-  import PlateHeatmap from './PlateHeatmap.svelte';
-  import Resequenced from './Resequenced.svelte';
   import RunBarcodes from './RunBarcodes.svelte';
 
-  const IDEAS: { id: string; label: string; view: Component }[] = [
-    { id: 'barcodes', label: 'Barcodes', view: RunBarcodes },
-    { id: 'plate', label: 'Plate view', view: PlateHeatmap },
-    { id: 'reseq', label: 'Re-prep list', view: Resequenced }
-  ];
+  const IDEAS: { id: string; label: string; view: Component }[] = [{ id: 'barcodes', label: 'Barcodes', view: RunBarcodes }];
   let active = $state(IDEAS[0].id);
   const View = $derived(IDEAS.find((i) => i.id === active)!.view);
 </script>
