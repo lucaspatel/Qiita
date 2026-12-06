@@ -7,14 +7,12 @@
   import Resequenced from './Resequenced.svelte';
   import RunBarcodes from './RunBarcodes.svelte';
   import RunDashboard from './RunDashboard.svelte';
-  import RackLookup from './RackLookup.svelte';
 
   const IDEAS: { id: string; label: string; view: Component }[] = [
     { id: 'run', label: 'Run summary', view: RunDashboard },
     { id: 'barcodes', label: 'Barcodes', view: RunBarcodes },
     { id: 'plate', label: 'Plate view', view: PlateHeatmap },
-    { id: 'reseq', label: 'Re-prep list', view: Resequenced },
-    { id: 'rack', label: 'Rack lookup', view: RackLookup }
+    { id: 'reseq', label: 'Re-prep list', view: Resequenced }
   ];
   let active = $state(IDEAS[0].id);
   const View = $derived(IDEAS.find((i) => i.id === active)!.view);
