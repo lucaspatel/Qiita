@@ -1057,6 +1057,11 @@ class SequencedSampleListItem(ReadCounts):
     sheet_type: str | None = None
     twist_adaptor_id: str | None = None
     syndna_is_twisted: bool | None = None
+    # Where the sample sat, from the same stored blob; None when the pool has none
+    # (an ENA import) or it does not parse. Only the pool-scoped list populates it.
+    input_plate: str | None = None
+    input_well: str | None = None
+    prepped_well: str | None = None
     has_read_mask_ticket: bool = False
 
 

@@ -44,6 +44,7 @@ from qiita_control_plane.preflight import (
     amplicon_barcode_from_blob,
     is_pacbio_sheet_type,
     pacbio_protocol_from_blob,
+    sample_positions_from_blob,
     sample_refs,
 )
 from qiita_control_plane.testing.parser import RaisingParser
@@ -264,6 +265,14 @@ def test_amplicon_barcode_raises_on_missing_identifier(build_amplicon_preflight)
         amplicon_barcode_from_blob(blob)
 
 
+def test_amplicon_positions_key_on_the_roster_item_ids(build_amplicon_preflight):
+    """An amplicon sample's position joins the pool on the same item id as its barcode."""
+    blob = build_amplicon_preflight().read_bytes()
+    positions = sample_positions_from_blob(blob)
+    assert set(positions) == set(amplicon_barcode_from_blob(blob))
+    assert all(p.input_plate and p.prepped_well for p in positions.values())
+
+
 def test_amplicon_barcode_raises_on_unreadable_blob():
     with pytest.raises((ValueError, sqlite3.DatabaseError)):
         amplicon_barcode_from_blob(b"this is not a sqlite file")
@@ -314,6 +323,14 @@ def test_cli_and_route_readers_agree_on_case5(build_case5_preflight):
         assert p.sheet_type == row.sheet_type, key
         assert p.twist_adaptor_id == row.twist_adaptor_id, key
         assert p.syndna_is_twisted == row.syndna_is_twisted, key
+
+
+def test_pacbio_positions_key_on_pacbio_sample_idx(build_case5_preflight):
+    """A PacBio sample's position joins the pool on the same item id as its protocol."""
+    blob = build_case5_preflight().read_bytes()
+    positions = sample_positions_from_blob(blob)
+    assert set(positions) == set(pacbio_protocol_from_blob(blob))
+    assert all(p.input_plate and p.prepped_well for p in positions.values())
 
 
 def test_pacbio_readers_decline_a_non_pacbio_blob(build_case5_preflight):
