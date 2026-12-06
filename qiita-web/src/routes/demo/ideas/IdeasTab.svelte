@@ -6,10 +6,8 @@
   import PlateHeatmap from './PlateHeatmap.svelte';
   import Resequenced from './Resequenced.svelte';
   import RunBarcodes from './RunBarcodes.svelte';
-  import RunDashboard from './RunDashboard.svelte';
 
   const IDEAS: { id: string; label: string; view: Component }[] = [
-    { id: 'run', label: 'Run summary', view: RunDashboard },
     { id: 'barcodes', label: 'Barcodes', view: RunBarcodes },
     { id: 'plate', label: 'Plate view', view: PlateHeatmap },
     { id: 'reseq', label: 'Re-prep list', view: Resequenced }

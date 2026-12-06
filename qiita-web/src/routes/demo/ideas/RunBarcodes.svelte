@@ -6,12 +6,12 @@
   import Card from '$lib/ui/Card.svelte';
   import Caption from './Caption.svelte';
   import RunNeedsBackend from './RunNeedsBackend.svelte';
-  import RunSevIcon from './RunSevIcon.svelte';
+  import FqIcon from '$lib/fastqc/FqIcon.svelte';
   import { CAT, POOLS, TOTAL_RAW, UNASSIGNED, UNKNOWN_BARCODES, compactN, fmt, pct } from './run.data';
 
   const GRAY = '#9ca3af';
   const parts = [
-    ...POOLS.map((p, i) => ({ name: p.name, reads: p.samples.reduce((a, s) => a + s.raw, 0), color: CAT[i] })),
+    ...POOLS.map((p, i) => ({ name: p.name, reads: p.reads, color: CAT[i] })),
     { name: 'Unassigned', reads: UNASSIGNED, color: GRAY }
   ];
   const share = UNASSIGNED / TOTAL_RAW;
@@ -28,7 +28,7 @@
 
 <div class="space-y-4">
   <div class="flex flex-wrap items-center gap-x-3 gap-y-1">
-    <RunSevIcon sev={share > 0.05 ? 'warn' : 'pass'} size={20} />
+    <FqIcon sev={share > 0.05 ? 'warn' : 'pass'} />
     <h2 class="text-lg font-semibold text-gray-900">{pct(share)} of reads unassigned</h2>
     <span class="text-sm text-gray-500">aim for under 5%</span>
     <RunNeedsBackend what="demux stats" />
@@ -63,7 +63,7 @@
 
   <Card title="Top unassigned barcodes" bodyClass="">
     <div class="flex flex-wrap items-start gap-x-3 gap-y-2 border-b border-gray-100 bg-red-50/60 px-4 py-3 sm:px-6">
-      <RunSevIcon sev="fail" size={16} />
+      <FqIcon sev="fail" />
       <p class="min-w-0 flex-1 text-sm text-gray-800">
         P25005 B6–B11 are in the sheet reverse-complemented ({compactN(flaggedReads)} reads lost). Fix the sheet, then re-demux.
       </p>
