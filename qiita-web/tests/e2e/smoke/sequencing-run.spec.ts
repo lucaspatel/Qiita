@@ -12,7 +12,7 @@ smokePage('sequencing run', {
       await expect(page.getByRole('link', { name: 'Pool #2' })).toBeVisible();
       // Each pool's reads per sample, and its depth problems in a line.
       await expect(page.getByRole('img', { name: /^Pool #1: reads per sample/ })).toBeVisible();
-      await expect(page.getByTestId('pool-qc').first()).toHaveText('OK');
+      await expect(page.getByTestId('pool-qc').first()).toHaveText('1 no reads · 30 low');
       // The study walk fills in which studies each pool holds.
       await expect(page.getByRole('link', { name: 'Soil carbon' })).toBeVisible();
     }
