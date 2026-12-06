@@ -1,6 +1,10 @@
 <script lang="ts">
   // MultiQC-style: each sample's depth, general stats and each module's call, worst
-  // first, opening on the ones that need a look. A sample links to its report.
+  // first, opening on the ones that need a look. A sample links to its report. Re-prep
+  // narrows them to the depth failures by sample plate and well, to copy or download
+  // for the bench.
+  import Button from '$lib/ui/Button.svelte';
+  import CopyButton from '$lib/ui/CopyButton.svelte';
   import Grid from '$lib/ui/grid/Grid.svelte';
   import type { Col } from '$lib/ui/grid/types';
   import SegmentedControl from '$lib/ui/SegmentedControl.svelte';
@@ -8,15 +12,38 @@
   import { createRawSnippet } from 'svelte';
   import { MediaQuery } from 'svelte/reactivity';
   import { iconHtml, statusIcon } from './fqicon';
-  import { CLIENT_MODS, DEPTH, MODULES, weight, type ClientMod, type Row, type View } from './report';
+  import { reprepRows, reprepTsv } from './plate';
+  import { CLIENT_MODS, DEPTH, MODULES, placeOf, weight, type ClientMod, type Row, type View } from './report';
 
-  let { rows, view, amplicon, href }: { rows: Row[]; view: View; amplicon: boolean; href: (item: string) => string } = $props();
+  let {
+    rows,
+    view,
+    amplicon,
+    href,
+    name
+  }: {
+    rows: Row[];
+    view: View;
+    amplicon: boolean;
+    href: (item: string) => string;
+    /** The re-prep file's name, without the extension. */
+    name: string;
+  } = $props();
 
   const SEV = { pass: 0, warn: 1, fail: 2 };
   const modOf = (id: ClientMod) => MODULES.find((m) => m.id === id)!;
   const flagged = $derived(rows.filter((r) => r.look));
-  let show = $state<'look' | 'all'>('look');
-  const shown = $derived(show === 'look' ? flagged : rows);
+  const reprep = $derived(reprepRows(rows));
+  // A tube barcode is undefined until its biosample loads.
+  const tubesIn = $derived(reprep.every((r) => r.tube !== undefined));
+  let show = $state<'look' | 'reprep' | 'all'>('look');
+  const shown = $derived(show === 'look' ? flagged : show === 'reprep' ? reprep : rows);
+
+  function download() {
+    const url = URL.createObjectURL(new Blob([reprepTsv(rows)], { type: 'text/tab-separated-values' }));
+    Object.assign(document.createElement('a'), { href: url, download: `${name}-reprep.tsv` }).click();
+    URL.revokeObjectURL(url);
+  }
 
   /** A module's call in its column, an expected one drawn faint; redrawn when the row
    *  under it changes (the mates toggle). */
@@ -38,7 +65,7 @@
       }
     }));
   const ALL: Col<Row>[] = [
-    { name: 'sample', label: 'Sample', value: (r) => `${r.tube ?? ''} ${r.item}`, cell: sampleCell },
+    { name: 'sample', label: 'Sample', value: (r) => `${placeOf(r) ?? ''} ${r.tube ?? ''} ${r.item}`, cell: sampleCell },
     { name: 'reads', label: 'Reads', align: 'right', value: (r) => r.reads, cell: readsCell, sortDescFirst: true, hint: 'Read pairs' },
     { name: 'depth', label: 'Depth', value: (r) => (r.depth ? DEPTH[r.depth].w : 0), cell: depthCell, sortDescFirst: true },
     { name: 'gc', label: '% GC', align: 'right', value: (r) => r.gc, cell: gcCell },
@@ -71,14 +98,16 @@
   <span class="rotate-180 font-medium [writing-mode:vertical-rl]">{modOf(id).short}{id === 'gc' && amplicon ? ' vs pool' : ''}</span>
 {/snippet}
 {#snippet sampleCell(r: Row)}
-  {@const name = r.tube ?? r.item}
+  {@const label = r.tube ?? r.item}
+  {@const place = placeOf(r)}
   <span class="flex items-center gap-1.5">
     {#if r.report}
-      <a href={href(r.item)} class="font-mono text-xs text-teal-700 hover:underline">{name}</a>
+      <a href={href(r.item)} class="font-mono text-xs text-teal-700 hover:underline">{label}</a>
     {:else}
-      <span class="font-mono text-xs text-gray-600" title={r.error ?? 'No QC report'}>{name}</span>
+      <span class="font-mono text-xs text-gray-600" title={r.error ?? 'No QC report'}>{label}</span>
     {/if}
-    {#if r.tube}<span class="font-mono text-[10px] text-gray-500" title="FASTQ name">{r.item}</span>{/if}
+    {#if place}<span class="text-[11px] whitespace-nowrap text-gray-600" title="Sample plate · well; FASTQ {r.item}">{place}</span>
+    {:else if r.tube}<span class="font-mono text-[10px] text-gray-500" title="FASTQ name">{r.item}</span>{/if}
     {#if r.blank}<span class="rounded bg-gray-100 px-1 text-[10px] font-medium text-gray-600">blank</span>{/if}
   </span>
 {/snippet}
@@ -100,9 +129,20 @@
     bind:value={show}
     options={[
       { value: 'look', label: `Needs a look (${flagged.length})` },
+      { value: 'reprep', label: `Re-prep (${reprep.length})` },
       { value: 'all', label: `All (${rows.length})` }
     ]}
   />
+  {#if show === 'reprep' && reprep.length}
+    <span class="flex gap-2">
+      {#if tubesIn}
+        <CopyButton text={() => reprepTsv(rows)} label="Copy TSV" />
+        <Button size="xs" onclick={download}>Download TSV</Button>
+      {:else}
+        <span class="text-gray-500">Loading tubes…</span>
+      {/if}
+    </span>
+  {/if}
   <span class="hidden items-center gap-1.5 sm:inline-flex">{@render statusIcon('pass')}Pass</span>
   <span class="hidden items-center gap-1.5 sm:inline-flex">{@render statusIcon('warn')}Warn</span>
   <span class="hidden items-center gap-1.5 sm:inline-flex">{@render statusIcon('fail')}Fail</span>
@@ -119,5 +159,5 @@
   height="34rem"
   virtualAfter={1000}
   cellClass={cellTint}
-  empty="Nothing to look at."
+  empty={show === 'reprep' ? 'Nothing to re-prep.' : 'Nothing to look at.'}
 />

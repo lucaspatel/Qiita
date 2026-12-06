@@ -1,5 +1,6 @@
 <script lang="ts">
-  // One sequenced pool's QC: reads per sample against the blanks, then every sample's
+  // One sequenced pool's QC: reads per sample against the blanks, the library plate by
+  // each sample's verdict (from the sample sheet's wells), then every sample's
   // depth and FastQC calls, worst first, from the stored QC reports (`?sample=<item id>`
   // opens one). The per-sample detail is wet_lab_admin+; without it the page keeps the
   // pool.
@@ -19,6 +20,7 @@
   import SpikeIn from '$lib/ui/SpikeIn.svelte';
   import ReadsPerSample from '$lib/fastqc/ReadsPerSample.svelte';
   import SampleTable from '$lib/fastqc/SampleTable.svelte';
+  import PoolPlate from '$lib/fastqc/PoolPlate.svelte';
   import SampleReport from '$lib/fastqc/SampleReport.svelte';
   import {
     DEPTH,
@@ -27,6 +29,8 @@
     buildRows,
     glance,
     isBlank,
+    nameOf,
+    placeOf,
     parseReport,
     poolGcRefs,
     type Dot,
@@ -46,6 +50,9 @@
     biosampleIdx: number;
     blank: boolean;
     passingQc: number | null;
+    plate: string | null;
+    well: string | null;
+    prepped: string | null;
     reports: Record<Point, QcReport | null>;
     error?: string;
   };
@@ -123,6 +130,9 @@
         biosampleIdx: x.biosample_idx,
         blank: isBlank(x),
         passingQc: x.quality_filtered_read_count_r1r2,
+        plate: x.input_plate ?? null,
+        well: x.input_well ?? null,
+        prepped: x.prepped_well ?? null,
         reports: { raw: null, filtered: null }
       };
       try {
@@ -145,7 +155,10 @@
   const samples = $derived<PoolSample[]>(
     (members ?? []).map((m) => ({
       item: m.item,
-      tube: tubes[m.item] ?? null,
+      tube: tubes[m.item],
+      plate: m.plate,
+      well: m.well,
+      prepped: m.prepped,
       blank: m.blank,
       reads: fromReports ? (m.reports[point]?.readPairs ?? null) : m.passingQc,
       passingQc: m.passingQc,
@@ -157,7 +170,7 @@
   const rows = $derived(buildRows(samples, view, refs));
   const g = $derived(glance(samples));
   const dots = $derived<Dot[]>(
-    rows.flatMap((r) => (r.reads == null ? [] : [{ item: r.item, label: r.tube ?? r.item, blank: r.blank, reads: r.reads, look: r.look }]))
+    rows.flatMap((r) => (r.reads == null ? [] : [{ item: r.item, label: nameOf(r), blank: r.blank, reads: r.reads, look: r.look }]))
   );
   const highBlank = $derived(g.blankShare != null && g.blankShare > LOOK_SHARE);
   const href = (item: string) => `?sample=${encodeURIComponent(item)}`;
@@ -186,10 +199,13 @@
       <TextLink href="?" class="text-sm">← All samples</TextLink>
       {#if open?.report}
         {#key `${open.item}:${point}:${view}`}
-          <SampleReport item={open.item} tube={open.tube ?? null} blank={open.blank} report={open.report} {point} {view} {refs} note={depthNote} />
+          <SampleReport item={open.item} tube={open.tube ?? null} place={placeOf(open)} blank={open.blank} report={open.report} {point} {view} {refs} note={depthNote} />
         {/key}
       {:else}
-        <Card><p class="text-sm text-gray-500">{open ? (open.error ?? `No ${point} QC report for ${open.tube ?? open.item}.`) : `No sample ${selected} in this pool.`}</p></Card>
+        <Card>
+          {#if depthNote}<p class="mb-3 rounded-md bg-amber-50 px-3 py-2 text-sm text-amber-900">{depthNote}</p>{/if}
+          <p class="text-sm text-gray-500">{open ? (open.error ?? `No ${point} QC report for ${nameOf(open)}.`) : `No sample ${selected} in this pool.`}</p>
+        </Card>
       {/if}
     {:else}
       <p class="-mt-3 text-sm [overflow-wrap:anywhere] text-gray-600">
@@ -233,6 +249,8 @@
         </Card>
       {/if}
 
+      <PoolPlate {rows} {href} />
+
       {#if spike}
         <Card title="Spike-in">
           {#if typeof spike === 'string'}
@@ -257,7 +275,7 @@
               ]}
             />
           {/snippet}
-          <SampleTable {rows} {view} {amplicon} {href} />
+          <SampleTable {rows} {view} {amplicon} {href} name="pool-{pool}" />
         </Card>
         <p class="text-xs text-gray-500">No data yet: {NO_DATA.join(' · ')}.</p>
       {:else if perSampleNote}

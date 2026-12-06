@@ -1,5 +1,6 @@
+import { readFile } from "node:fs/promises";
 import { expect } from "@playwright/test";
-import { expectAccessible, expectFitsViewport } from "../checks";
+import { expectAccessible, expectFitsViewport, expectTapTargets } from "../checks";
 import {
   poolSample,
   prepProtocol,
@@ -193,6 +194,71 @@ test("sequencing pool: a sample not in the pool says so", async ({
   qcPool(api);
   await page.goto("/sequencing/pool/1/1?sample=nope");
   await expect(page.getByText("No sample nope in this pool.")).toBeVisible();
+});
+
+test("sequencing pool: the library plate by verdict, a column that failed together, and a well opens its sample", async ({
+  page,
+  api,
+}, info) => {
+  sequencingLab(api);
+  await page.goto("/sequencing/pool/1/1");
+  await expect(page.getByRole("heading", { name: "Plate" })).toBeVisible();
+  await expect(page.getByText("384-well, by prepped well")).toBeVisible();
+  await expect(page.getByTestId("plate-streaks")).toHaveText(
+    "Column 14: 16 of 16 flagged",
+  );
+  // The sample sheet's plate and well name each sample.
+  await page.getByRole("button", { name: "All (384)" }).click();
+  await expect(page.getByText("GUT_P1 · A1", { exact: true })).toBeVisible();
+  await expectFitsViewport(page);
+  await expectAccessible(page);
+  if (info.project.use.isMobile) await expectTapTargets(page);
+  // Plate 2's A7 sat in the library plate's A14.
+  await page
+    .getByRole("link", { name: /^A14 0363001145 · GUT_P2 · A7: Low/ })
+    .click();
+  await expect(page).toHaveURL(/\?sample=145$/);
+  await expect(
+    page.getByRole("heading", { name: "0363001145 · GUT_P2 · A7" }),
+  ).toBeVisible();
+});
+
+test("sequencing pool: no plate without wells", async ({ page, api }) => {
+  sequencingLab(api);
+  await page.goto("/sequencing/pool/2/3");
+  await expect(page.getByRole("heading", { name: "Samples" })).toBeVisible();
+  await expect(page.getByRole("heading", { name: "Plate" })).toHaveCount(0);
+});
+
+test("sequencing pool: the re-prep list, by sample plate and well, downloads for the bench", async ({
+  page,
+  api,
+}) => {
+  sequencingLab(api);
+  await page.goto("/sequencing/pool/1/1");
+  await page.getByRole("button", { name: "Re-prep (31)" }).click();
+  // A high blank is not a re-prep.
+  await expect(page.getByRole("cell", { name: /BLANK/ })).toHaveCount(0);
+  const [file] = await Promise.all([
+    page.waitForEvent("download"),
+    page.getByRole("button", { name: "Download TSV" }).click(),
+  ]);
+  expect(file.suggestedFilename()).toBe("pool-1-reprep.tsv");
+  const lines = (await readFile((await file.path())!, "utf8"))
+    .trimEnd()
+    .split("\n");
+  expect(lines[0]).toBe("input_plate\tinput_well\ttube_barcode\treason");
+  expect(lines).toHaveLength(32);
+  expect(lines.filter((l) => l.endsWith("\tNo reads"))).toHaveLength(1);
+  // By plate, then well, row-major.
+  const keys = lines.slice(1).map((l) => l.split("\t").slice(0, 2));
+  const at = ([p, w]: string[]) => [p, w.charCodeAt(0), Number(w.slice(1))] as const;
+  const sorted = [...keys].sort((a, b) => {
+    const [x, y] = [at(a), at(b)];
+    return x[0].localeCompare(y[0]) || x[1] - y[1] || x[2] - y[2];
+  });
+  expect(keys).toEqual(sorted);
+  await expectFitsViewport(page);
 });
 
 test("sequencing pool: without per-sample access it keeps the pool", async ({

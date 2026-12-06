@@ -609,13 +609,32 @@ export function depthSummary(all: Counted[]): string {
 /** One pool member, with what the page knows of it. */
 export type PoolSample = Counted & {
   item: string;
-  /** The biosample's matrix tube barcode, once loaded. */
+  /** The biosample's matrix tube barcode; undefined until loaded. */
   tube?: string | null;
+  /** From the pool's sample sheet: the sample plate and its well there, and the
+   *  well on the library plate. Null without a readable sheet. */
+  plate?: string | null;
+  well?: string | null;
+  prepped?: string | null;
   /** The report at the point shown; null when none is stored. */
   report: QcReport | null;
   /** Why a stored report could not be read. */
   error?: string;
 };
+
+/** Where a sample sat on its sample plate ("PLATE_P1 · A1"; a PacBio sheet names no
+ *  well), or null. */
+export const placeOf = (s: { plate?: string | null; well?: string | null }) =>
+  s.plate ? [s.plate, s.well].filter(Boolean).join(" · ") : null;
+
+/** A sample as the bench knows it: its tube barcode (else its FASTQ name), then where
+ *  it sat. */
+export const nameOf = (s: {
+  item: string;
+  tube?: string | null;
+  plate?: string | null;
+  well?: string | null;
+}) => [s.tube ?? s.item, placeOf(s)].filter(Boolean).join(" · ");
 
 export type Row = PoolSample & {
   cells: Record<ClientMod, Cell | null> | null;

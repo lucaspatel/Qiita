@@ -13,6 +13,7 @@
   let {
     item,
     tube,
+    place = null,
     blank,
     report,
     point,
@@ -22,6 +23,8 @@
   }: {
     item: string;
     tube: string | null;
+    /** Its sample plate and well. */
+    place?: string | null;
     blank: boolean;
     report: QcReport;
     point: Point;
@@ -48,7 +51,7 @@
 
 {#snippet noData()}<span class="inline-block size-4 shrink-0 rounded-full border border-dashed border-gray-300" aria-hidden="true"></span>{/snippet}
 
-<Card title="{tube ? `${tube} · ${item}` : item}{blank ? ' · blank' : ''}">
+<Card title="{place ? `${tube ?? item} · ${place}` : tube ? `${tube} · ${item}` : item}{blank ? ' · blank' : ''}">
   {#snippet actions()}
     {#if report.r2}
       <SegmentedControl
