@@ -160,11 +160,15 @@
             {/if}
             <p class="mt-1 text-xs [overflow-wrap:anywhere] text-gray-500">
               <span class="font-mono">{v.pool.run_preflight_filename ?? 'No sample sheet'}</span>
-              {#each v.studies as s (s.study_idx)} · <a class="text-teal-700 underline" href={studyHref(s)}>{s.label}</a>{/each}
+              {#each v.studies as s (s.study_idx)}<span class="mx-1">·</span><a class="text-teal-700 underline" href={studyHref(s)}>{s.label}</a>{/each}
               · <span class="tabular-nums"
-                >{pm.sample_count} samples{#if pm.raw_read_count_r1r2 != null}
-                  · {compact(pm.raw_read_count_r1r2)} reads{/if}{#if pm.fraction_passing_quality_filter != null}
-                  · {pct(pm.fraction_passing_quality_filter)} pass QC{/if}</span
+                >{[
+                  `${pm.sample_count} samples`,
+                  pm.raw_read_count_r1r2 != null && `${compact(pm.raw_read_count_r1r2)} reads`,
+                  pm.fraction_passing_quality_filter != null && `${pct(pm.fraction_passing_quality_filter)} pass QC`
+                ]
+                  .filter(Boolean)
+                  .join(' · ')}</span
               >
             </p>
           </li>
