@@ -6,37 +6,25 @@
   import AlphaDiversity from './AlphaDiversity.svelte';
   import Attrition from './Attrition.svelte';
   import Extras from './Extras.svelte';
-  import FailureTriage from './FailureTriage.svelte';
   import PlateHeatmap from './PlateHeatmap.svelte';
   import PoolQc from './PoolQc.svelte';
-  import QcVerdict from './QcVerdict.svelte';
   import Resequenced from './Resequenced.svelte';
   import RunBarcodes from './RunBarcodes.svelte';
   import RunDashboard from './RunDashboard.svelte';
-  import RunNextSteps from './RunNextSteps.svelte';
   import FastQc from './FastQc.svelte';
-  import MissingMetadata from './MissingMetadata.svelte';
-  import EnaStatus from './EnaStatus.svelte';
   import RackLookup from './RackLookup.svelte';
-  import StudyDownloads from './StudyDownloads.svelte';
 
   const IDEAS: { id: string; label: string; view: Component }[] = [
     { id: 'pool-qc', label: 'Pool QC', view: PoolQc },
     { id: 'run', label: 'Run summary', view: RunDashboard },
-    { id: 'next', label: 'Next steps', view: RunNextSteps },
     { id: 'barcodes', label: 'Barcodes', view: RunBarcodes },
-    { id: 'failures', label: 'Failure triage', view: FailureTriage },
-    { id: 'verdict', label: 'Sample QC', view: QcVerdict },
     { id: 'fastqc', label: 'FastQC', view: FastQc },
     { id: 'attrition', label: 'Attrition', view: Attrition },
     { id: 'plate', label: 'Plate heatmap', view: PlateHeatmap },
     { id: 'diversity', label: 'Diversity', view: AlphaDiversity },
     { id: 'reseq', label: 'Resequenced', view: Resequenced },
     { id: 'extras', label: 'Extras', view: Extras },
-    { id: 'missing-metadata', label: 'Missing metadata', view: MissingMetadata },
-    { id: 'ena-status', label: 'ENA status', view: EnaStatus },
-    { id: 'rack', label: 'Rack lookup', view: RackLookup },
-    { id: 'downloads', label: 'Downloads', view: StudyDownloads }
+    { id: 'rack', label: 'Rack lookup', view: RackLookup }
   ];
   let active = $state(IDEAS[0].id);
   const View = $derived(IDEAS.find((i) => i.id === active)!.view);

@@ -6,7 +6,7 @@
   import Icon from '$lib/ui/Icon.svelte';
   import { cn } from '$lib/utils';
   import IdeaHead from './IdeaHead.svelte';
-  import { COLS, RACK, RACK_STUDIES, ROWS, TUBES, groupBy, type Tube } from './studyideas.data';
+  import { COLS, RACK, RACK_STUDIES, ROWS, TUBES, groupBy, type Tube } from './rack.data';
 
   // Categorical slots 1-3 (validated all-pairs); a fourth study would fold into "Other".
   const HUE = ['#2a78d6', '#eb6834', '#1baf7a'];
