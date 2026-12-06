@@ -8,25 +8,36 @@
   import { cn } from '$lib/utils';
   import FqIcon from './FqIcon.svelte';
   import FqModule from './FqModule.svelte';
-  import { MODULES, firstLook, type ClientMod, mateCalls, type ModId, type Point, type QcReport, type View } from './report';
+  import { MODULES, firstLook, type ClientMod, type GcRefs, mateCalls, type ModId, type Point, type QcReport, type View } from './report';
 
   let {
     item,
-    biosample,
+    tube,
     blank,
     report,
     point,
     view,
-    amplicon
-  }: { item: string; biosample: string | null; blank: boolean; report: QcReport; point: Point; view: View; amplicon: boolean } = $props();
+    refs,
+    note = null
+  }: {
+    item: string;
+    tube: string | null;
+    blank: boolean;
+    report: QcReport;
+    point: Point;
+    view: View;
+    refs: GcRefs | null;
+    /** The sample's depth problem, in a line. */
+    note?: string | null;
+  } = $props();
 
-  const start = $derived(firstLook(report, view, amplicon));
+  const start = $derived(firstLook(report, view, refs, blank));
   // Opens on the worst call; the mate and module are the reader's after that.
   let pick = $state<{ mate: 1 | 2; mod: ModId } | null>(null);
   const mate = $derived(pick?.mate ?? start.mate);
   const mod = $derived(pick?.mod ?? start.mod);
   const rep = $derived(mate === 2 && report.r2 ? report.r2 : report.r1);
-  const calls = $derived(rep ? mateCalls(rep, amplicon) : null);
+  const calls = $derived(rep ? mateCalls(rep, refs, blank) : null);
   const cur = $derived(MODULES.find((m) => m.id === mod)!);
   const callOf = (id: ModId) => (calls && id in calls ? calls[id as keyof typeof calls] : null);
   const curCall = $derived(callOf(mod));
@@ -37,7 +48,7 @@
 
 {#snippet noData()}<span class="inline-block size-4 shrink-0 rounded-full border border-dashed border-gray-300" aria-hidden="true"></span>{/snippet}
 
-<Card title="{item}{blank ? ' · blank' : ''}">
+<Card title="{tube ? `${tube} · ${item}` : item}{blank ? ' · blank' : ''}">
   {#snippet actions()}
     {#if report.r2}
       <SegmentedControl
@@ -51,6 +62,7 @@
       />
     {/if}
   {/snippet}
+  {#if note}<p class="mb-4 rounded-md bg-amber-50 px-3 py-2 text-sm text-amber-900">{note}</p>{/if}
   {#if !rep || !calls}
     <p class="text-sm text-gray-500">No reads in this report.</p>
   {:else}
@@ -82,7 +94,7 @@
                 </span>
                 <span class="min-w-0 leading-snug">
                   {m.name}
-                  {#if c?.expected}<span class="block text-[10px] text-gray-500">expected for amplicons</span>{/if}
+                  {#if c?.expected}<span class="block text-[10px] text-gray-500">expected for a blank</span>{/if}
                 </span>
               </button>
             </li>
@@ -93,9 +105,8 @@
         <h4 class={cn('mb-2 flex items-center gap-2 text-sm font-semibold', cur.client ? 'text-gray-900' : 'text-gray-500')}>
           {#if curCall}<span class={curCall.expected ? 'opacity-35' : ''}><FqIcon sev={curCall.sev} /></span>{:else}{@render noData()}{/if}{cur.name}
         </h4>
-        {#if curCall?.expected}<p class="mb-2 text-xs text-gray-600">Expected for amplicon libraries: a few amplicons make up most reads.</p>{/if}
         {#if cur.client}
-          <FqModule id={cur.id as ClientMod} {rep} {item} {biosample} {point} />
+          <FqModule id={cur.id as ClientMod} {rep} {item} {tube} {point} {refs} />
         {:else}
           <p class="text-sm text-gray-500">{NB}</p>
         {/if}

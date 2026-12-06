@@ -1,27 +1,40 @@
 <script lang="ts">
-  // One sequenced pool's QC: reads per sample against the blanks, the samples worth a
-  // look, and FastQC per sample from the stored QC reports (`?sample=<item id>` opens
-  // one). The per-sample detail is wet_lab_admin+; without it the page keeps the pool.
+  // One sequenced pool's QC: reads per sample against the blanks, then every sample's
+  // depth and FastQC calls, worst first, from the stored QC reports (`?sample=<item id>`
+  // opens one). The per-sample detail is wet_lab_admin+; without it the page keeps the
+  // pool.
   import { page } from '$app/state';
   import { auth } from '$lib/auth.svelte';
-  import { api, type PoolQcReport, type SequencedPool } from '$lib/api';
-  import { pct } from '$lib/runs';
+  import { api, type SequencedPool } from '$lib/api';
+  import { compact, pct } from '$lib/runs';
   import PageHeading from '$lib/ui/PageHeading.svelte';
   import Card from '$lib/ui/Card.svelte';
   import Spinner from '$lib/ui/Spinner.svelte';
   import Alert from '$lib/ui/Alert.svelte';
-  import DescList from '$lib/ui/DescList.svelte';
-  import DescItem from '$lib/ui/DescItem.svelte';
   import LoginPrompt from '$lib/ui/LoginPrompt.svelte';
   import PanelMessage, { errorText } from '$lib/ui/PanelMessage.svelte';
   import TextLink from '$lib/ui/TextLink.svelte';
   import PrincipalName from '$lib/ui/PrincipalName.svelte';
   import SegmentedControl from '$lib/ui/SegmentedControl.svelte';
   import SpikeIn from '$lib/ui/SpikeIn.svelte';
-  import PoolGlance from '$lib/fastqc/PoolGlance.svelte';
+  import ReadsPerSample from '$lib/fastqc/ReadsPerSample.svelte';
   import SampleTable from '$lib/fastqc/SampleTable.svelte';
   import SampleReport from '$lib/fastqc/SampleReport.svelte';
-  import { MODULES, buildRows, isBlank, parseReport, type Dot, type Point, type PoolSample, type QcReport, type View } from '$lib/fastqc/report';
+  import {
+    DEPTH,
+    LOOK_SHARE,
+    MODULES,
+    buildRows,
+    glance,
+    isBlank,
+    parseReport,
+    poolGcRefs,
+    type Dot,
+    type Point,
+    type PoolSample,
+    type QcReport,
+    type View
+  } from '$lib/fastqc/report';
   import { loadSpikeIn, syndnaMasks, type SpikeData } from '$lib/spikeinLoad';
 
   const run = $derived(Number(page.params.run));
@@ -30,7 +43,7 @@
 
   type Member = {
     item: string;
-    biosample: string | null;
+    biosampleIdx: number;
     blank: boolean;
     passingQc: number | null;
     reports: Record<Point, QcReport | null>;
@@ -38,8 +51,9 @@
   };
 
   let info = $state<SequencedPool | null>(null);
-  let qc = $state<PoolQcReport | null>(null);
   let members = $state<Member[] | null>(null);
+  /** Each member's matrix tube barcode, by item id, as the biosamples load. */
+  let tubes = $state<Record<string, string | null>>({});
   let amplicon = $state(false);
   /** Why the per-sample detail is missing, when it is. */
   let perSampleNote = $state('');
@@ -67,9 +81,18 @@
   }
 
   /** Whether the pool's library is an amplicon, by its first sample's prep protocol. */
-  async function loadAmplicon(sequencedSampleIdx: number) {
+  async function isAmplicon(sequencedSampleIdx: number) {
     const [s, protocols] = await Promise.all([api.sequencedSample(sequencedSampleIdx), api.prepProtocols()]);
-    amplicon = s.ok && protocols.ok ? /amplicon/.test(protocols.data.find((p) => p.prep_protocol_idx === s.data.prep_protocol_idx)?.name ?? '') : false;
+    return s.ok && protocols.ok ? /amplicon/.test(protocols.data.find((p) => p.prep_protocol_idx === s.data.prep_protocol_idx)?.name ?? '') : false;
+  }
+
+  /** The tube barcodes the bench reads, eight biosamples at a time. */
+  async function loadTubes(key: string, list: Member[]) {
+    for (let k = 0; k < list.length; k += 8) {
+      const got = await Promise.all(list.slice(k, k + 8).map(async (m) => [m.item, await api.biosample(m.biosampleIdx)] as const));
+      if (key !== loadedKey) return;
+      tubes = { ...tubes, ...Object.fromEntries(got.map(([item, b]) => [item, b.ok ? b.data.matrix_tube_id : null])) };
+    }
   }
 
   async function load(r: number, p: number) {
@@ -77,26 +100,27 @@
     err = '';
     perSampleNote = '';
     amplicon = false;
+    tubes = {};
     point = 'raw';
     const [i, q, s] = await Promise.all([api.pool(r, p), api.poolQcReport(r, p), api.poolSamples(r, p)]);
-    loading = false;
     if (!i.ok) {
+      loading = false;
       err = i.status === 403 ? 'You need to have created this run, or be a wet-lab admin, to view it.' : errorText(i);
       return;
     }
     info = i.data;
-    qc = q.ok ? q.data : null;
     if (!s.ok) {
+      loading = false;
       members = null;
       perSampleNote = s.status === 403 ? 'Per-sample QC is for wet-lab admins.' : `Samples: HTTP ${s.status}`;
       return;
     }
-    const byItem = new Map((qc?.samples ?? []).map((x) => [x.sequenced_pool_item_id, x]));
+    const byItem = new Map((q.ok ? q.data.samples : []).map((x) => [x.sequenced_pool_item_id, x]));
     members = s.data.samples.map((x): Member => {
       const stored = byItem.get(x.sequenced_pool_item_id);
       const m: Member = {
         item: x.sequenced_pool_item_id,
-        biosample: x.biosample_accession,
+        biosampleIdx: x.biosample_idx,
         blank: isBlank(x),
         passingQc: x.quality_filtered_read_count_r1r2,
         reports: { raw: null, filtered: null }
@@ -109,25 +133,38 @@
       }
       return m;
     });
-    if (s.data.samples.length) loadAmplicon(s.data.samples[0].sequenced_sample_idx);
+    if (s.data.samples.length) amplicon = await isAmplicon(s.data.samples[0].sequenced_sample_idx);
+    loading = false;
+    loadTubes(`${r}:${p}`, members);
   }
 
   const hasFiltered = $derived(!!members?.some((m) => m.reports.filtered));
-  const samples = $derived<PoolSample[]>(
-    (members ?? []).map((m) => ({ item: m.item, biosample: m.biosample, blank: m.blank, report: m.reports[point], error: m.error }))
-  );
-  const rows = $derived(buildRows(samples, view, amplicon));
   // Read pairs from the reports at this point; the roster's passing-QC counts when no
   // sample has one.
-  const fromReports = $derived(samples.some((s) => s.report));
-  const dots = $derived<Dot[]>(
-    (members ?? []).flatMap((m) => {
-      const reads = fromReports ? (m.reports[point]?.readPairs ?? null) : m.passingQc;
-      return reads == null ? [] : [{ item: m.item, blank: m.blank, reads, passingQc: m.passingQc }];
-    })
+  const fromReports = $derived(!!members?.some((m) => m.reports[point]));
+  const samples = $derived<PoolSample[]>(
+    (members ?? []).map((m) => ({
+      item: m.item,
+      tube: tubes[m.item] ?? null,
+      blank: m.blank,
+      reads: fromReports ? (m.reports[point]?.readPairs ?? null) : m.passingQc,
+      passingQc: m.passingQc,
+      report: m.reports[point],
+      error: m.error
+    }))
   );
+  const refs = $derived(amplicon ? poolGcRefs(samples) : null);
+  const rows = $derived(buildRows(samples, view, refs));
+  const g = $derived(glance(samples));
+  const dots = $derived<Dot[]>(
+    rows.flatMap((r) => (r.reads == null ? [] : [{ item: r.item, label: r.tube ?? r.item, blank: r.blank, reads: r.reads, look: r.look }]))
+  );
+  const highBlank = $derived(g.blankShare != null && g.blankShare > LOOK_SHARE);
   const href = (item: string) => `?sample=${encodeURIComponent(item)}`;
   const open = $derived(selected == null ? null : (rows.find((r) => r.item === selected) ?? null));
+  const depthNote = $derived(
+    open?.depth ? `${DEPTH[open.depth].label}: ${open.reads?.toLocaleString('en')} ${fromReports ? 'pairs' : 'reads'}${g.median == null ? '' : `, pool median ${compact(g.median)}`}.` : null
+  );
   const NO_DATA = MODULES.filter((m) => !m.client).map((m) => m.name);
 </script>
 
@@ -149,45 +186,51 @@
       <TextLink href="?" class="text-sm">← All samples</TextLink>
       {#if open?.report}
         {#key `${open.item}:${point}:${view}`}
-          <SampleReport item={open.item} biosample={open.biosample} blank={open.blank} report={open.report} {point} {view} {amplicon} />
+          <SampleReport item={open.item} tube={open.tube ?? null} blank={open.blank} report={open.report} {point} {view} {refs} note={depthNote} />
         {/key}
       {:else}
-        <Card><p class="text-sm text-gray-500">{open ? (open.error ?? `No ${point} QC report for ${open.item}.`) : `No sample ${selected} in this pool.`}</p></Card>
+        <Card><p class="text-sm text-gray-500">{open ? (open.error ?? `No ${point} QC report for ${open.tube ?? open.item}.`) : `No sample ${selected} in this pool.`}</p></Card>
       {/if}
     {:else}
-      <Card>
-        <DescList layout="grid">
-          <DescItem label="Sample sheet" mono>{info.run_preflight_filename ?? '—'}</DescItem>
-          <DescItem label="Created by"><PrincipalName idx={info.created_by_idx} /></DescItem>
-          <DescItem label="Passing QC"><span class="tabular-nums">{pct(info.read_metrics.fraction_passing_quality_filter)}</span></DescItem>
-          {#if qc}
-            <DescItem label="QC reports"><span class="tabular-nums">{qc.samples_with_qc_report} of {qc.sample_count} samples</span></DescItem>
-          {/if}
-        </DescList>
-      </Card>
+      <p class="-mt-3 text-sm [overflow-wrap:anywhere] text-gray-600">
+        <span class="font-mono">{info.run_preflight_filename ?? 'No sample sheet'}</span>
+        · by <PrincipalName idx={info.created_by_idx} />
+        · <span class="tabular-nums">{pct(info.read_metrics.fraction_passing_quality_filter)}</span> pass QC
+      </p>
 
       {#if members}
-        {#if hasFiltered}
-          <div class="flex items-center gap-2 text-sm text-gray-600">
-            Reads
-            <SegmentedControl
-              label="Reads"
-              size="xs"
-              bind:value={point}
-              options={[
-                { value: 'raw', label: 'Raw' },
-                { value: 'filtered', label: 'Filtered' }
-              ]}
-            />
+        <Card>
+          <div class="mb-3 flex flex-wrap items-center justify-between gap-x-4 gap-y-2">
+            <p class="text-sm text-gray-700 tabular-nums" data-testid="pool-summary">
+              <b class="font-semibold text-gray-900">{g.samples}</b> samples
+              · <b class="font-semibold text-gray-900">{g.blanks}</b> blanks
+              · median <b class="font-semibold text-gray-900">{g.median == null ? '—' : compact(g.median)}</b>
+              {fromReports ? 'pairs' : 'reads'}
+              {#if g.blankShare != null}
+                · <span class={highBlank ? 'font-medium text-amber-800' : ''} title="Blanks’ median as a share of the samples’"
+                  >blanks {(g.blankShare * 100).toFixed(1)}%{highBlank ? ', high' : ''}</span
+                >
+              {/if}
+              {#if g.uncounted}<span class="text-gray-500"> · {g.uncounted} no count</span>{/if}
+            </p>
+            {#if hasFiltered}
+              <SegmentedControl
+                label="Reads"
+                size="xs"
+                bind:value={point}
+                options={[
+                  { value: 'raw', label: 'Raw' },
+                  { value: 'filtered', label: 'Filtered' }
+                ]}
+              />
+            {/if}
           </div>
-        {/if}
-        <PoolGlance
-          {dots}
-          what={fromReports ? `Read pairs per sample${hasFiltered ? ` (${point})` : ''}` : 'Reads passing QC per sample'}
-          unit={fromReports ? 'pairs' : 'reads'}
-          missing={members.length - dots.length}
-          {href}
-        />
+          {#if dots.length}
+            <ReadsPerSample {dots} median={g.median} label="{fromReports ? 'Read pairs' : 'Reads passing QC'} per sample, log scale" {href} />
+          {:else}
+            <p class="text-sm text-gray-500">No read counts yet.</p>
+          {/if}
+        </Card>
       {/if}
 
       {#if spike}
@@ -201,7 +244,7 @@
       {/if}
 
       {#if members}
-        <Card title="FastQC ({members.length})" bodyClass="">
+        <Card title="Samples" bodyClass="">
           {#snippet actions()}
             <SegmentedControl
               label="Mates"
@@ -216,10 +259,7 @@
           {/snippet}
           <SampleTable {rows} {view} {amplicon} {href} />
         </Card>
-        <div class="rounded-lg border border-dashed border-gray-300 px-4 py-3 text-xs text-gray-500 sm:px-6">
-          <p class="font-medium text-gray-600">No data yet</p>
-          <p class="mt-0.5">{NO_DATA.join(' · ')}. Needs the QC report job extended.</p>
-        </div>
+        <p class="text-xs text-gray-500">No data yet: {NO_DATA.join(' · ')}.</p>
       {:else if perSampleNote}
         <p class="text-xs text-gray-500">{perSampleNote}</p>
       {/if}

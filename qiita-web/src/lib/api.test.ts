@@ -308,6 +308,7 @@ describe('each helper fills its path from its arguments', () => {
     ['bulkImportBiosamples', () => api.bulkImportBiosamples(3, []), 'POST', '/study/3/biosample/bulk'],
     ['biosampleIdxs', () => api.biosampleIdxs(3), 'GET', '/study/3/biosample/list-idxs'],
     ['studyBiosample', () => api.studyBiosample(3, 44), 'GET', '/study/3/biosample/44'],
+    ['biosample', () => api.biosample(44), 'GET', '/biosample/44'],
     ['ticket', () => api.ticket(12), 'GET', '/work-ticket/12'],
     ['runWorkTicket', () => api.runWorkTicket(12), 'POST', '/work-ticket/12/run'],
     ['submitWorkTicket', () => api.submitWorkTicket({} as never), 'POST', '/work-ticket'],

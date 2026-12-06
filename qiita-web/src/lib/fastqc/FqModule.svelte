@@ -3,9 +3,16 @@
   import FqPlot, { type Frame } from './FqPlot.svelte';
   import { CAT, INK, path } from '$lib/chart';
   import { compact } from '$lib/runs';
-  import { LIMITS, gcFit, lengthSlots, type ClientMod, type MateQc, type Point } from './report';
+  import { LIMITS, gcFit, gcVsPool, lengthSlots, type ClientMod, type GcRefs, type MateQc, type Point } from './report';
 
-  let { id, rep, item, biosample, point }: { id: ClientMod; rep: MateQc; item: string; biosample: string | null; point: Point } = $props();
+  let {
+    id,
+    rep,
+    item,
+    tube,
+    point,
+    refs
+  }: { id: ClientMod; rep: MateQc; item: string; tube: string | null; point: Point; refs: GcRefs | null } = $props();
 
   const fmt = (n: number) => n.toLocaleString('en');
   const pct = (f: number | null, d = 1) => (f == null ? '—' : `${(f * 100).toFixed(d)}%`);
@@ -21,13 +28,15 @@
     const lo = Math.min(10, ...q.keys()), hi = Math.max(41, ...q.keys());
     return Array.from({ length: hi - lo + 1 }, (_, i) => ({ q: lo + i, c: q.get(lo + i) ?? 0 }));
   });
-  const fit = $derived(id === 'gc' ? gcFit(rep.gcHist) : null);
+  // An amplicon pool's sample against the pool's GC; any other against FastQC's normal.
+  const vsPool = $derived(id === 'gc' && refs?.[rep.mate] ? gcVsPool(rep.gcHist, refs[rep.mate]!) : null);
+  const fit = $derived(id === 'gc' && !refs ? gcFit(rep.gcHist) : null);
   const lens = $derived(id === 'len' ? lengthSlots(rep.length) : []);
   const lenLabel = (s: { lo: number; hi: number }) => (s.lo === s.hi ? `${s.lo}` : `${s.lo}-${s.hi}`);
 
   const basic = $derived([
-    ['Sample', item],
-    ['BioSample', biosample ?? '—'],
+    ['Tube', tube ?? '—'],
+    ['FASTQ name', item],
     ['Mate', `R${rep.mate}`],
     ['Reads', point === 'raw' ? 'Raw' : 'Filtered'],
     ['Total Sequences', fmt(rep.reads)],
@@ -83,6 +92,23 @@
     {/snippet}
   </FqPlot>
   <p class="mt-1 text-xs text-gray-500">Dashed: warn at Q{LIMITS.quality.warn}, fail at Q{LIMITS.quality.fail} (most common mean quality).</p>
+{:else if id === 'gc' && vsPool}
+  {@const g = vsPool}
+  {@render legend([{ label: 'This sample', color: CAT[0] }, { label: 'Pool', color: INK.mark, dash: true }])}
+  <FqPlot n={101} xLabel={(i) => `${i}`} xTitle="Mean GC content (%)" y1={roundUp(Math.max(...g.observed, ...g.reference))} yFmt={compact} label="GC distribution against the pool's">
+    {#snippet marks(f)}
+      <rect x={f.x(g.lo) - f.bw / 2} width={f.x(g.hi) - f.x(g.lo) + f.bw} y={f.top} height={f.bottom - f.top} fill={CAT[0]} fill-opacity="0.07" />
+      <path d={line(f, g.reference)} fill="none" stroke={INK.mark} stroke-width="2" stroke-dasharray="5 3" />
+      <path d={line(f, g.observed)} fill="none" stroke={CAT[0]} stroke-width="2" stroke-linejoin="round" />
+    {/snippet}
+    {#snippet tip(i)}
+      <div class="text-gray-900">{i}% GC</div>
+      <div class="text-gray-500 tabular-nums">{fmt(g.observed[i])} reads · pool {fmt(Math.round(g.reference[i]))}</div>
+    {/snippet}
+  </FqPlot>
+  <p class="mt-1 text-xs text-gray-500">
+    <span class="font-medium text-gray-900 tabular-nums">{g.deviation.toFixed(1)}%</span> of reads outside the pool's {g.lo}–{g.hi}% (shaded). Warn over {LIMITS.gc.warn}%, fail over {LIMITS.gc.fail}%.
+  </p>
 {:else if id === 'gc' && fit}
   {@const g = fit}
   {@render legend([{ label: 'Observed', color: CAT[0] }, { label: 'Theoretical', color: INK.mark, dash: true }])}

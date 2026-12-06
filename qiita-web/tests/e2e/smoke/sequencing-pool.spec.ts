@@ -14,39 +14,38 @@ import type { FakeApi } from "../api";
 import { smokePage } from "../smoke";
 
 /** Pool 1 as an amplicon pool with QC reports: a good sample, one whose R2 quality is
- *  low, one with no reads, one with no report, and a blank. */
+ *  low, one with no reads, one with no report, one whose GC is unlike the pool's (a
+ *  mixed well), and a blank with sample-level reads. Each sample's tube is 03630000
+ *  and its sequenced_sample_idx. */
 function qcPool(api: FakeApi) {
   sequencingLab(api);
+  const item = (n: number, id: string, o: Parameters<typeof poolSample>[0] = {}) =>
+    poolSample({
+      sequenced_sample_idx: n,
+      prep_sample_idx: n,
+      biosample_idx: n,
+      sequenced_pool_item_id: id,
+      ...o,
+    });
   const items = [
-    poolSample({
-      sequenced_sample_idx: 1,
-      sequenced_pool_item_id: "S1",
-      biosample_accession: "SAMEA1000001",
-    }),
-    poolSample({
-      sequenced_sample_idx: 2,
-      sequenced_pool_item_id: "S2",
-      biosample_accession: "SAMEA1000002",
-    }),
-    poolSample({
-      sequenced_sample_idx: 3,
-      sequenced_pool_item_id: "S3",
+    item(1, "S1"),
+    item(2, "S2"),
+    item(3, "S3", {
       raw_read_count_r1r2: 0,
       biological_read_count_r1r2: 0,
       quality_filtered_read_count_r1r2: 0,
     }),
-    poolSample({ sequenced_sample_idx: 4, sequenced_pool_item_id: "S4" }),
-    poolSample({
-      sequenced_sample_idx: 5,
-      sequenced_pool_item_id: "B1",
-      host_filter: { outcome: "control", reason: "a control" },
-    }),
+    item(4, "S4"),
+    item(5, "B1", { host_filter: { outcome: "control", reason: "a control" } }),
+    item(6, "S5"),
   ];
+  const mixed = qcMate({ gc: { "30": 20_000, "70": 20_000 } });
   const docs: Record<string, unknown> = {
     S1: qcDoc(),
     S2: qcDoc(qcMate({ reads: 30_000 }), qcMate({ reads: 30_000, q: 18 })),
     S3: qcDoc(null, null),
     B1: qcDoc(qcMate({ reads: 9000 }), qcMate({ reads: 9000 })),
+    S5: qcDoc(mixed, mixed),
   };
   api
     .on(
@@ -63,8 +62,8 @@ function qcPool(api: FakeApi) {
       "get",
       "/api/v1/sequencing-run/{sequencing_run_idx}/sequenced-pool/{sequenced_pool_idx}/qc-report",
       qcReport({
-        sample_count: 5,
-        samples_with_qc_report: 4,
+        sample_count: items.length,
+        samples_with_qc_report: 5,
         samples: items.map((x) => ({
           prep_sample_idx: x.prep_sample_idx,
           sequenced_pool_item_id: x.sequenced_pool_item_id,
@@ -91,32 +90,35 @@ smokePage("sequencing pool", {
         page.getByRole("heading", { name: "Pool #1" }),
       ).toBeVisible();
       await expect(page.getByText("plate_1_preflight.tsv")).toBeVisible();
-      await expect(page.getByText("+ 1 blanks")).toBeVisible();
+      await expect(page.getByTestId("pool-summary")).toContainText(
+        "4 samples · 1 blanks",
+      );
       await expect(
-        page.getByRole("heading", { name: "FastQC (5)" }),
+        page.getByRole("heading", { name: "Samples" }),
       ).toBeVisible();
     },
   },
 });
 
-test("sequencing pool: the samples worth a look, worst first, and a report from the table", async ({
+test("sequencing pool: the samples that need a look, worst first, by tube, and a report from the table", async ({
   page,
   api,
 }) => {
   qcPool(api);
   await page.goto("/sequencing/pool/1/1");
-  const look = page
-    .getByRole("heading", { name: /Worth a look/ })
-    .locator('xpath=ancestor::div[contains(@class,"rounded-lg")][1]');
-  await expect(look.getByText("No reads")).toBeVisible();
-  await expect(look.getByText("High blank")).toBeVisible();
-  // The table puts no reads first, then S2's failing R2.
+  // Depth problems first, then the failing calls; the good sample and the one with
+  // no report wait under All.
   const rows = page.getByRole("row");
-  await expect(rows.nth(1)).toContainText("S3");
-  await expect(rows.nth(2)).toContainText("S2");
+  await expect(page.getByRole("button", { name: "Needs a look (4)" })).toBeVisible();
+  await expect(rows.nth(1)).toContainText("0363000003");
+  await expect(rows.nth(1)).toContainText("No reads");
+  await expect(rows.nth(2)).toContainText("High blank");
+  await expect(page.getByRole("cell", { name: /0363000001/ })).toHaveCount(0);
+  await page.getByRole("button", { name: "All (6)" }).click();
   await expect(rows.last()).toContainText("No report");
-  await page.getByRole("link", { name: "S2", exact: true }).click();
+  await page.getByRole("link", { name: "0363000002", exact: true }).click();
   await expect(page).toHaveURL(/\?sample=S2$/);
+  await expect(page.getByRole("heading", { name: "0363000002 · S2" })).toBeVisible();
   // It opens on the worst call: R2's per sequence quality.
   await expect(
     page.getByRole("heading", { name: "Per sequence quality scores" }),
@@ -127,7 +129,22 @@ test("sequencing pool: the samples worth a look, worst first, and a report from 
   await expectFitsViewport(page);
   await expectAccessible(page);
   await page.goBack();
-  await expect(page.getByRole("heading", { name: "FastQC (5)" })).toBeVisible();
+  await expect(page.getByRole("heading", { name: "Samples" })).toBeVisible();
+});
+
+test("sequencing pool: a dot in the reads plot opens its sample", async ({
+  page,
+  api,
+}, info) => {
+  test.skip(!!info.project.use.isMobile, "a phone opens samples from the table");
+  qcPool(api);
+  await page.goto("/sequencing/pool/1/1");
+  await page
+    .getByRole("group", { name: /per sample/ })
+    .getByRole("link", { name: /^0363000005 \(blank\)/ })
+    .click();
+  await expect(page).toHaveURL(/\?sample=B1$/);
+  await expect(page.getByText(/^High blank: 9,000 pairs/)).toBeVisible();
 });
 
 test("sequencing pool: a report shows the modules without data, grayed", async ({
@@ -151,17 +168,22 @@ test("sequencing pool: a report shows the modules without data, grayed", async (
   await expectFitsViewport(page);
 });
 
-test("sequencing pool: GC on an amplicon pool is expected, not counted", async ({
+test("sequencing pool: GC on an amplicon pool is judged against the pool's", async ({
   page,
   api,
 }) => {
   qcPool(api);
   await page.goto("/sequencing/pool/1/1");
-  await expect(page.getByText("Expected for amplicons")).toBeVisible();
-  await page.goto("/sequencing/pool/1/1?sample=S1");
+  await expect(page.getByText("Seq GC vs pool")).toBeVisible();
+  // The mixed well fails; the samples like the pool's pass.
+  await page.goto("/sequencing/pool/1/1?sample=S5");
   await expect(
-    page.getByRole("heading", { name: "Basic Statistics" }),
+    page.getByRole("heading", { name: "Per sequence GC content" }),
   ).toBeVisible();
+  await expect(
+    page.getByText(/100\.0% of reads outside the pool's 48–56%/),
+  ).toBeVisible();
+  await expectAccessible(page);
 });
 
 test("sequencing pool: a sample not in the pool says so", async ({

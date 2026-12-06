@@ -175,6 +175,33 @@ export const qcDoc = (r1: ReturnType<typeof qcMate> | null = qcMate(), r2: Retur
   mates: { r1, r2 }
 });
 
+/** A biosample whose tube barcode is 03630000 + its idx. */
+export const biosample = (o: Partial<S['BiosampleResponse']> = {}): S['BiosampleResponse'] => {
+  const idx = o.biosample_idx ?? 1;
+  return {
+    biosample_idx: idx,
+    export_entity_id: `QB${idx}`,
+    owner_idx: 1,
+    metadata_checklist: null,
+    biosample_accession: null,
+    ena_sample_accession: null,
+    matrix_tube_id: `03630000${String(idx).padStart(2, '0')}`,
+    last_submission_at: null,
+    submission_error: null,
+    last_metadata_change_at: null,
+    created_by_idx: 1,
+    created_at: '2026-10-01T09:00:00Z',
+    updated_at: '2026-10-01T09:00:00Z',
+    retired: false,
+    retired_by_idx: null,
+    retired_at: null,
+    retire_reason: null,
+    global_metadata: {},
+    caller_system_role: 'system_admin',
+    ...o
+  };
+};
+
 export const sequencedSample = (o: Partial<S['SequencedSampleResponse']> = {}): S['SequencedSampleResponse'] => ({
   raw_read_count_r1r2: null,
   biological_read_count_r1r2: null,
@@ -295,5 +322,6 @@ export function sequencingLab(api: FakeApi) {
       truncated: false,
       caller_system_role: 'system_admin' as const
     }))
+    .on('get', '/api/v1/biosample/{biosample_idx}', ({ params }) => biosample({ biosample_idx: Number(params.biosample_idx) }))
     .on('get', '/api/v1/mask-definition', ({ query }) => ({ masks: [], count: 0, sequenced_pool_idx: Number(query.get('sequenced_pool_idx')) }));
 }

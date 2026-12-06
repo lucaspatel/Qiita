@@ -176,8 +176,8 @@ export function parseReport(v: unknown): QcReport {
 
 // ---- Module calls ----------------------------------------------------------------
 
-/** One module's verdict on one mate. `expected`: the library type always trips it
- *  (GC on an amplicon), so it is drawn faint and doesn't rank the sample. */
+/** One module's verdict on one mate. `expected`: a blank's GC against an amplicon
+ *  pool's, which is bound to differ, so it is drawn faint and doesn't rank the sample. */
 export type Call = { sev: Sev; expected?: boolean };
 
 /** FastQC's limits.txt defaults. */
@@ -208,6 +208,13 @@ export function qualityCall(m: MateQc): Call | null {
   };
 }
 
+/** Reads at each GC percent, 0–100. */
+function gcBins(bins: Bins): number[] {
+  const d = new Array<number>(101).fill(0);
+  for (const [x, c] of bins) if (x >= 0 && x <= 100) d[x] += c;
+  return d;
+}
+
 export type GcFit = {
   /** Reads at each GC percent, 0–100. */
   observed: number[];
@@ -223,8 +230,7 @@ export type GcFit = {
  *  the bins within 10% of the peak, unless that run reaches either end), with the
  *  distribution's spread about it. */
 export function gcFit(bins: Bins): GcFit | null {
-  const d = new Array<number>(101).fill(0);
-  for (const [x, c] of bins) if (x >= 0 && x <= 100) d[x] += c;
+  const d = gcBins(bins);
   const total = d.reduce((a, b) => a + b, 0);
   if (!total) return null;
   let first = 0;
@@ -273,18 +279,107 @@ export function gcFit(bins: Bins): GcFit | null {
   return { observed: d, theoretical, mode, sd, deviation };
 }
 
-/** Per sequence GC content: warn when the reads stray from the normal by more than
- *  15% of reads, fail past 30%. */
-export function gcCall(m: MateQc, amplicon: boolean): Call | null {
-  const fit = gcFit(m.gcHist);
-  if (!fit) return null;
-  const sev: Sev =
-    fit.deviation > LIMITS.gc.fail
-      ? "fail"
-      : fit.deviation > LIMITS.gc.warn
-        ? "warn"
-        : "pass";
-  return amplicon && sev !== "pass" ? { sev, expected: true } : { sev };
+/** An amplicon pool's typical GC for one mate: its samples' share of reads at each GC
+ *  percent, averaged, and the range most reads fall in. */
+export type GcRef = { profile: number[]; lo: number; hi: number };
+/** Per mate. */
+export type GcRefs = Partial<Record<1 | 2, GcRef>>;
+
+/** The range is the samples' median 1st and 99th GC percentiles, widened by this many
+ *  points each side. Medians, so one contaminated well doesn't widen it. */
+export const GC_MARGIN = 2;
+
+/** The GC percent at or below which `q` of the reads fall. */
+function gcPercentile(d: number[], q: number): number {
+  const total = d.reduce((a, b) => a + b, 0);
+  let seen = 0;
+  for (let i = 0; i < d.length; i++) if ((seen += d[i]) >= q * total) return i;
+  return 100;
+}
+
+/** An amplicon's GC is a few spikes, one per abundant amplicon, so FastQC's normal
+ *  fails every sample; this is what each is judged against instead. Blanks are left
+ *  out. */
+export function poolGcRefs(
+  samples: { blank: boolean; report: QcReport | null }[],
+): GcRefs {
+  const refs: GcRefs = {};
+  for (const mate of [1, 2] as const) {
+    const hists = samples.flatMap((s) => {
+      const m = s.blank ? null : mate === 1 ? s.report?.r1 : s.report?.r2;
+      const d = m ? gcBins(m.gcHist) : null;
+      const total = d ? d.reduce((a, b) => a + b, 0) : 0;
+      return d && total ? [d.map((c) => c / total)] : [];
+    });
+    if (!hists.length) continue;
+    refs[mate] = {
+      profile: hists[0].map(
+        (_, i) => hists.reduce((a, h) => a + h[i], 0) / hists.length,
+      ),
+      lo: Math.max(
+        0,
+        median(hists.map((h) => gcPercentile(h, 0.01)))! - GC_MARGIN,
+      ),
+      hi: Math.min(
+        100,
+        median(hists.map((h) => gcPercentile(h, 0.99)))! + GC_MARGIN,
+      ),
+    };
+  }
+  return refs;
+}
+
+export type GcVsPool = {
+  observed: number[];
+  /** The pool's profile, scaled to this sample's reads. */
+  reference: number[];
+  lo: number;
+  hi: number;
+  /** Reads outside the pool's range, as a percent of reads. */
+  deviation: number;
+};
+
+export function gcVsPool(bins: Bins, ref: GcRef): GcVsPool | null {
+  const d = gcBins(bins);
+  const total = d.reduce((a, b) => a + b, 0);
+  if (!total) return null;
+  const outside = d.reduce(
+    (a, c, i) => a + (i < ref.lo || i > ref.hi ? c : 0),
+    0,
+  );
+  return {
+    observed: d,
+    reference: ref.profile.map((f) => f * total),
+    lo: ref.lo,
+    hi: ref.hi,
+    deviation: (outside / total) * 100,
+  };
+}
+
+const gcSev = (deviation: number): Sev =>
+  deviation > LIMITS.gc.fail
+    ? "fail"
+    : deviation > LIMITS.gc.warn
+      ? "warn"
+      : "pass";
+
+/** Per sequence GC content: warn when over 15% of reads stray, fail past 30%. They
+ *  stray from FastQC's normal or, given an amplicon pool's `refs`, from the pool's
+ *  range, against which a blank is expected to differ. */
+export function gcCall(
+  m: MateQc,
+  refs: GcRefs | null,
+  blank = false,
+): Call | null {
+  if (!refs) {
+    const fit = gcFit(m.gcHist);
+    return fit ? { sev: gcSev(fit.deviation) } : null;
+  }
+  const ref = refs[m.mate];
+  const v = ref ? gcVsPool(m.gcHist, ref) : null;
+  if (!v) return null;
+  const sev = gcSev(v.deviation);
+  return blank && sev !== "pass" ? { sev, expected: true } : { sev };
 }
 
 /** Sequence Length Distribution: warn when the reads differ in length, fail when any
@@ -331,12 +426,17 @@ export function lengthSlots(
 
 export type MateCalls = Record<ClientMod, Call | null>;
 
-/** Every module the report answers, for one mate. Basic Statistics always passes. */
-export function mateCalls(m: MateQc, amplicon: boolean): MateCalls {
+/** Every module the report answers, for one mate. Basic Statistics always passes.
+ *  `refs`: an amplicon pool's GC (see `gcCall`). */
+export function mateCalls(
+  m: MateQc,
+  refs: GcRefs | null,
+  blank = false,
+): MateCalls {
   return {
     basic: { sev: "pass" },
     psq: qualityCall(m),
-    gc: gcCall(m, amplicon),
+    gc: gcCall(m, refs, blank),
     len: lengthCall(m),
   };
 }
@@ -370,11 +470,12 @@ export const matesOf = (rep: QcReport, view: View): MateQc[] =>
 /** Each module's call over the mates shown: the worse mate's, under R1+R2. */
 export function mergeCalls(
   mates: MateQc[],
-  amplicon: boolean,
+  refs: GcRefs | null,
+  blank = false,
 ): Record<ClientMod, Cell | null> {
   const per = mates.map((m) => ({
     mate: m.mate,
-    calls: mateCalls(m, amplicon),
+    calls: mateCalls(m, refs, blank),
   }));
   return Object.fromEntries(
     CLIENT_MODS.map((id) => [
@@ -403,11 +504,113 @@ export function combine(mates: MateQc[]): {
   return { gc: avg((m) => m.gc), meanQuality: avg((m) => m.meanQuality) };
 }
 
-/** One pool member, with what the page knows of it. */
-export type PoolSample = {
-  item: string;
-  biosample: string | null;
+// ---- Depth -------------------------------------------------------------------------
+
+export const median = (v: number[]) => {
+  const s = [...v].sort((a, b) => a - b);
+  if (!s.length) return null;
+  const m = s.length >> 1;
+  return s.length % 2 ? s[m] : (s[m - 1] + s[m]) / 2;
+};
+
+/** A sample under this share of the samples' median is low; a blank over it is high. */
+export const LOOK_SHARE = 0.1;
+
+/** What the bench acts on: no reads, none passing QC, too few (a top-up), or a blank
+ *  with sample-level reads. */
+export type Depth = "none" | "nopass" | "low" | "blank";
+export const DEPTH: Record<Depth, { label: string; hint: string; w: number }> =
+  {
+    none: { label: "No reads", hint: "No reads", w: 40 },
+    nopass: { label: "None pass QC", hint: "Reads, but none pass QC", w: 30 },
+    low: {
+      label: "Low",
+      hint: `Under ${LOOK_SHARE * 100}% of the samples’ median`,
+      w: 20,
+    },
+    blank: {
+      label: "High blank",
+      hint: `A blank over ${LOOK_SHARE * 100}% of the samples’ median`,
+      w: 20,
+    },
+  };
+
+/** `reads`: the count shown for the sample; `passingQc`: the roster's reads passing
+ *  QC, where counted. */
+export type Counted = {
   blank: boolean;
+  reads: number | null;
+  passingQc?: number | null;
+};
+
+export function depthOf(s: Counted, med: number | null): Depth | null {
+  if (s.reads == null) return null;
+  if (s.blank)
+    return med != null && s.reads > LOOK_SHARE * med ? "blank" : null;
+  if (s.reads === 0) return "none";
+  if (s.passingQc === 0) return "nopass";
+  return med != null && s.reads < LOOK_SHARE * med ? "low" : null;
+}
+
+/** One sample in the reads plot. `look`: flagged, so a keyboard stop. */
+export type Dot = {
+  item: string;
+  label: string;
+  blank: boolean;
+  reads: number;
+  look?: boolean;
+};
+
+/** The samples' median reads, counting those with none. */
+export const sampleMedian = (all: Counted[]) =>
+  median(all.flatMap((s) => (!s.blank && s.reads != null ? [s.reads] : [])));
+
+/** The pool in one line: sample and blank counts, the samples' median reads, and the
+ *  blanks' median as a share of it. */
+export function glance(all: Counted[]) {
+  const counted = all.filter((s) => s.reads != null);
+  const blanks = counted.filter((s) => s.blank).map((s) => s.reads!);
+  const med = sampleMedian(all);
+  const blankMed = median(blanks);
+  return {
+    samples: counted.length - blanks.length,
+    blanks: blanks.length,
+    median: med,
+    blankShare: med && blankMed != null ? blankMed / med : null,
+    uncounted: all.length - counted.length,
+  };
+}
+
+/** A pool's depth problems in a few words, worst first ("2 no reads · 1 high blank"),
+ *  or "OK". */
+export function depthSummary(all: Counted[]): string {
+  const med = sampleMedian(all);
+  const n = new Map<Depth, number>();
+  for (const s of all) {
+    const d = depthOf(s, med);
+    if (d) n.set(d, (n.get(d) ?? 0) + 1);
+  }
+  const words: Record<Depth, string> = {
+    none: "no reads",
+    nopass: "none pass QC",
+    low: "low",
+    blank: "high blank",
+  };
+  const parts = (Object.keys(DEPTH) as Depth[]).flatMap((d) => {
+    const k = n.get(d) ?? 0;
+    return k ? [`${k} ${words[d]}${d === "blank" && k > 1 ? "s" : ""}`] : [];
+  });
+  if (parts.length) return parts.join(" · ");
+  return all.some((s) => s.reads != null) ? "OK" : "No counts yet";
+}
+
+// ---- The table ---------------------------------------------------------------------
+
+/** One pool member, with what the page knows of it. */
+export type PoolSample = Counted & {
+  item: string;
+  /** The biosample's matrix tube barcode, once loaded. */
+  tube?: string | null;
   /** The report at the point shown; null when none is stored. */
   report: QcReport | null;
   /** Why a stored report could not be read. */
@@ -416,42 +619,38 @@ export type PoolSample = {
 
 export type Row = PoolSample & {
   cells: Record<ClientMod, Cell | null> | null;
+  depth: Depth | null;
+  /** A depth problem or a module's warn or fail: what the bench should look at. */
+  look: boolean;
   score: number;
-  reads: number | null;
   gc: number | null;
   meanQuality: number | null;
 };
 
-/** The table's rows, worst first: no reads, then by summed call weight, then fewest
- *  reads; samples without a report last. */
+/** The table's rows, worst first: depth problems, then by summed call weight, then
+ *  fewest reads; samples with neither a report nor a count last. `refs`: an amplicon
+ *  pool's GC (see `gcCall`). */
 export function buildRows(
   samples: PoolSample[],
   view: View,
-  amplicon: boolean,
+  refs: GcRefs | null,
 ): Row[] {
+  const med = sampleMedian(samples);
   return samples
     .map((s): Row => {
-      if (!s.report)
-        return {
-          ...s,
-          cells: null,
-          score: -1,
-          reads: null,
-          gc: null,
-          meanQuality: null,
-        };
-      const mates = matesOf(s.report, view);
-      const cells = mates.length ? mergeCalls(mates, amplicon) : null;
+      const depth = depthOf(s, med);
+      const mates = s.report ? matesOf(s.report, view) : [];
+      const cells = mates.length ? mergeCalls(mates, refs, s.blank) : null;
+      const calls = cells
+        ? CLIENT_MODS.reduce((a, id) => a + weight(cells[id]), 0)
+        : 0;
       return {
         ...s,
         cells,
+        depth,
+        look: !!depth || calls > 0,
         score:
-          s.report.readPairs === 0
-            ? 100
-            : cells
-              ? CLIENT_MODS.reduce((a, id) => a + weight(cells[id]), 0)
-              : 0,
-        reads: s.report.readPairs,
+          !s.report && !depth ? -1 : (depth ? DEPTH[depth].w : 0) + calls,
         ...combine(mates),
       };
     })
@@ -467,7 +666,8 @@ export function buildRows(
 export function firstLook(
   rep: QcReport,
   view: View,
-  amplicon: boolean,
+  refs: GcRefs | null,
+  blank = false,
 ): { mate: 1 | 2; mod: ClientMod } {
   const mates = matesOf(rep, view);
   let best: { mate: 1 | 2; mod: ClientMod; w: number } = {
@@ -476,15 +676,13 @@ export function firstLook(
     w: 0,
   };
   for (const m of mates) {
-    const calls = mateCalls(m, amplicon);
+    const calls = mateCalls(m, refs, blank);
     for (const id of CLIENT_MODS)
       if (weight(calls[id]) > best.w)
         best = { mate: m.mate, mod: id, w: weight(calls[id]) };
   }
   return { mate: best.mate, mod: best.mod };
 }
-
-// ---- The pool at a glance ------------------------------------------------------------
 
 /** A control, by the pool roster's host-filter resolution (a negative or positive
  *  control's sample type, or its "control sample" host marker), or BLANK in the
@@ -495,64 +693,3 @@ export const isBlank = (s: {
 }) =>
   s.host_filter?.outcome === "control" ||
   /(^|[^a-z])blank/i.test(s.sequenced_pool_item_id);
-
-export const median = (v: number[]) => {
-  const s = [...v].sort((a, b) => a - b);
-  if (!s.length) return null;
-  const m = s.length >> 1;
-  return s.length % 2 ? s[m] : (s[m - 1] + s[m]) / 2;
-};
-
-/** A sample under this share of the samples' median is low; a blank over it is high. */
-export const LOOK_SHARE = 0.1;
-
-/** `passingQc`: the roster's reads passing QC, where counted. */
-export type Dot = {
-  item: string;
-  blank: boolean;
-  reads: number;
-  passingQc?: number | null;
-};
-export type Look = Dot & {
-  why: "No reads" | "Low reads" | "High blank" | "None pass QC";
-};
-
-export function glance(dots: Dot[]) {
-  const bio = dots.filter((d) => !d.blank);
-  const blanks = dots.filter((d) => d.blank);
-  const med = median(bio.map((d) => d.reads));
-  const blankMed = median(blanks.map((d) => d.reads));
-  const cut = med == null ? null : LOOK_SHARE * med;
-  const look: Look[] =
-    cut == null
-      ? []
-      : [
-          ...blanks
-            .filter((d) => d.reads > cut)
-            .sort((a, b) => b.reads - a.reads)
-            .map((d): Look => ({ ...d, why: "High blank" })),
-          ...bio
-            .filter((d) => d.reads < cut)
-            .sort((a, b) => a.reads - b.reads)
-            .map((d): Look => ({
-              ...d,
-              why: d.reads ? "Low reads" : "No reads",
-            })),
-        ];
-  // Reads that all failed QC, which a raw count doesn't show.
-  for (const d of bio)
-    if (
-      d.passingQc === 0 &&
-      d.reads > 0 &&
-      !look.some((l) => l.item === d.item)
-    )
-      look.push({ ...d, why: "None pass QC" });
-  return {
-    samples: bio.length,
-    blanks: blanks.length,
-    median: med,
-    /** The blanks' median as a share of the samples'. */
-    blankShare: med && blankMed != null ? blankMed / med : null,
-    look,
-  };
-}

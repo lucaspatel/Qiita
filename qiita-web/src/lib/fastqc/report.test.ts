@@ -2,9 +2,12 @@ import { describe, expect, it } from "vitest";
 import {
   buildRows,
   combine,
+  depthOf,
+  depthSummary,
   firstLook,
   gcCall,
   gcFit,
+  gcVsPool,
   glance,
   isBlank,
   lengthCall,
@@ -12,8 +15,10 @@ import {
   mergeCalls,
   parseHistogram,
   parseReport,
+  poolGcRefs,
   qualityCall,
   qualityMode,
+  sampleMedian,
   worse,
   type MateQc,
   type PoolSample,
@@ -166,7 +171,7 @@ describe("per sequence GC", () => {
     expect(fit.mode).toBe(50);
   });
   it("passes a normal, warns past 15% off, fails past 30%", () => {
-    expect(gcCall(mate({ gc_histogram: bell(50, 6, 10_000) }), false)).toEqual({
+    expect(gcCall(mate({ gc_histogram: bell(50, 6, 10_000) }), null)).toEqual({
       sev: "pass",
     });
     // Two peaks: far from one normal.
@@ -175,17 +180,71 @@ describe("per sequence GC", () => {
         Object.entries(bell(65, 3, 5000)),
       ),
     );
-    expect(gcCall(mate({ gc_histogram: two }), false)?.sev).toBe("fail");
+    expect(gcCall(mate({ gc_histogram: two }), null)?.sev).toBe("fail");
   });
-  it("marks a flag on an amplicon library as expected, and a pass as a plain pass", () => {
-    const one = { "55": 1000 };
-    const two = { "52": 600, "58": 400 };
-    expect(gcCall(mate({ gc_histogram: two }), true)).toEqual({
+});
+
+describe("per sequence GC against an amplicon pool", () => {
+  // Amplicon samples: a few spikes each, between 50% and 56%, none fitting a normal.
+  const spiky = (peaks: [number, number][]) =>
+    Object.fromEntries(peaks.map(([g, c]) => [String(g), c]));
+  const amp = [
+    spiky([[50, 300], [53, 500], [56, 200]]),
+    spiky([[51, 700], [55, 300]]),
+    spiky([[52, 400], [54, 400], [56, 200]]),
+    spiky([[50, 100], [53, 900]]),
+  ];
+  const sample = (gc: Record<string, number>, blank = false) => ({
+    blank,
+    report: parseReport(
+      reportJson(mateJson({ gc_histogram: gc }), mateJson({ gc_histogram: gc })),
+    ),
+  });
+  // Half the reads at 40% and half at 64%: a mixed well.
+  const mixed = { ...bell(40, 3, 500), ...bell(64, 3, 500) };
+  const pool = [
+    ...amp.map((g) => sample(g)),
+    sample(mixed),
+    sample(bell(50, 7, 1000), true),
+  ];
+  const refs = poolGcRefs(pool);
+
+  it("takes the range from the samples' median percentiles, ignoring the odd one and blanks", () => {
+    expect(refs[1]).toMatchObject({ lo: 48, hi: 58 });
+    expect(refs[2]).toMatchObject({ lo: 48, hi: 58 });
+    // The profile is each sample's share, averaged: it sums to one.
+    expect(refs[1]!.profile.reduce((a, b) => a + b, 0)).toBeCloseTo(1);
+  });
+  it("passes spiky amplicon samples that FastQC's normal fails", () => {
+    for (const g of amp) {
+      expect(gcCall(mate({ gc_histogram: g }), null)?.sev).toBe("fail");
+      expect(gcCall(mate({ gc_histogram: g }), refs)).toEqual({ sev: "pass" });
+    }
+  });
+  it("fails a mixed well, warns past 15% of reads outside, fails past 30%", () => {
+    expect(gcCall(mate({ gc_histogram: mixed }), refs)?.sev).toBe("fail");
+    const some = { "53": 800, "70": 200 };
+    expect(gcVsPool(parseHistogram(some, "h"), refs[1]!)?.deviation).toBe(20);
+    expect(gcCall(mate({ gc_histogram: some }), refs)?.sev).toBe("warn");
+  });
+  it("scales the pool's profile to the sample's reads", () => {
+    const v = gcVsPool(parseHistogram({ "53": 2000 }, "h"), refs[1]!)!;
+    expect(v.reference.reduce((a, b) => a + b, 0)).toBeCloseTo(2000);
+    expect(v.deviation).toBe(0);
+  });
+  it("expects a blank to differ, so it doesn't count", () => {
+    expect(gcCall(mate({ gc_histogram: mixed }), refs, true)).toEqual({
       sev: "fail",
       expected: true,
     });
-    expect(gcCall(mate({ gc_histogram: one }), true)).toEqual({ sev: "pass" });
   });
+  it("has no reference without a sample with reads", () => {
+    expect(poolGcRefs([sample(bell(50, 7, 1000), true)])).toEqual({});
+    expect(gcCall(mate({ gc_histogram: amp[0] }), {})).toBeNull();
+  });
+});
+
+describe("per sequence GC, edge cases", () => {
   it("fits every read at one GC as a spike, with no deviation", () => {
     expect(gcFit([[55, 1000]])).toMatchObject({
       mode: 55,
@@ -257,7 +316,7 @@ describe("R1+R2", () => {
   it("merges each module over the mates", () => {
     const r1 = mate({ quality_histogram: { "36": 10 } }, 1);
     const r2 = mate({ quality_histogram: { "24": 10 } }, 2);
-    const cells = mergeCalls([r1, r2], false);
+    const cells = mergeCalls([r1, r2], null);
     expect(cells.psq).toEqual({ sev: "warn", mate: 2 });
     expect(cells.basic).toEqual({ sev: "pass", mate: 1 });
   });
@@ -274,13 +333,16 @@ describe("ranking a pool", () => {
     item: string,
     rep: unknown,
     o: Partial<PoolSample> = {},
-  ): PoolSample => ({
-    item,
-    biosample: null,
-    blank: false,
-    report: rep ? parseReport(rep) : null,
-    ...o,
-  });
+  ): PoolSample => {
+    const report = rep ? parseReport(rep) : null;
+    return {
+      item,
+      blank: false,
+      reads: report?.readPairs ?? null,
+      report,
+      ...o,
+    };
+  };
   const good = reportJson();
   const lowQ = reportJson(mateJson({ quality_histogram: { "18": 10 } }));
   const r2Bad = reportJson(
@@ -299,31 +361,46 @@ describe("ranking a pool", () => {
     s("3", null),
     s("4", empty),
     s("5", r2Bad),
+    s("6", good, { reads: 50 }),
+    s("7", good, { passingQc: 0 }),
+    s("B", good, { blank: true, reads: 400 }),
   ];
 
-  it("puts no reads first, then the worst calls, and no report last", () => {
-    expect(buildRows(pool, "both", false).map((r) => r.item)).toEqual([
-      "4",
-      "2",
-      "5",
-      "1",
-      "3",
-    ]);
+  it("puts depth problems first, then the worst calls, and no report last", () => {
+    expect(buildRows(pool, "both", null).map((r) => [r.item, r.depth])).toEqual(
+      [
+        ["4", "none"],
+        ["7", "nopass"],
+        ["6", "low"],
+        ["B", "blank"],
+        ["2", null],
+        ["5", null],
+        ["1", null],
+        ["3", null],
+      ],
+    );
+  });
+  it("flags what needs a look: a depth problem or a warn or fail", () => {
+    expect(
+      buildRows(pool, "both", null)
+        .filter((r) => r.look)
+        .map((r) => r.item),
+    ).toEqual(["4", "7", "6", "B", "2", "5"]);
   });
   it("ranks by the mates shown", () => {
     expect(
-      buildRows(pool, "r1", false).find((r) => r.item === "5")?.cells?.psq?.sev,
+      buildRows(pool, "r1", null).find((r) => r.item === "5")?.cells?.psq?.sev,
     ).toBe("pass");
     expect(
-      buildRows(pool, "r2", false).find((r) => r.item === "5")?.cells?.psq?.sev,
+      buildRows(pool, "r2", null).find((r) => r.item === "5")?.cells?.psq?.sev,
     ).toBe("warn");
   });
   it("opens a report on its worst call", () => {
-    expect(firstLook(parseReport(r2Bad), "both", false)).toEqual({
+    expect(firstLook(parseReport(r2Bad), "both", null)).toEqual({
       mate: 2,
       mod: "psq",
     });
-    expect(firstLook(parseReport(good), "both", false)).toEqual({
+    expect(firstLook(parseReport(good), "both", null)).toEqual({
       mate: 1,
       mod: "basic",
     });
@@ -357,34 +434,53 @@ describe("blanks", () => {
   });
 });
 
-describe("glance", () => {
-  it("counts samples and blanks, and flags low samples and high blanks", () => {
-    const g = glance([
-      { item: "a", blank: false, reads: 1000 },
-      { item: "b", blank: false, reads: 2000 },
-      { item: "c", blank: false, reads: 50 },
-      { item: "d", blank: false, reads: 0 },
-      { item: "e", blank: false, reads: 3000, passingQc: 0 },
-      { item: "x", blank: true, reads: 20 },
-      { item: "y", blank: true, reads: 900 },
-    ]);
-    expect(g.samples).toBe(5);
-    expect(g.blanks).toBe(2);
-    expect(g.median).toBe(1000);
-    expect(g.blankShare).toBeCloseTo(0.46);
-    expect(g.look.map((l) => [l.item, l.why])).toEqual([
-      ["y", "High blank"],
-      ["d", "No reads"],
-      ["c", "Low reads"],
-      ["e", "None pass QC"],
+describe("depth", () => {
+  const pool = [
+    { blank: false, reads: 1000 },
+    { blank: false, reads: 2000 },
+    { blank: false, reads: 50 },
+    { blank: false, reads: 0 },
+    { blank: false, reads: 3000, passingQc: 0 },
+    { blank: false, reads: null },
+    { blank: true, reads: 20 },
+    { blank: true, reads: 900 },
+  ];
+  it("calls no reads, none passing QC, low against the median, and a high blank", () => {
+    const med = sampleMedian(pool);
+    expect(med).toBe(1000);
+    expect(pool.map((s) => depthOf(s, med))).toEqual([
+      null,
+      null,
+      "low",
+      "none",
+      "nopass",
+      null,
+      null,
+      "blank",
     ]);
   });
-  it("flags nothing without samples", () => {
-    expect(glance([{ item: "x", blank: true, reads: 5 }])).toMatchObject({
+  it("sums a pool's problems, worst first, or says OK, or that nothing is counted", () => {
+    expect(depthSummary(pool)).toBe(
+      "1 no reads · 1 none pass QC · 1 low · 1 high blank",
+    );
+    expect(depthSummary(pool.slice(0, 2))).toBe("OK");
+    expect(depthSummary([{ blank: false, reads: null }])).toBe("No counts yet");
+  });
+  it("puts the pool in one line", () => {
+    expect(glance(pool)).toEqual({
+      samples: 5,
+      blanks: 2,
+      median: 1000,
+      blankShare: 0.46,
+      uncounted: 1,
+    });
+  });
+  it("has no median or share without samples", () => {
+    expect(glance([{ blank: true, reads: 5 }])).toMatchObject({
       samples: 0,
       median: null,
       blankShare: null,
-      look: [],
     });
+    expect(depthOf({ blank: true, reads: 5 }, null)).toBeNull();
   });
 });

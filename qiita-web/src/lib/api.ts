@@ -256,6 +256,9 @@ export const api = {
         ...T()
       })
     ),
+  /** One biosample with its global metadata. wet_lab_admin+, or a read path to it. */
+  biosample: (biosample_idx: number) =>
+    call(client.GET('/api/v1/biosample/{biosample_idx}', { params: { path: { biosample_idx } }, ...T() })),
   /** The studies a biosample is linked to. */
   biosampleStudies: (biosample_idx: number) =>
     call(client.GET('/api/v1/biosample/{biosample_idx}/study/list', { params: { path: { biosample_idx } }, ...T() })),
