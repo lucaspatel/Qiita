@@ -15,6 +15,10 @@
   import RunDashboard from './RunDashboard.svelte';
   import RunNextSteps from './RunNextSteps.svelte';
   import FastQc from './FastQc.svelte';
+  import MissingMetadata from './MissingMetadata.svelte';
+  import EnaStatus from './EnaStatus.svelte';
+  import RackLookup from './RackLookup.svelte';
+  import StudyDownloads from './StudyDownloads.svelte';
 
   const IDEAS: { id: string; label: string; view: Component }[] = [
     { id: 'pool-qc', label: 'Pool QC', view: PoolQc },
@@ -28,7 +32,11 @@
     { id: 'plate', label: 'Plate heatmap', view: PlateHeatmap },
     { id: 'diversity', label: 'Diversity', view: AlphaDiversity },
     { id: 'reseq', label: 'Resequenced', view: Resequenced },
-    { id: 'extras', label: 'Extras', view: Extras }
+    { id: 'extras', label: 'Extras', view: Extras },
+    { id: 'missing-metadata', label: 'Missing metadata', view: MissingMetadata },
+    { id: 'ena-status', label: 'ENA status', view: EnaStatus },
+    { id: 'rack', label: 'Rack lookup', view: RackLookup },
+    { id: 'downloads', label: 'Downloads', view: StudyDownloads }
   ];
   let active = $state(IDEAS[0].id);
   const View = $derived(IDEAS.find((i) => i.id === active)!.view);
