@@ -19,55 +19,57 @@ _None yet._
 
 ### 2. One-time host setup
 
-- **[operator] Before the restart, review the `public` studies that no ENA import created (#972).** This deploy opens every `public`-default study's data (reads, alignments, assemblies, data tickets) to every signed-in user; until now `public` published only the study's record. ENA-created studies hold only ENA data (`20261120000000_ena_imported_studies_public.sql` checked that). For each study listed, confirm with its owner that its data may be open; if not, stop the deploy (no route lowers a study's `default_tier`).
+- `[operator]` **Before `make migrate`, record the studies the bucket-3 migration deletes:** the
+  empty studies that failed ENA imports left, which have been `public` since the last deploy.
+  This runs the migration's own definition of them, read-only. Keep the output: their `QS`
+  handles stop resolving. (#930)
   ```bash
-  set -a; . /etc/qiita/control-plane.env; set +a
-  psql "$DATABASE_URL" -c "SELECT s.idx, s.title, s.owner_idx, s.created_at FROM qiita.study s WHERE s.default_tier = 'public' AND NOT EXISTS (SELECT 1 FROM qiita.ena_import_batch_item i WHERE i.study_idx = s.idx AND i.study_created) ORDER BY s.idx"
+  # [operator] in the pulled checkout; DATABASE_URL set as in docs/runbooks/redeploy.md (migrate step)
+  cd ~/qiita-miint/qiita-control-plane
+  sed -n '/^CREATE OR REPLACE VIEW qiita.empty_ena_imported_study AS$/,/;$/p' db/migrations/20261207000000_delete_empty_ena_imported_studies.sql | sed 1d | psql "$DATABASE_URL" -v ON_ERROR_STOP=1
   ```
 
 ### 3. Migrations
 
+- `20261207000000_delete_empty_ena_imported_studies` adds the view `qiita.empty_ena_imported_study`
+  and deletes every study it lists: one an ENA import created, with no biosample or prep_sample
+  link, work ticket, tag or child study, and no import of it still running. Each goes with its `QS` handle, grants and
+  study-local fields; the import items that named it keep their state, lose the `study_idx`, and
+  say so in their reason. It restates `qiita.exported_entity`'s table comment, which said no
+  handle is ever deleted. Deleting is irreversible; its down step drops the view and puts the
+  old comment back.
+  `dbmate` applies it. (#930)
+- `20261207000001_principal_must_be_user_shared_lock` replaces `qiita.tg_principal_must_be_user`
+  so it takes its per-principal advisory lock shared: two writes naming the same user as a
+  study or biosample owner or PI no longer wait on each other, and a `qiita.user` delete still
+  waits on both. No row changes. `dbmate` applies it. (#930)
 - `20261206000000_exported_feature_observed_no_accession` adds a CHECK that an
   `observed_feature` row carries no accession, and corrects two comments; `dbmate` applies
   it (#N).
 
 ### 4. Deploy
 
-- **Before the restart: no `assembly-placement` or `long-read-assembly` ticket unfinished** (#995).
-  Each dispatch mints the ticket's placement processing with the restarted control plane's
-  `JEST_VERSION`, and `njoin_place` and `placement_load` refuse what an earlier step recorded
-  under 0.3.2, so a ticket past `contig_place` that is dispatched again after the restart fails.
-  A `long-read-assembly` run that fails there is not `completed`, so the backfill does not pick
-  it up. Must print 0; wait for them to finish:
-  ```
-  set -a; . /etc/qiita/control-plane.env; set +a
-  psql "$DATABASE_URL" -tAc "SELECT count(*) FROM qiita.work_ticket WHERE action_id IN ('assembly-placement', 'long-read-assembly') AND state IN ('pending', 'queued', 'processing')"
-  ```
+_None yet._
 
 ### 5. Verify
 
-- The JEST 0.3.3 image was built and holds 0.3.3 (#995):
-  ```
-  set -a; . /etc/qiita/compute-orchestrator.env; set +a
-  cd /tmp && sudo -u qiita-orch apptainer exec --no-home "$PATH_DERIVED/images/assembly-placement-jest-0.3.3.sif" cat /opt/qiita/jest.pins   # Version: 0.3.3
-  ```
+_None yet._
 
 ### 6. After the deploy verifies green
 
-- Placements made with JEST 0.3.2 are no longer current, since `jest_version` is part of the
-  placement processing; the dry run counts them as writable again. Re-run the placement backfill
-  ([krepp-index runbook](docs/runbooks/krepp-index.md) §4) (#995):
-  ```
-  qiita-admin backfill assembly-placement             # dry run
-  qiita-admin backfill assembly-placement --execute
+- `[operator]` **Re-run the empty-ENA-study migration's idempotent `migrate:up` block** right after
+  the restart, for a study that an import on the old build left empty between `make migrate` and
+  the restart, or that an import still running at `make migrate` (which the migration skips)
+  left empty when it failed. Then expect 0. (#930)
+  ```bash
+  # [operator] in the pulled checkout; DATABASE_URL set as in docs/runbooks/redeploy.md (migrate step)
+  cd ~/qiita-miint/qiita-control-plane
+  sed -n '/^-- migrate:up/,/^-- migrate:down/p' db/migrations/20261207000000_delete_empty_ena_imported_studies.sql | psql "$DATABASE_URL" -v ON_ERROR_STOP=1
+  psql "$DATABASE_URL" -tAc "SELECT count(*) FROM qiita.empty_ena_imported_study"
   ```
 
 ### Notes (no host action)
 
-- `assembly-placement-jest-0.3.3.sif` is new and builds automatically at the deploy from the
-  jest-phylo 0.3.3 wheel (PyPI, checked by sha256); `assembly-placement` 1.0.0 and
-  `long-read-assembly` 1.0.3 change to it in place, at the same versions (#995).
-- A study whose `default_tier` is `public` now admits every signed-in caller to every read gated at `viewer` and to the data-ticket and `QM`/`QP` handle mints; writes keep their floor. Rule: `docs/architecture/data-model.md`, "Who reads a study's data" (#972).
 - `POST /feature-table` serves one processing run's values: a cohort that more than one
   matching run processed is now a 409 naming each run by the settings that differ, a
   reference setting is sent and returned as `{name, version}` under the key without `_idx`
@@ -77,6 +79,12 @@ _None yet._
 - `DELETE /reference/{idx}` is refused (409), even with `force`, for a reference that any
   processing run, active or deprecated, holds in a setting (an amplicon run's
   `sortmerna_reference_idx`) (#N).
+- (#930) `POST /api/v1/study` and `PATCH /api/v1/study/{study_idx}` answer 409 when the accession
+  or `study_idx` they name is held by a study another transaction has not committed, most often
+  an ENA import creating it, and the wait passes 3 s; they used to wait and fail with a 500 after
+  10 s. The detail says another transaction holds it; if that import rolls back, the same request
+  then succeeds.
+
 
 ## Deployed history
 
