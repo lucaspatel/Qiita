@@ -1,0 +1,37 @@
+<script lang="ts">
+  // Static mockups of proposed features on fake data, to choose what to build.
+  import type { Component } from 'svelte';
+  import { cn } from '$lib/utils';
+  import Select from '$lib/ui/Select.svelte';
+  import RunBarcodes from './RunBarcodes.svelte';
+
+  const IDEAS: { id: string; label: string; view: Component }[] = [{ id: 'barcodes', label: 'Barcodes', view: RunBarcodes }];
+  let active = $state(IDEAS[0].id);
+  const View = $derived(IDEAS.find((i) => i.id === active)!.view);
+</script>
+
+<div class="grid gap-6 lg:grid-cols-[11rem_minmax(0,1fr)]">
+  <Select bind:value={active} aria-label="Idea" class="lg:hidden">
+    {#each IDEAS as idea, i (idea.id)}<option value={idea.id}>{i + 1}. {idea.label}</option>{/each}
+  </Select>
+  <nav aria-label="Ideas" class="hidden lg:block">
+    <ul class="space-y-0.5">
+      {#each IDEAS as idea, i (idea.id)}
+        <li>
+          <button
+            type="button"
+            aria-current={active === idea.id ? 'page' : undefined}
+            onclick={() => (active = idea.id)}
+            class={cn(
+              'flex w-full items-center gap-2 rounded-md px-2 py-1.5 text-left text-sm font-medium',
+              active === idea.id ? 'bg-gray-100 text-teal-700' : 'text-gray-600 hover:bg-gray-50 hover:text-gray-900'
+            )}
+          >
+            <span class="w-4 text-right text-xs text-gray-400 tabular-nums">{i + 1}</span>{idea.label}
+          </button>
+        </li>
+      {/each}
+    </ul>
+  </nav>
+  <div class="min-w-0"><View /></div>
+</div>

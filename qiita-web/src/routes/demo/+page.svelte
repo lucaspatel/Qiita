@@ -7,6 +7,7 @@
   import LogoGallery from './LogoGallery.svelte';
   import LoadingGallery from './LoadingGallery.svelte';
   import FeatureTableDemo from './FeatureTableDemo.svelte';
+  import IdeasTab from './ideas/IdeasTab.svelte';
 
   let tab = $state('logo');
 </script>
@@ -14,7 +15,7 @@
 <PageHeading title="Demos" subtitle="You're not supposed to see this!" />
 
 <div class="mb-6 border-b border-gray-200">
-  <Tabs label="Demos" bind:active={tab} tabs={[{ id: 'logo', label: 'Logo' }, { id: 'components', label: 'Components' }, { id: 'loading', label: 'Animations' }, { id: 'feature-table', label: 'Feature table' }]} />
+  <Tabs label="Demos" bind:active={tab} tabs={[{ id: 'logo', label: 'Logo' }, { id: 'components', label: 'Components' }, { id: 'loading', label: 'Animations' }, { id: 'feature-table', label: 'Feature table' }, { id: 'ideas', label: 'Ideas' }]} />
 </div>
 
-{#if tab === 'logo'}<LogoGallery />{:else if tab === 'feature-table'}<FeatureTableDemo />{:else if tab === 'loading'}<LoadingGallery />{:else}<ComponentGallery />{/if}
+{#if tab === 'logo'}<LogoGallery />{:else if tab === 'ideas'}<IdeasTab />{:else if tab === 'feature-table'}<FeatureTableDemo />{:else if tab === 'loading'}<LoadingGallery />{:else}<ComponentGallery />{/if}
