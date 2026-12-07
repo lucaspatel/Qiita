@@ -1,5 +1,5 @@
 <script lang="ts" module>
-  export type { Col, GridChange } from './types';
+  export type { Col, GridChange, HeaderMenu } from './types';
 </script>
 
 <script lang="ts" generics="R extends object">
@@ -849,12 +849,15 @@
   }
 
   // ---- context menu -----------------------------------------------------------------
-  let menu = $state<{ x: number; y: number } | null>(null);
-  function openMenu(e: MouseEvent) {
-    if (!isEditable) return;
+  // An editable grid's edit actions, after the column's own `headerMenu` when opened
+  // on a header that has one.
+  let menu = $state<{ x: number; y: number; col?: string } | null>(null);
+  const headerItems = $derived(menu?.col ? (colOf.get(menu.col)?.headerMenu ?? null) : null);
+  function openMenu(e: MouseEvent, col?: string) {
+    if (!isEditable && !col) return;
     e.preventDefault();
     const host = scrollEl!.parentElement!.getBoundingClientRect();
-    menu = { x: e.clientX - host.left, y: e.clientY - host.top };
+    menu = { x: e.clientX - host.left, y: e.clientY - host.top, col };
   }
   /** Indexes in `rows` of every row the selection touches. */
   const selRows = $derived.by(() => {
@@ -1116,9 +1119,10 @@
                 class="{thBase} group/th sticky top-0 border-b border-gray-200 {hdrSel ? 'bg-teal-50' : spec?.scope === 'local' ? 'bg-gray-100' : 'bg-gray-50'} {canSelect ? 'border-r' : ''} {stick(s.index) ? 'z-20' : 'z-10'}"
                 style:left={stick(s.index) ? `${pinLeft}px` : undefined}
                 oncontextmenu={(e) => {
-                  if (!isEditable) return;
-                  if (!selCols.includes(col.id)) selectCols(s.index, false);
-                  openMenu(e);
+                  const own = spec?.headerMenu?.items.length ? col.id : undefined;
+                  if (!isEditable && !own) return;
+                  if (isEditable && !selCols.includes(col.id)) selectCols(s.index, false);
+                  openMenu(e, own);
                 }}
               >
                 {#if renaming && renaming.from === col.id}
@@ -1303,6 +1307,23 @@
   {#if menu}
     <button class="fixed inset-0 z-40 cursor-default" aria-label="Close menu" onclick={() => (menu = null)} oncontextmenu={(e) => { e.preventDefault(); menu = null; }}></button>
     <div class="absolute z-50 w-52 rounded-md bg-white py-1 text-sm shadow-lg ring-1 ring-gray-200" style="left:{menu.x}px;top:{menu.y}px" role="menu">
+      {#if headerItems}
+        {#if headerItems.title}<div class="px-3 pt-1 pb-0.5 text-xs text-gray-500">{headerItems.title}</div>{/if}
+        {#each headerItems.items as item (item.label)}
+          <button
+            class="{mi} flex items-center gap-2"
+            role={item.checked === undefined ? 'menuitem' : 'menuitemradio'}
+            aria-checked={item.checked}
+            disabled={item.disabled}
+            onclick={() => act(item.onselect)}
+          >
+            {#if item.checked !== undefined}<Icon name="check" class="size-4 shrink-0 text-teal-600 {item.checked ? '' : 'invisible'}" />{/if}
+            {item.label}
+          </button>
+        {/each}
+        {#if isEditable}<div class="my-1 border-t border-gray-100"></div>{/if}
+      {/if}
+      {#if isEditable}
       {#if canEditRows}
         <button class={mi} onclick={() => act(rowsAbove)}>Insert {plural(Math.max(1, selRows.length), 'row')} above</button>
         <button class={mi} onclick={() => act(rowsBelow)}>Insert {plural(Math.max(1, selRows.length), 'row')} below</button>
@@ -1317,6 +1338,7 @@
         <div class="my-1 border-t border-gray-100"></div>
       {/if}
       <button class={mi} onclick={() => act(clearSelection)}>Clear cells</button>
+      {/if}
     </div>
   {/if}
 </div>
