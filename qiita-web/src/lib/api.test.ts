@@ -287,6 +287,19 @@ describe('resolveRoster', () => {
   });
 });
 
+describe('bulkImportBiosamples', () => {
+  it('returns the report to approve on a 409 that carries an approval code', async () => {
+    const preview = { message: 'approve', approval_code: '0123456789ab', report: { empty_columns: ['x'] } };
+    answer(() => json(409, { detail: preview }));
+    expect(await api.bulkImportBiosamples(3, [], ['x'])).toEqual({ ok: false, status: 409, preview });
+  });
+
+  it('reads any other 409 as an ordinary detail', async () => {
+    answer(() => json(409, { detail: 'biosample already in study' }));
+    expect(await api.bulkImportBiosamples(3, [], [])).toEqual({ ok: false, status: 409, detail: 'biosample already in study' });
+  });
+});
+
 describe('each helper fills its path from its arguments', () => {
   const cases: [string, () => Promise<unknown>, string, string][] = [
     ['getProfile', () => api.getProfile(), 'GET', '/user/me'],
@@ -305,7 +318,7 @@ describe('each helper fills its path from its arguments', () => {
     ['biosampleGlobalFields', () => api.biosampleGlobalFields(), 'GET', '/biosample-global-field'],
     ['createBiosampleField', () => api.createBiosampleField(3, {} as never), 'POST', '/study/3/biosample-field'],
     ['patchBiosampleMetadata', () => api.patchBiosampleMetadata(3, 44, {}), 'PATCH', '/study/3/biosample/44/metadata'],
-    ['bulkImportBiosamples', () => api.bulkImportBiosamples(3, []), 'POST', '/study/3/biosample/bulk'],
+    ['bulkImportBiosamples', () => api.bulkImportBiosamples(3, [], []), 'POST', '/study/3/biosample/bulk'],
     ['biosampleIdxs', () => api.biosampleIdxs(3), 'GET', '/study/3/biosample/list-idxs'],
     ['studyBiosample', () => api.studyBiosample(3, 44), 'GET', '/study/3/biosample/44'],
     ['biosample', () => api.biosample(44), 'GET', '/biosample/44'],

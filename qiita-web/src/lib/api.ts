@@ -162,6 +162,23 @@ export type StudyCreate = Schemas['StudyCreate'];
 export type BiosampleRow = Schemas['BiosampleImportRequest'];
 export type BiosampleStudyField = Schemas['BiosampleStudyFieldResponse'];
 export type BulkImportResult = Schemas['BiosampleBulkImportResponse'];
+type BlankCells = { column: string; blank_count: number; row_count: number };
+type NewField = { column: string; near_matches: { name: string; source: 'global' | 'study'; name_kind: 'display_name' | 'internal_name' }[] };
+/** The 409 `detail` of a bulk import that needs approval (not in the OpenAPI schema):
+ *  how it would use each column, and the code that approves that report. */
+export type BulkImportPreview = {
+  message: string;
+  approval_code: string;
+  report: {
+    global_field_columns: { column: string; matched_on: 'display_name' | 'internal_name'; internal_name: string; display_name: string; data_type: string }[];
+    study_field_columns: { column: string; data_type: string; linked_global_internal_name: string | null }[];
+    new_study_local_field_columns: NewField[];
+    blank_cells: BlankCells[];
+    blank_attribute_cells: BlankCells[];
+    empty_columns: string[];
+    new_owner_biosample_id_field: NewField | null;
+  };
+};
 export type StudySequencedPool = Schemas['StudySequencedPoolSummary'];
 export type StudySequencedPoolList = Schemas['StudySequencedPoolListResponse'];
 export type PoolCompletion = Schemas['PoolCompletionStatus'];
@@ -289,15 +306,32 @@ export const api = {
         ...T()
       })
     ),
-  /** Bulk-import a plate's biosamples in one all-or-nothing call. Admin on the study. */
-  bulkImportBiosamples: (study_idx: number, rows: BiosampleRow[]) =>
-    call(
-      client.POST('/api/v1/study/{study_idx}/biosample/bulk', {
+  /** Bulk-import a plate's biosamples in one all-or-nothing call. Admin on the study.
+   *  `columns` names every metadata and attribute column, in sheet order. Without an
+   *  `approval_code` matching the file's report, a 409 is the report to approve, and
+   *  nothing was created. */
+  bulkImportBiosamples: async (
+    study_idx: number,
+    rows: BiosampleRow[],
+    columns: string[],
+    approval_code?: string
+  ): Promise<ApiResult<BulkImportResult> | { ok: false; status: 409; preview: BulkImportPreview }> => {
+    try {
+      const r = await client.POST('/api/v1/study/{study_idx}/biosample/bulk', {
         params: { path: { study_idx } },
-        body: { rows },
+        // Cast until the regenerated API types carry `columns` and `approval_code`.
+        body: { rows, columns, approval_code } as Schemas['BiosampleBulkImportRequest'],
         ...T()
-      })
-    ),
+      });
+      if (r.response.ok && r.data) return { ok: true, status: r.response.status, data: r.data };
+      const d = (r.error as { detail?: unknown } | undefined)?.detail;
+      if (r.response.status === 409 && d && typeof d === 'object' && 'approval_code' in d)
+        return { ok: false, status: 409, preview: d as BulkImportPreview };
+      return { ok: false, status: r.response.status, detail: errorDetail(r.error, r.response.statusText) };
+    } catch (e) {
+      return networkErr(e, REQUEST_TIMEOUT_MS);
+    }
+  },
   biosampleIdxs: (study_idx: number) =>
     call(client.GET('/api/v1/study/{study_idx}/biosample/list-idxs', { params: { path: { study_idx } }, ...T() })),
   /** A biosample as one study sees it: global fields plus the study's own. */
