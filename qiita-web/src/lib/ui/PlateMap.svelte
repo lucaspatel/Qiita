@@ -1,10 +1,12 @@
 <script lang="ts" module>
-  export type Well = { fill: string; ring?: string; title: string; mark?: string };
+  /** `href`: the well is a link; `square`: drawn square (a control). */
+  export type Well = { fill: string; ring?: string; title: string; mark?: string; href?: string; square?: boolean };
 </script>
 
 <script lang="ts">
   // A 96- or 384-well plate drawn as a grid of wells. Each filled well has a fill
-  // color, an optional ring (a problem) and a tooltip; clicking one calls `onpick`.
+  // color, an optional ring (a problem) and a tooltip; clicking one follows its `href`
+  // or calls `onpick`.
   import { COLS_384, COLS_96, ROWS_384, ROWS_96 } from '$lib/plate';
 
   let {
@@ -45,18 +47,18 @@
       {#each cols as c (c)}
         {@const id = `${r}${c}`}
         {@const w = wells[id]}
-        <button
-          type="button"
-          class="{cellClass} flex items-center justify-center rounded-full text-[8px] font-semibold text-white transition
-            {w ? '' : 'border border-dashed border-gray-300 bg-white'}
-            {selected === id ? 'ring-2 ring-gray-900 ring-offset-1' : w?.ring ? `ring-2 ${w.ring}` : ''}"
-          style={w ? `background:${w.fill}` : ''}
-          title={w ? `${id} · ${w.title}` : `${id} · empty`}
-          aria-label={w ? `${id} ${w.title}` : `${id} empty`}
-          onclick={() => onpick?.(id)}
-        >
-          {w?.mark ?? ''}
-        </button>
+        {@const cls = `${cellClass} flex items-center justify-center ${w?.square ? 'rounded-[3px]' : 'rounded-full'} text-[8px] font-semibold text-white transition
+          ${w ? '' : 'border border-dashed border-gray-300 bg-white'}
+          ${selected === id ? 'ring-2 ring-gray-900 ring-offset-1' : w?.ring ? `ring-2 ${w.ring}` : ''}`}
+        {@const title = w ? `${id} · ${w.title}` : `${id} · empty`}
+        {@const label = w ? `${id} ${w.title}` : `${id} empty`}
+        {#if w?.href}
+          <a href={w.href} class={cls} style="background:{w.fill}" {title} aria-label={label}>{w.mark ?? ''}</a>
+        {:else if onpick}
+          <button type="button" class={cls} style={w ? `background:${w.fill}` : ''} {title} aria-label={label} onclick={() => onpick(id)}>{w?.mark ?? ''}</button>
+        {:else}
+          <span class={cls} style={w ? `background:${w.fill}` : ''} {title}>{w?.mark ?? ''}</span>
+        {/if}
       {/each}
     {/each}
   </div>

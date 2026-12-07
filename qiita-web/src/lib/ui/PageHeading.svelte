@@ -17,7 +17,7 @@
 <div class="mb-6 flex items-start justify-between gap-3">
   <div class="min-w-0 flex-1">
     <div class="flex items-center gap-3">
-      <h1 class="text-2xl font-semibold tracking-tight break-words text-gray-900">{title}</h1>
+      <h1 class="text-2xl font-semibold tracking-tight [overflow-wrap:anywhere] text-gray-900">{title}</h1>
       {#if badge}<Badge tone={badgeTone}>{badge}</Badge>{/if}
     </div>
     {#if subtitle}<p class="mt-1 text-sm text-gray-500">{subtitle}</p>{/if}

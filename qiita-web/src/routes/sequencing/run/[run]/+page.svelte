@@ -1,9 +1,11 @@
 <script lang="ts">
-  // One sequencing run: what it is, its read totals, and each pool's state.
+  // One sequencing run: what it is, its read totals, and each pool's reads per sample
+  // and depth problems from the pool's sample list (the QC reports
+  // are several times its size, too much to fetch for every pool).
   import { page } from '$app/state';
   import { auth } from '$lib/auth.svelte';
-  import { api, type PoolCompletion, type SequencedPool, type SequencingRun } from '$lib/api';
-  import { compact, enaState, instrumentOf, isEnaImportRun, isoDay, pct, readsState, runDate } from '$lib/runs';
+  import { api, type SequencedPool, type SequencingRun } from '$lib/api';
+  import { compact, enaState, instrumentOf, isEnaImportRun, isoDay, pct, runDate } from '$lib/runs';
   import { loadRuns, peekRuns, type StudyRef } from '$lib/sequencingRuns';
   import { studyHref } from '$lib/studyRef';
   import PageHeading from '$lib/ui/PageHeading.svelte';
@@ -15,23 +17,18 @@
   import LoginPrompt from '$lib/ui/LoginPrompt.svelte';
   import PanelMessage, { errorText } from '$lib/ui/PanelMessage.svelte';
   import PrincipalName from '$lib/ui/PrincipalName.svelte';
-  import ReadsStateBadge from '$lib/ui/ReadsStateBadge.svelte';
   import ReadFunnel from '$lib/ui/ReadFunnel.svelte';
-  import Grid, { type Col } from '$lib/ui/grid/Grid.svelte';
+  import ReadsPerSample from '$lib/fastqc/ReadsPerSample.svelte';
+  import { depthSummary, isBlank, sampleMedian, type Counted, type Dot } from '$lib/fastqc/report';
 
   const runIdx = $derived(Number(page.params.run));
 
-  type PoolView = { pool: SequencedPool; completion: PoolCompletion | null; studies: StudyRef[] };
-  const poolCols: Col<PoolView>[] = [
-    { name: 'pool', label: 'Pool', value: (v) => v.pool.sequenced_pool_idx, cell: poolCell },
-    { name: 'sheet', label: 'Sample sheet', value: (v) => v.pool.run_preflight_filename, mono: true, cell: sheetCell },
-    { name: 'studies', label: 'Studies', value: (v) => v.studies.map((s) => s.label).join(', '), cell: studiesCell, wrap: true },
-    { name: 'samples', label: 'Samples', align: 'right', value: (v) => v.pool.read_metrics.sample_count },
-    { name: 'reads', label: 'Reads', align: 'right', value: (v) => v.pool.read_metrics.raw_read_count_r1r2, cell: readsCell },
-    { name: 'passing', label: 'Passing QC', align: 'right', value: (v) => v.pool.read_metrics.fraction_passing_quality_filter, cell: passingCell },
-    { name: 'status', label: 'Status', value: (v) => (v.completion ? readsState(v.completion)?.state : null), cell: statusCell },
-    { name: 'ena', label: 'ENA', value: (v) => enaState(v.pool.read_metrics).done, cell: enaCell }
-  ];
+  type PoolView = {
+    pool: SequencedPool;
+    studies: StudyRef[];
+    /** Raw reads per sample; null when the sample list is out of reach. */
+    counted: (Counted & { item: string })[] | null;
+  };
   let run = $state<SequencingRun | null>(null);
   let pools = $state<PoolView[]>([]);
   let err = $state('');
@@ -59,11 +56,18 @@
     run = r.data;
     pools = await Promise.all(
       p.data.sequenced_pool.map(async (s): Promise<PoolView> => {
-        const [d, c] = await Promise.all([api.pool(idx, s.sequenced_pool_idx), api.poolCompletion(idx, s.sequenced_pool_idx)]);
+        const [d, l] = await Promise.all([api.pool(idx, s.sequenced_pool_idx), api.poolSamples(idx, s.sequenced_pool_idx)]);
         return {
           pool: d.ok ? d.data : { ...s, read_metrics: r.data.read_metrics },
-          completion: c.ok ? c.data : null,
-          studies: []
+          studies: [],
+          counted: l.ok
+            ? l.data.samples.map((x) => ({
+                item: x.sequenced_pool_item_id,
+                blank: isBlank(x),
+                reads: x.raw_read_count_r1r2,
+                passingQc: x.quality_filtered_read_count_r1r2
+              }))
+            : null
         };
       })
     );
@@ -91,26 +95,6 @@
       : []
   );
 </script>
-
-{#snippet poolCell(v: PoolView)}
-  <a class="font-medium text-teal-700 hover:underline" href="/sequencing/pool/{runIdx}/{v.pool.sequenced_pool_idx}">Pool #{v.pool.sequenced_pool_idx}</a>
-{/snippet}
-{#snippet sheetCell(v: PoolView)}
-  <div class="max-w-xs truncate text-gray-600" title={v.pool.run_preflight_filename ?? ''}>{v.pool.run_preflight_filename ?? '—'}</div>
-{/snippet}
-{#snippet studiesCell(v: PoolView)}
-  {#each v.studies as s, i (s.study_idx)}{i ? ', ' : ''}<a class="text-teal-700 hover:underline" href={studyHref(s)}>{s.label}</a>{:else}<span class="text-gray-500">—</span>{/each}
-{/snippet}
-{#snippet readsCell(v: PoolView)}{compact(v.pool.read_metrics.raw_read_count_r1r2)}{/snippet}
-{#snippet passingCell(v: PoolView)}{pct(v.pool.read_metrics.fraction_passing_quality_filter)}{/snippet}
-{#snippet statusCell(v: PoolView)}
-  {@const st = v.completion ? readsState(v.completion) : null}
-  <ReadsStateBadge state={st?.state ?? null} reason={st?.reason ?? 'Status unavailable.'} />
-{/snippet}
-{#snippet enaCell(v: PoolView)}
-  {@const pe = enaState(v.pool.read_metrics)}
-  <span class="tabular-nums {pe.state === 'all' ? 'text-green-700' : pe.state === 'partial' ? 'text-amber-700' : 'text-gray-500'}">{pe.done}/{pe.of}</span>
-{/snippet}
 
 <PageHeading title={run ? run.instrument_run_id : `Run #${runIdx}`} subtitle="Sequencing run" />
 
@@ -160,8 +144,38 @@
       </Card>
     </div>
 
-    <Card title="Pools" bodyClass="">
-      <Grid columns={poolCols} rows={pools} search={false} count={false} columnMenu={false} />
+    <Card title="Pools ({pools.length})" bodyClass="">
+      <ul class="divide-y divide-gray-100">
+        {#each pools as v (v.pool.sequenced_pool_idx)}
+          {@const pm = v.pool.read_metrics}
+          {@const why = v.counted ? depthSummary(v.counted) : null}
+          {@const dots = (v.counted ?? []).flatMap((c): Dot[] => (c.reads == null ? [] : [{ item: c.item, label: c.item, blank: c.blank, reads: c.reads }]))}
+          <li class="px-4 py-3 sm:px-6">
+            <div class="flex flex-wrap items-center gap-x-3 gap-y-1">
+              <a class="font-medium text-teal-700 hover:underline" href="/sequencing/pool/{runIdx}/{v.pool.sequenced_pool_idx}">Pool #{v.pool.sequenced_pool_idx}</a>
+              {#if why}<span class="text-sm {why === 'OK' ? 'text-green-700' : why === 'No counts yet' ? 'text-gray-500' : 'text-amber-800'}" data-testid="pool-qc">{why}</span>{/if}
+            </div>
+            {#if dots.length}
+              <div class="mt-1"><ReadsPerSample {dots} median={sampleMedian(v.counted ?? [])} label="Pool #{v.pool.sequenced_pool_idx}: reads per sample, log scale" compact /></div>
+            {/if}
+            <p class="mt-1 text-xs [overflow-wrap:anywhere] text-gray-500">
+              <span class="font-mono">{v.pool.run_preflight_filename ?? 'No sample sheet'}</span>
+              {#each v.studies as s (s.study_idx)}<span class="mx-1">·</span><a class="text-teal-700 underline" href={studyHref(s)}>{s.label}</a>{/each}
+              · <span class="tabular-nums"
+                >{[
+                  `${pm.sample_count} samples`,
+                  pm.raw_read_count_r1r2 != null && `${compact(pm.raw_read_count_r1r2)} reads`,
+                  pm.fraction_passing_quality_filter != null && `${pct(pm.fraction_passing_quality_filter)} pass QC`
+                ]
+                  .filter(Boolean)
+                  .join(' · ')}</span
+              >
+            </p>
+          </li>
+        {:else}
+          <li class="px-4 py-3 text-sm text-gray-500 sm:px-6">No pools.</li>
+        {/each}
+      </ul>
     </Card>
   </div>
 {/if}
