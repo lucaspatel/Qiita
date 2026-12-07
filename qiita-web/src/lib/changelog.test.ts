@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { inline, parseChangelog } from './changelog';
+import { inline, isAfter, parseChangelog, releases } from './changelog';
 import source from '../../CHANGELOG.md?raw';
 
 const text = (t: string) => ({ kind: 'text', text: t }) as const;
@@ -17,36 +17,29 @@ describe('changelog', () => {
   });
 
   it('joins wrapped paragraphs and bullet lines', () => {
-    expect(parseChangelog('## 1.0.0\n\nOne\ntwo.\n\n- a\n  b\n- c\n')).toEqual([
-      { kind: 'heading', level: 2, text: [text('1.0.0')] },
+    expect(parseChangelog('### Features\n\nOne\ntwo.\n\n* a\n  b\n* c\n')).toEqual([
+      { kind: 'heading', level: 3, text: [text('Features')] },
       { kind: 'para', text: [text('One two.')] },
-      {
-        kind: 'list',
-        items: [
-          { text: [text('a b')], children: [] },
-          { text: [text('c')], children: [] }
-        ]
-      }
+      { kind: 'list', items: [[text('a b')], [text('c')]] }
     ]);
   });
 
-  it('nests sub-bullets under their bullet', () => {
-    expect(parseChangelog('- **A**\n  - x\n    y\n  - z\n- B\n')).toEqual([
-      {
-        kind: 'list',
-        items: [
-          { text: [{ kind: 'bold', text: 'A' }], children: [[text('x y')], [text('z')]] },
-          { text: [text('B')], children: [] }
-        ]
-      }
-    ]);
+  it('splits releases at their version headings, leaving out the title', () => {
+    const rs = releases('# x changelog\n\n## Version 0.2.0\n\n* b\n\n## Version 0.1.0\n\n* a\n');
+    expect(rs.map((r) => r.version)).toEqual(['0.2.0', '0.1.0']);
+    expect(rs[1].blocks).toEqual([{ kind: 'list', items: [[text('a')]] }]);
   });
 
-  it('parses CHANGELOG.md with a version heading per release, newest first', () => {
-    const versions = parseChangelog(source)
-      .filter((b) => b.kind === 'heading' && b.level === 2)
-      .map((b) => (b.kind === 'heading' ? b.text.map((t) => t.text).join('') : ''));
-    expect(versions[0]).toMatch(/^0\.2\.0/);
-    expect(versions).toContain('0.1.0 — 2026-12-06');
+  it('orders versions numerically', () => {
+    expect(isAfter('0.2.0', '0.1.0')).toBe(true);
+    expect(isAfter('0.10.0', '0.9.1')).toBe(true);
+    expect(isAfter('0.1.0', '0.1.0')).toBe(false);
+    expect(isAfter('0.1.0', '0.2.0')).toBe(false);
+  });
+
+  it('reads CHANGELOG.md newest first', () => {
+    const versions = releases(source).map((r) => r.version);
+    expect(versions[0]).toBe('0.2.0');
+    expect(versions).toContain('0.1.0');
   });
 });

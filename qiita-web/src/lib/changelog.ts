@@ -1,13 +1,13 @@
 // The subset of Markdown CHANGELOG.md is written in: #/##/### headings, paragraphs,
-// "- " bullets with one level of "  - " sub-bullets (wrapped lines indented),
-// **bold**, `code` and [text](url).
+// "* " bullets (wrapped lines indented), **bold**, `code` and [text](url).
 
 export type Inline = { kind: 'text' | 'bold' | 'code'; text: string } | { kind: 'link'; text: string; href: string };
-export type Item = { text: Inline[]; children: Inline[][] };
 export type Block =
   | { kind: 'heading'; level: 1 | 2 | 3; text: Inline[] }
   | { kind: 'para'; text: Inline[] }
-  | { kind: 'list'; items: Item[] };
+  | { kind: 'list'; items: Inline[][] };
+// A "## Version x.y.z" heading and what follows it, up to the next.
+export type Release = { version: string; blocks: Block[] };
 
 const INLINE = /\*\*(.+?)\*\*|`([^`]+)`|\[([^\]]+)\]\(([^)]+)\)/g;
 
@@ -28,10 +28,10 @@ export function inline(src: string): Inline[] {
 export function parseChangelog(src: string): Block[] {
   const blocks: Block[] = [];
   let para: string[] = [];
-  let items: { text: string; children: string[] }[] | null = null;
+  let items: string[] | null = null;
   const flush = () => {
     if (para.length) blocks.push({ kind: 'para', text: inline(para.join(' ')) });
-    if (items) blocks.push({ kind: 'list', items: items.map((it) => ({ text: inline(it.text), children: it.children.map(inline) })) });
+    if (items) blocks.push({ kind: 'list', items: items.map(inline) });
     para = [];
     items = null;
   };
@@ -41,17 +41,13 @@ export function parseChangelog(src: string): Block[] {
     if (heading) {
       flush();
       blocks.push({ kind: 'heading', level: heading[1].length as 1 | 2 | 3, text: inline(heading[2]) });
-    } else if (line.startsWith('- ')) {
+    } else if (line.startsWith('* ')) {
       if (para.length) flush();
-      (items ??= []).push({ text: line.slice(2), children: [] });
-    } else if (items && line.startsWith('  - ')) {
-      items[items.length - 1].children.push(line.slice(4));
+      (items ??= []).push(line.slice(2));
     } else if (!line.trim()) {
       flush();
     } else if (items && /^\s/.test(line)) {
-      const last = items[items.length - 1];
-      if (last.children.length) last.children[last.children.length - 1] += ' ' + line.trim();
-      else last.text += ' ' + line.trim();
+      items[items.length - 1] += ' ' + line.trim();
     } else {
       if (items) flush();
       para.push(line.trim());
@@ -59,4 +55,22 @@ export function parseChangelog(src: string): Block[] {
   }
   flush();
   return blocks;
+}
+
+export function releases(src: string): Release[] {
+  const out: Release[] = [];
+  for (const b of parseChangelog(src)) {
+    const version = b.kind === 'heading' && b.level === 2 ? /^Version (\S+)$/.exec(b.text.map((t) => t.text).join('')) : null;
+    if (version) out.push({ version: version[1], blocks: [] });
+    else if (out.length && !(b.kind === 'heading' && b.level === 1)) out[out.length - 1].blocks.push(b);
+  }
+  return out;
+}
+
+// Whether `version` comes after `running` (x.y.z, numerically).
+export function isAfter(version: string, running: string): boolean {
+  const a = version.split('.').map(Number);
+  const b = running.split('.').map(Number);
+  for (let i = 0; i < 3; i++) if (a[i] !== b[i]) return a[i] > b[i];
+  return false;
 }
