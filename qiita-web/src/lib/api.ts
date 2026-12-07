@@ -245,6 +245,20 @@ export const api = {
   /** Resolve biosample natural keys (accessions, tube ids, QB) to idxs or public handles. */
   lookupBiosamples: (key: BiosampleLookupKey, values: string[], return_key: 'idx' | 'export_entity_id' = 'idx') =>
     call(client.POST('/api/v1/biosample/lookup', { body: { key, values, return_key }, ...T() })),
+  /** Resolve a study's biosamples by any key, its idx included, to idxs or QBs. */
+  lookupStudyBiosamples: (
+    study_idx: number,
+    key: Schemas['BiosampleStudyLookupRequest']['key'],
+    values: string[],
+    return_key: 'idx' | 'export_entity_id' = 'export_entity_id'
+  ) =>
+    call(
+      client.POST('/api/v1/study/{study_idx}/biosample/lookup', {
+        params: { path: { study_idx } },
+        body: { key, values, return_key },
+        ...T()
+      })
+    ),
   /** The studies a biosample is linked to. */
   biosampleStudies: (biosample_idx: number) =>
     call(client.GET('/api/v1/biosample/{biosample_idx}/study/list', { params: { path: { biosample_idx } }, ...T() })),

@@ -180,6 +180,75 @@ export const legacySheet = (): string =>
     ',,,,,,,,,,'
   ].join('\n');
 
+/** One sample of `ampliconSheet`: its name, Golay barcode and tube ('' for none). */
+export type AmpliconRow = { name: string; barcode: string; tube: string; plate?: string; well?: string; control?: string };
+
+/** A legacy EMP 16S prep template (tab-delimited, the lab's 41 columns), its
+ *  project the legacy Qiita study 15663. `drop` leaves columns out. */
+export function ampliconSheet(rows: AmpliconRow[], { drop = [] as string[] } = {}): string {
+  const fixed: Record<string, string> = {
+    primer: 'GTGYCAGCMGCCGCGGTAA',
+    primer_plate: '1',
+    plating: 'not_applicable',
+    extractionkit_lot: 'not_applicable',
+    extraction_robot: 'Lucy_KF1',
+    tm1000_8_tool: 'not_applicable',
+    primer_date: '2026-05-11',
+    mastermix_lot: '3270375',
+    water_lot: '3353111',
+    processing_robot: 'Echo550_1',
+    tm300_8_tool: 'not applicable',
+    tm50_8_tool: 'not applicable',
+    tm10_8_tool: 'not_applicable',
+    project_name: 'IBD_15663',
+    experiment_design_description: '16S sequencing of diet intervention study for IBD',
+    library_construction_protocol: 'Illumina EMP protocol 515fbc, 806r amplification of 16S rRNA V4',
+    linker: 'GT',
+    platform: 'Illumina',
+    run_center: 'UCSDMI',
+    run_date: '2026-11-01',
+    run_prefix: '',
+    pcr_primers: 'FWD:GTGYCAGCMGCCGCGGTAA; REV:GGACTACNVGGGTWTCTAAT',
+    sequencing_meth: 'Sequencing by synthesis',
+    target_gene: '16S rRNA',
+    target_subfragment: 'V4',
+    center_name: 'UCSDMI',
+    center_project_name: 'IBD',
+    instrument_model: 'Illumina MiSeqi100',
+    runid: '',
+    platemap_generation_date: '20260918',
+    project_abbreviation: 'IBD',
+    vol_extracted_elution_ul: '110'
+  };
+  const header = [
+    'sample_name', 'barcode', 'primer', 'primer_plate', 'well_id_384', 'plating', 'extractionkit_lot', 'extraction_robot',
+    'tm1000_8_tool', 'primer_date', 'mastermix_lot', 'water_lot', 'processing_robot', 'tm300_8_tool', 'tm50_8_tool',
+    'tm10_8_tool', 'sample_plate', 'project_name', 'orig_name', 'well_description', 'experiment_design_description',
+    'library_construction_protocol', 'linker', 'platform', 'run_center', 'run_date', 'run_prefix', 'pcr_primers',
+    'sequencing_meth', 'target_gene', 'target_subfragment', 'center_name', 'center_project_name', 'instrument_model',
+    'runid', 'TubeCode', 'control_description', 'platemap_generation_date', 'project_abbreviation',
+    'vol_extracted_elution_ul', 'well_id_96'
+  ].filter((c) => !drop.includes(c));
+  const lines = rows.map((r, i) => {
+    const plate = r.plate ?? 'Plate_5';
+    const well = r.well ?? `A${2 * i + 1}`;
+    const v: Record<string, string> = {
+      ...fixed,
+      sample_name: r.name,
+      barcode: r.barcode,
+      well_id_384: well,
+      sample_plate: plate,
+      orig_name: r.name,
+      well_description: `${plate}.${r.name}.${well}`,
+      TubeCode: r.tube,
+      control_description: r.control ?? (r.name.startsWith('BLANK') ? 'negative_control' : ''),
+      well_id_96: well
+    };
+    return header.map((c) => v[c]).join('\t');
+  });
+  return [header.join('\t'), ...lines].join('\n');
+}
+
 // --- helpers ---
 
 /** A response the test releases when it is ready: the call stays in flight until

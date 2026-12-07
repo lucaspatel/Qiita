@@ -5,6 +5,7 @@
     title = '',
     size = 'md',
     flush = false,
+    beforeclose,
     children,
     footer
   }: {
@@ -17,6 +18,8 @@
     size?: 'sm' | 'md' | 'full';
     /** No body padding at any size, for content that pads itself. */
     flush?: boolean;
+    /** Asked before ✕, Escape or the backdrop closes the dialog; false keeps it open. */
+    beforeclose?: () => boolean;
     children: Snippet;
     /** The dialog's actions, right-aligned under the body: Cancel, then the action. */
     footer?: Snippet;
@@ -39,8 +42,11 @@
       el.animate([{ height: `${from}px` }, { height: `${to}px` }], { duration: 300, easing: 'ease-out' });
   });
 
+  function close() {
+    if (beforeclose?.() !== false) open = false;
+  }
   function onkey(e: KeyboardEvent) {
-    if (e.key === 'Escape') open = false;
+    if (open && e.key === 'Escape') close();
   }
 </script>
 
@@ -52,7 +58,7 @@
       type="button"
       class="absolute inset-0 bg-gray-900/50"
       aria-label="Close"
-      onclick={() => (open = false)}
+      onclick={close}
     ></button>
     <div
       bind:this={panel}
@@ -68,7 +74,7 @@
         <h3 id={titleId} class="text-sm font-semibold text-gray-900">{title}</h3>
         <button
           class="inline-flex size-8 items-center justify-center rounded text-gray-400 hover:bg-gray-100 hover:text-gray-600"
-          onclick={() => (open = false)}
+          onclick={close}
           aria-label="Close">✕</button
         >
       </div>
