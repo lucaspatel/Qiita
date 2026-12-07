@@ -192,7 +192,9 @@ export default defineConfig(({ command }) => {
     plugins: [tailwindcss(), sveltekit(), empBarcodesPlugin(), ampliconSpecPlugin(), ...(command === 'serve' ? [cliTokenPlugin(dev.envs)] : [])],
     define: {
       __QIITA_DEV_ENVS__: JSON.stringify(dev.envs),
-      __QIITA_DEV_DEFAULT_ENV__: JSON.stringify(dev.current)
+      __QIITA_DEV_DEFAULT_ENV__: JSON.stringify(dev.current),
+      __QIITA_WEB_VERSION__: JSON.stringify(JSON.parse(readFileSync('package.json', 'utf8')).version),
+      __QIITA_WEB_CHANGELOG__: JSON.stringify(readFileSync('CHANGELOG.md', 'utf8'))
     },
     // `npm run dev:https` (scripts/dev-https.sh) names the certificate's directory.
     server: { proxy, https: devTls() },
