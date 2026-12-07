@@ -1,7 +1,11 @@
 <script lang="ts">
   // The top bar's search: ⌘K (Ctrl+K) focuses it, results drop down under it, grouped
-  // (see `$lib/search` for what is found), and the arrow keys and Enter open one.
+  // (see `$lib/search` for what is found), and the arrow keys and Enter open one. On a
+  // phone the field is hidden until `expand()` (the top bar's search icon) opens it
+  // over the top bar.
+  import { tick } from 'svelte';
   import { goto } from '$app/navigation';
+  import { cn } from '$lib/utils';
   import { GROUPS, search, type Hit, type Page } from '$lib/search';
   import Icon from './Icon.svelte';
 
@@ -13,6 +17,7 @@
   let input = $state<HTMLInputElement>();
   let query = $state('');
   let open = $state(false);
+  let expanded = $state(false);
   let loading = $state(false);
   let hits = $state<Hit[]>([]);
   let active = $state(0);
@@ -41,11 +46,21 @@
     }, DEBOUNCE_MS);
   }
 
-  function choose(h: Hit | undefined) {
-    if (!h) return;
+  export async function expand() {
+    expanded = true;
+    await tick();
+    input?.focus();
+  }
+  function collapse() {
+    expanded = false;
     open = false;
     query = '';
     hits = [];
+  }
+
+  function choose(h: Hit | undefined) {
+    if (!h) return;
+    collapse();
     input?.blur();
     goto(h.href);
   }
@@ -61,6 +76,7 @@
       choose(ordered[active]);
     } else if (e.key === 'Escape') {
       open = false;
+      expanded = false;
       input?.blur();
     }
   }
@@ -70,14 +86,19 @@
   onkeydown={(e) => {
     if ((e.metaKey || e.ctrlKey) && e.key.toLowerCase() === 'k') {
       e.preventDefault();
-      input?.focus();
+      expand();
       input?.select();
     }
   }}
 />
 
-<div class="relative w-full max-w-lg">
-  <div class="grid grid-cols-1">
+<div
+  class={cn(
+    'relative w-full max-w-lg',
+    expanded ? 'max-sm:absolute max-sm:inset-0 max-sm:z-40 max-sm:flex max-sm:max-w-none max-sm:items-center max-sm:gap-3 max-sm:bg-white max-sm:px-4' : 'max-sm:hidden'
+  )}
+>
+  <div class="grid flex-1 grid-cols-1">
     <input
       bind:this={input}
       bind:value={query}
@@ -90,21 +111,26 @@
       autocomplete="off"
       spellcheck="false"
       placeholder="Search studies, samples, runs, jobs…"
-      class="col-start-1 row-start-1 block h-9 w-full rounded-md bg-gray-50 pr-14 pl-9 text-sm text-gray-900 outline-1 -outline-offset-1 outline-gray-200 placeholder:text-gray-400 focus:bg-white focus:outline-2 focus:-outline-offset-2 focus:outline-teal-600 [&::-webkit-search-cancel-button]:hidden"
+      class="col-start-1 row-start-1 block h-9 w-full rounded-md bg-gray-50 pr-14 pl-9 text-sm max-sm:pr-3 max-sm:text-base text-gray-900 outline-1 -outline-offset-1 outline-gray-200 placeholder:text-gray-400 focus:bg-white focus:outline-2 focus:-outline-offset-2 focus:outline-teal-600 [&::-webkit-search-cancel-button]:hidden"
       oninput={() => {
         open = true;
         run(query);
       }}
       onfocus={() => (open = true)}
-      onblur={() => setTimeout(() => (open = false), 120)}
+      onblur={() =>
+        setTimeout(() => {
+          open = false;
+          if (!query.trim()) expanded = false;
+        }, 120)}
       {onkeydown}
     />
     <Icon name="search" class="pointer-events-none col-start-1 row-start-1 ml-3 size-4 self-center text-gray-400" />
     <kbd
-      class="pointer-events-none col-start-1 row-start-1 mr-2 self-center justify-self-end rounded border border-gray-200 px-1.5 font-sans text-[11px] text-gray-600"
+      class="pointer-events-none col-start-1 row-start-1 mr-2 self-center justify-self-end rounded border max-sm:hidden border-gray-200 px-1.5 font-sans text-[11px] text-gray-600"
       >{mac ? '⌘' : 'Ctrl '}K</kbd
     >
   </div>
+  {#if expanded}<button type="button" class="text-sm text-gray-600 sm:hidden" onclick={collapse}>Cancel</button>{/if}
 
   {#if open && query.trim()}
     <div

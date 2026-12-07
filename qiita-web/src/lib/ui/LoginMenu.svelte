@@ -48,6 +48,7 @@
   <Menu
     bind:open
     width="w-96"
+    panelClass="top-full max-sm:w-[calc(100vw-2rem)]"
     class="flex"
     triggerClass="flex items-center rounded-r-md border-l border-teal-600 bg-teal-700 px-2 text-white hover:bg-teal-600"
   >
@@ -59,15 +60,16 @@
       <label for="pat" class="mb-1 block text-xs font-medium text-gray-500">Log in with a personal access token</label>
       <div class="flex gap-2">
         {#if current && onDisk}
-          <Button size="xs" title="~/.qiita/tokens/{current.name}" onclick={loadFromDisk}>Load from disk</Button>
-          <span class="self-center text-xs text-gray-400">or</span>
+          <!-- The CLI's token file answers loopback only, so a phone on the LAN never has it. -->
+          <Button size="xs" class="max-sm:hidden" title="~/.qiita/tokens/{current.name}" onclick={loadFromDisk}>Load from disk</Button>
+          <span class="self-center text-xs text-gray-400 max-sm:hidden">or</span>
         {/if}
         <TextInput
           id="pat"
           type="password"
           placeholder="qk_…"
           size="xs"
-          class="min-w-0 flex-1"
+          class="min-w-0 flex-1 max-sm:text-base"
           bind:value={draft}
           onkeydown={(e: KeyboardEvent) => e.key === 'Enter' && draft && auth.set(draft)}
         />

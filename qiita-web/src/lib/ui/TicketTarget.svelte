@@ -23,7 +23,7 @@
   {#if n}
     <span class="min-w-0 [grid-area:1/1]" in:fly={{ y: 6, duration: still() ? 0 : 200, delay: still() ? 0 : OUT, easing: cubicOut }}>
       <span class="block h-5 max-w-[20rem] truncate" title={n.label}>
-        {#if n.href}<TextLink href={n.href}>{n.label}</TextLink>{:else}{n.label}{/if}
+        {#if n.href}<TextLink href={n.href} class="inline">{n.label}</TextLink>{:else}{n.label}{/if}
       </span>
       <span class="block h-4 truncate text-xs text-gray-500">{[extra, scopeLabel(target)].filter(Boolean).join(' · ')}</span>
     </span>

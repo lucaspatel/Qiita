@@ -12,6 +12,7 @@
     width = 'w-56',
     triggerClass = 'flex items-center gap-1.5 rounded-md px-2 py-1.5 text-sm text-gray-700 hover:bg-gray-100',
     class: className = '',
+    panelClass = '',
     label,
     trigger,
     children
@@ -21,6 +22,8 @@
     width?: string;
     triggerClass?: string;
     class?: string;
+    /** Extra classes on the panel, e.g. to place it apart from the trigger on a phone. */
+    panelClass?: string;
     /** The trigger's accessible name, when its content is only an icon. */
     label?: string;
     trigger: Snippet;
@@ -39,7 +42,7 @@
 
 <details bind:this={root} bind:open class={cn('relative', className)}>
   <summary aria-label={label} class={cn('cursor-pointer list-none [&::-webkit-details-marker]:hidden', triggerClass)}>{@render trigger()}</summary>
-  <div class={cn('absolute z-30 mt-2 py-1', POPOVER, width, align === 'right' ? 'right-0' : 'left-0')}>
+  <div class={cn('absolute z-30 mt-2 py-1', POPOVER, width, align === 'right' ? 'right-0' : 'left-0', panelClass)}>
     {@render children()}
   </div>
 </details>
