@@ -3,9 +3,13 @@
 // COO. Nothing here densifies; views (the grid's visible window, the PCoA's matrix) do
 // that for what they show.
 import { tableFromIPC, type Table } from 'apache-arrow';
-import { api, type ApiResult, type FeatureTableRequest, type Schemas } from './api';
+import { api, type ApiResult, type FeatureTableRequest, type Reference, type Schemas } from './api';
 
 export type ReferenceHandle = Schemas['ReferenceHandle'];
+
+/** Whether a table can be classified by `r`: a reference the server serves, not a host.
+ *  A reference does not say whether it carries a taxonomy; one without classifies nothing. */
+export const classifies = (r: Reference) => (r.status === 'active' || r.status === 'indexing') && !r.is_host;
 /** What a table's values are (`qiita_common.models.feature_table.FeatureTableValueKind`). */
 export type FeatureTableValueKind = 'count';
 /** A run setting: a value, or a reference's `{name, version}` under the key without `_idx`. */
