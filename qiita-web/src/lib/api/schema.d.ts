@@ -2836,12 +2836,12 @@ export interface paths {
          *     covers go back to `pending` until reconcile completes them. A FAILED re-run under
          *     a deprecated mask is retried with `allow_deprecated_mask` (`/run` refuses a
          *     deprecated mask). `actions/align_rerun.py` documents the checks; each refusal is
-         *     a 409 (404 for an unknown ticket, alignment or mask; 503 for the reasons in
-         *     `NOT_COMMITTED_REASONS`) whose detail carries a `reason` code and changes
-         *     nothing.
+         *     a 409 (404 for an unknown ticket, alignment or mask; 422 `submit_gate_refused`
+         *     when the stored ticket fails the submit gates, as `/run` applies them through
+         *     `authorize_redrive`; 503 for the reasons in `NOT_COMMITTED_REASONS`) whose detail
+         *     carries a `reason` code and changes nothing.
          *
-         *     system_admin only (`alignment_definition:lifecycle`), plus the align action's own
-         *     audience and scopes (`authorize_redrive_action`).
+         *     system_admin only (`alignment_definition:lifecycle`).
          */
         post: operations["rerun_alignment_block_route_api_v1_alignment_definition__alignment_idx__rerun_block_post"];
         delete?: never;
@@ -3809,7 +3809,9 @@ export interface paths {
          *     recorded as `created_by_idx`; only the owner is transferred when
          *     on-behalf creation is in play. An explicit `body.study_idx` (the band
          *     reserved for studies carried over from legacy Qiita) requires
-         *     system_admin; one already in use is a 409.
+         *     system_admin; one already in use is a 409. A study another transaction
+         *     holds uncommitted under the same accession or idx (an ENA import creating
+         *     it) is a 409 once `_ACCESSION_WRITE_LOCK_TIMEOUT_MS` runs out.
          */
         post: operations["create_study_route_api_v1_study_post"];
         delete?: never;
@@ -3864,7 +3866,9 @@ export interface paths {
          *     row serialize at the preflight: the second caller blocks until
          *     the first commits, then sees the post-commit `updated_at` and
          *     412s on its now-stale If-Match header. Uniqueness violations on
-         *     ena_study_accession map to 409 via the shared helper; FK violations
+         *     ena_study_accession map to 409 via the shared helper, and a wait on an
+         *     uncommitted study holding the accession (an ENA import creating it)
+         *     that outlasts `_ACCESSION_WRITE_LOCK_TIMEOUT_MS` to 409; FK violations
          *     to the generic 422; the role-typed FK trigger on
          *     principal_investigator_idx (a candidate non-user principal) to a
          *     disambiguated 422.
@@ -5052,7 +5056,8 @@ export interface paths {
          * Get Work Ticket Step Logs
          * @description Read a bounded tail of a step attempt's stdout/stderr.
          *
-         *     The logs live in the attempt's `logs/` directory (layout: `workspace.py`). A
+         *     The logs live in the attempt's `logs/` directory (layout: `workspace.py`); once
+         *     scratch reclaim has compressed one, the tail it kept is served instead. A
          *     native step's logs are written by the orchestrator (owned
          *     `qiita-orch:qiita-pipeline`, mode 2770), which the CP reads off shared scratch
          *     (its service account is in `qiita-pipeline`); an in-process `action:` step's logs
