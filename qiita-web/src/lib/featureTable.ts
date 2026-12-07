@@ -8,7 +8,10 @@ import { api, type ApiResult, type FeatureTableRequest, type Schemas } from './a
 export type ReferenceHandle = Schemas['ReferenceHandle'];
 /** What a table's values are (`qiita_common.models.feature_table.FeatureTableValueKind`). */
 export type FeatureTableValueKind = 'count';
-type Parameter = string | number | boolean;
+/** A run setting: a value, or a reference's `{name, version}` under the key without `_idx`. */
+type Parameter = string | number | boolean | ReferenceHandle;
+/** A live prep_sample of the cohort with no column (`FeatureTableLeftOut`). */
+export type LeftOut = { biosample: string; reason: 'not_processed' | 'unavailable_at_ena' };
 
 /** The table's columns, carried as JSON in the stream's schema metadata
  *  (`FeatureTableSamples`). The answer is a stream, so the OpenAPI spec does not carry
@@ -19,6 +22,7 @@ type SamplesPart = {
   parameters: Record<string, Parameter | null>;
   taxonomy?: ReferenceHandle | null;
   samples: { export_id: string; biosample: string }[];
+  left_out?: LeftOut[];
 };
 
 export type FeatureTable = {
@@ -26,8 +30,10 @@ export type FeatureTable = {
   method: string;
   /** Counts (rarefiable) or relative abundances (not rarefiable). */
   valueKind: FeatureTableValueKind;
-  /** The settings the runs share. */
+  /** Every setting of the table's one run. */
   parameters: Record<string, Parameter | null>;
+  /** The cohort's prep_samples the table holds no column for, by biosample. */
+  leftOut: LeftOut[];
   /** The reference that classified the features, when the request named one. */
   taxonomy: ReferenceHandle | null;
   /** Column names, by code: each processed sample's QM. */
@@ -123,6 +129,7 @@ export function parseFeatureTable(bytes: ArrayBuffer | Uint8Array): FeatureTable
     valueKind: cols.value_kind,
     parameters: cols.parameters,
     taxonomy: cols.taxonomy ?? null,
+    leftOut: cols.left_out ?? [],
     samples,
     biosampleOf: Object.fromEntries(cols.samples.map((x) => [x.export_id, x.biosample])),
     features,

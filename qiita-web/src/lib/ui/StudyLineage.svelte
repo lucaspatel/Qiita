@@ -8,6 +8,7 @@
     ASSEMBLY_STATS,
     assemblyStats,
     buildLineage,
+    canRerun,
     liveOnly,
     MASK_STATS,
     type AssemblyStat,
@@ -25,6 +26,7 @@
     loadLineageInputs,
     studyTable,
     tableColumns,
+    type LineageStep,
     type LoadedLineage
   } from '$lib/lineage/sources';
   import Alert from './Alert.svelte';
@@ -36,13 +38,14 @@
   import { CHECK } from './styles';
   import Grid from './grid/Grid.svelte';
   import { untrack } from 'svelte';
-  import { labelHeader } from '$lib/features/metadata/samples';
+  import { labelHeader, sampleIdentity } from '$lib/features/metadata/samples';
   import ValueScatter from './ValueScatter.svelte';
   import PcoaPlot from './PcoaPlot.svelte';
   import SpikeIn from './SpikeIn.svelte';
   import { FLAG_LABEL } from '$lib/spikein';
   import { loadSpikeIn, type SpikeData, type SpikeRow } from '$lib/spikeinLoad';
   import Spinner from './Spinner.svelte';
+  import TextLink from './TextLink.svelte';
   import { cn } from '$lib/utils';
   import { pyworker, type Pcoa, type Permanova } from '$lib/pyodide/pyodide.svelte';
   import FeatureTableGrid from './FeatureTableGrid.svelte';
@@ -50,9 +53,9 @@
   import { workflowsFor } from '$lib/nodeWorkflows';
   import { dropEmptySamples, keepFeatures, type FeatureTable, type ReferenceHandle } from '$lib/featureTable';
   import ColorPanel from './ColorPanel.svelte';
-  import { colorBy, fieldValue, natural, shapeBy } from '$lib/colorBy';
+  import { colorBy, defaultColorVar, fieldValue, natural, shapeBy } from '$lib/colorBy';
   import { metadataFields } from '$lib/features/metadata/samples';
-  import type { MetaField } from '$lib/api';
+  import type { ApiResult, MetaField } from '$lib/api';
   import { studyMetadata } from '$lib/studyMetadata.svelte';
   import { loadPlotPrefs, savePlotPrefs } from '$lib/plotPrefs';
   import {
@@ -64,27 +67,91 @@
     type TableView
   } from '$lib/tableViews';
 
-  // `studyHandle` is the study's QS: feature tables are asked for by it.
-  let { studyIdx, studyHandle }: { studyIdx: number; studyHandle: string } = $props();
+  // `studyIdx` is 0 while the page resolves it, and `studyHandle` (the study's QS,
+  // which feature tables are asked for by) null until its record is in: the card
+  // shows the one loading indicator from the page's first paint.
+  let { studyIdx, studyHandle }: { studyIdx: number; studyHandle: string | null } = $props();
+  const handle = () => {
+    if (studyHandle == null) throw new Error('feature table read before the study record');
+    return studyHandle;
+  };
 
   let inputs = $state.raw<LoadedLineage | null>(null);
-  // Each table's columns, as they load (see `loadTables`).
+  // Each table's columns, as they load (see `loadTables`), and the ones that failed.
   let tables = $state.raw<Map<string, TableColumns>>(new Map());
+  let tableErrors = $state.raw<string[]>([]);
+  // -1 until the reads start (they wait for the study's handle).
+  let tablesPending = $state(-1);
+  let tablesTotal = $state(0);
+  let tablesFor: LoadedLineage | null = null;
+  $effect(() => {
+    if (inputs && studyHandle && tablesFor !== inputs) {
+      tablesFor = inputs;
+      const idx = studyIdx;
+      untrack(() => loadTables(idx));
+    }
+  });
   // Sample labels are their biosamples' public names, which arrive with the study's
   // metadata; the graph draws before them. A table's columns are keyed by those
   // names, so the tables join only once they are in.
+  // A failed metadata load leaves the samples unnamed rather than the graph waiting.
+  const namesError = $derived(studyMetadata.studyIdx === studyIdx ? studyMetadata.error : '');
   const names = $derived(
     studyMetadata.ready(studyIdx)
       ? new Map(studyMetadata.samples.map((b) => [b.biosample_idx, biosampleName(b)]))
-      : null
+      : namesError
+        ? new Map<number, ReturnType<typeof biosampleName>>()
+        : null
   );
-  const data = $derived(
-    inputs
-      ? { groups: buildLineage({ ...inputs, names: names ?? new Map(), tables: names ? tables : new Map() }) }
-      : null
+  // The graph draws once, whole: after its inputs, the sample names and every
+  // table have answered, so no node pops in later.
+  const fresh = $derived(
+    inputs && names && tablesPending === 0 ? { groups: buildLineage({ ...inputs, names, tables }) } : null
   );
-  let loading = $state(false);
-  let progress = $state<{ done: number; total: number } | null>(null);
+  // A reload (after a submit) keeps the last whole graph on screen until the new one is.
+  let shown = $state.raw<{ idx: number; groups: LineageGroup[] } | null>(null);
+  $effect(() => {
+    if (fresh) shown = { idx: studyIdx, groups: fresh.groups };
+  });
+  const data = $derived(fresh ?? (shown?.idx === studyIdx ? shown : null));
+  // The one loading indicator: a step label (the first step not done) and a ring.
+  // Each step holds a fixed share of the ring, filled by its own count as that
+  // arrives (a step not yet counted is empty), so the ring reaches the end only
+  // when every step has; `shownProgress` keeps it from ever moving back.
+  const STEP_SHARE = { study: 0.05, samples: 0.45, pools: 0.15, names: 0.2, tables: 0.15 };
+  let steps = $state<Partial<Record<LineageStep, [number, number]>>>({});
+  const loadState = $derived.by(() => {
+    const meta = studyMetadata.studyIdx === studyIdx && studyIdx ? studyMetadata : null;
+    const count = (what: string, got: [number, number] | null | undefined) =>
+      got && { label: `Loading ${what} (${got[0].toLocaleString()} of ${got[1].toLocaleString()})…`, frac: got[1] ? got[0] / got[1] : 1 };
+    const list: [keyof typeof STEP_SHARE, { label: string; frac: number }][] = [
+      ['study', { label: 'Loading study…', frac: studyIdx && studyHandle != null ? 1 : 0 }],
+      ['samples', count('sequenced samples', steps.samples) ?? { label: 'Loading sequenced samples…', frac: 0 }],
+      ['pools', count('pools', steps.pools) ?? { label: 'Loading pools…', frac: 0 }],
+      [
+        'names',
+        meta?.error
+          ? { label: '', frac: 1 }
+          : (count('sample names', meta?.total ? [meta.samples.length, meta.total] : null) ?? { label: 'Loading sample names…', frac: 0 })
+      ],
+      [
+        'tables',
+        count('feature tables', tablesPending >= 0 ? [tablesTotal - tablesPending, tablesTotal] : null) ?? {
+          label: 'Loading feature tables…',
+          frac: 0
+        }
+      ]
+    ];
+    return {
+      label: list.find(([, x]) => x.frac < 1)?.[1].label ?? 'Loading…',
+      progress: list.reduce((a, [k, x]) => a + STEP_SHARE[k] * x.frac, 0)
+    };
+  });
+  let shownProgress = $state(0);
+  $effect(() => {
+    const p = loadState.progress;
+    untrack(() => p > shownProgress && (shownProgress = p));
+  });
   let error = $state('');
   // Selected node per group (keyed by prep protocol).
   let selected = $state<Record<string, string | null>>({});
@@ -104,6 +171,7 @@
   }
 
   function openLauncher(g: LineageGroup, node: LineageNode) {
+    rerunOf = { ...rerunOf, [g.prep_protocol]: null };
     const ws = workflowsFor(node, g);
     const wf = ws.find((w) => w.form) ?? ws[0];
     launch = { ...launch, [g.prep_protocol]: { from: node.id, workflow: wf.id } };
@@ -144,7 +212,6 @@
     setViews(key, [...(viewsFor[key] ?? []).filter((x) => viewId(x) !== id), view]);
     launch = { ...launch, [key]: null };
     selected = { ...selected, [key]: id };
-    if (!colorVar[key]) colorVar = { ...colorVar, [key]: 'qiita_sample_type' };
     if (from.table && !pcoaFor[id]) loadPcoa(id, from.table, key, view.taxonomy);
   }
 
@@ -166,6 +233,15 @@
     return v ? { key: n.id, ref: n.table, taxonomy: v.taxonomy } : null;
   }
 
+  /** Select `n` (or clear it, when it is the selection), reading its table's plot the
+   *  first time. */
+  function toggleNode(g: LineageGroup, n: LineageNode) {
+    const sel = selected[g.prep_protocol] ?? null;
+    selected = { ...selected, [g.prep_protocol]: sel === n.id ? null : n.id };
+    const t = tableOf(g, n);
+    if (t && !pcoaFor[t.key]) loadPcoa(t.key, t.ref, g.prep_protocol, t.taxonomy);
+  }
+
   function toggleChosen(g: LineageGroup, idxs: number[], on: boolean) {
     // eslint-disable-next-line svelte/prefer-svelte-reactivity -- local to the function, never state
     const cur = new Set(chosen[g.prep_protocol] ?? []);
@@ -173,48 +249,50 @@
     chosen = { ...chosen, [g.prep_protocol]: [...cur] };
   }
 
-  // The actions that land a pool's reads; a sample whose pool's one failed shows
-  // `failed` at Reads, and re-running that ticket re-fetches what is missing.
-  const INGEST_ACTIONS = ['bcl-convert', 'golay-demux', 'download-ena-study'];
-  let retryFor = $state<Record<string, { busy: boolean; text: string; ok: boolean } | null>>({});
+  // Re-run (see `canRerun`): picks the failed samples of a node and re-drives their
+  // tickets.
+  let rerunOf = $state<Record<string, string | null>>({});
+  let rerunResult = $state<Record<string, { busy: boolean; text: string; ok: boolean } | null>>({});
+  const visibleTickets = $derived(new Set([...(inputs?.poolTickets.values() ?? [])].flat().map((t) => t.work_ticket_idx)));
 
-  async function retryFailedReads(g: LineageGroup, node: LineageNode) {
+  const rerunnable = (s: LineageSample, node: LineageNode) => canRerun(s, node, visibleTickets);
+
+  function startRerun(g: LineageGroup, node: LineageNode) {
     const key = g.prep_protocol;
-    const pools = [
+    launch = { ...launch, [key]: null };
+    rerunOf = { ...rerunOf, [key]: node.id };
+    rerunResult = { ...rerunResult, [key]: null };
+    chosen = { ...chosen, [key]: g.samples.filter((x) => rerunnable(x, node)?.ok).map((x) => x.prep_sample_idx) };
+  }
+
+  async function rerun(g: LineageGroup, node: LineageNode) {
+    const key = g.prep_protocol;
+    const pick = new Set(chosen[key] ?? []);
+    const tickets = [
       ...new Set(
-        g.samples
-          .filter((s) => s.cells[node.id]?.state === 'failed' && s.sequenced_pool_idx != null)
-          .map((s) => s.sequenced_pool_idx!)
+        g.samples.flatMap((x) => {
+          const r = pick.has(x.prep_sample_idx) ? rerunnable(x, node) : null;
+          return r?.ok ? [r.ticket] : [];
+        })
       )
     ];
-    retryFor = { ...retryFor, [key]: { busy: true, text: '', ok: true } };
+    rerunResult = { ...rerunResult, [key]: { busy: true, text: '', ok: true } };
     const done: string[] = [];
     const failed: string[] = [];
-    for (const pool of pools) {
-      const list = await api.tickets({ all: true, state: 'failed', sequenced_pool_idx: pool, limit: 50 });
-      if (!list.ok) {
-        failed.push(`pool ${pool}: ${list.detail}`);
-        continue;
-      }
-      const ticket = list.data.tickets
-        .filter((t) => INGEST_ACTIONS.includes(t.action_id))
-        .sort((a, b) => b.work_ticket_idx - a.work_ticket_idx)[0];
-      if (!ticket) {
-        failed.push(`pool ${pool}: no failed ingest ticket`);
-        continue;
-      }
-      const r = await api.runWorkTicket(ticket.work_ticket_idx);
-      if (r.ok) done.push(`#${ticket.work_ticket_idx}`);
-      else failed.push(`#${ticket.work_ticket_idx}: ${r.detail}`);
+    for (const t of tickets) {
+      const r = await api.runWorkTicket(t);
+      if (r.ok) done.push(`#${t}`);
+      else failed.push(`#${t}: ${r.detail}`);
     }
-    retryFor = {
-      ...retryFor,
+    rerunResult = {
+      ...rerunResult,
       [key]: {
         busy: false,
         ok: failed.length === 0,
-        text: [done.length ? `restarted ${done.join(', ')}` : '', ...failed].filter(Boolean).join('; ')
+        text: [done.length ? `Restarted ${done.join(', ')}` : '', ...failed].filter(Boolean).join('; ')
       }
     };
+    rerunOf = { ...rerunOf, [key]: null };
     if (done.length) load(studyIdx);
   }
   let loadedFor = -1;
@@ -227,22 +305,21 @@
   });
 
   async function load(idx: number) {
-    loading = true;
     error = '';
-    progress = null;
+    steps = {};
+    tablesPending = -1;
+    if (!shown) shownProgress = 0;
     studyMetadata.load(idx);
-    const r = await loadLineageInputs(idx, (done, total) => {
-      if (idx === studyIdx) progress = { done, total };
+    const r = await loadLineageInputs(idx, (step, done, total) => {
+      if (idx === studyIdx) steps = { ...steps, [step]: [done, total] };
     });
     if (idx !== studyIdx) return;
-    loading = false;
     if (!r.ok) {
       error = `HTTP ${r.status} — ${r.detail}`;
       inputs = null;
       return;
     }
     inputs = r.data;
-    loadTables(idx);
     const built = buildLineage({ ...r.data, names: new Map(), tables });
     // Pick up the last settings chosen here; each is checked against the data
     // before it is used (see the validation effect and the depth restores).
@@ -263,15 +340,22 @@
     continuousFor = cont;
   }
 
-  /** Read every table the graph has a node for, filling in its samples as each
-   *  arrives. A table that fails leaves its samples blank; its node says why when
-   *  opened. */
+  /** Read every table the graph has a node for. A table that fails is left out of
+   *  the graph, and named above it. */
   function loadTables(idx: number) {
     const refs = new Map(inputs!.tableRuns.map((run) => [tableKey(tableRef(run)), tableRef(run)]));
+    tables = new Map();
+    tableErrors = [];
+    tablesTotal = refs.size;
+    tablesPending = refs.size;
     for (const [key, ref] of refs)
-      studyTable(studyHandle, ref).then((r) => {
+      studyTable(handle(), ref).then((r) => {
+        if (idx !== studyIdx) return;
         // eslint-disable-next-line svelte/prefer-svelte-reactivity -- a copy that is assigned whole, never mutated once state
-        if (r.ok && idx === studyIdx) tables = new Map(tables).set(key, tableColumns(r.data));
+        if (r.ok) tables = new Map(tables).set(key, tableColumns(r.data));
+        // 404: no run of that setting covered this study, so it has no such table.
+        else if (r.status !== 404) tableErrors = [...tableErrors, `${key}: ${r.detail}`];
+        tablesPending--;
       });
   }
 
@@ -338,7 +422,6 @@
     'pending',
     'failed',
     'invalidated',
-    'no_data',
     'not_started'
   ];
   const STATE_BAR: Record<LineageState, string> = {
@@ -347,8 +430,7 @@
     pending: 'bg-amber-400',
     failed: 'bg-red-500',
     invalidated: 'bg-red-300',
-    no_data: 'bg-gray-400',
-    not_started: 'bg-gray-200'
+    not_started: 'bg-gray-300'
   };
   const STATE_TONE: Record<LineageState, BadgeTone> = {
     completed: 'green',
@@ -356,10 +438,10 @@
     pending: 'amber',
     failed: 'red',
     invalidated: 'red',
-    no_data: 'gray',
     not_started: 'gray'
   };
-  const stateLabel = (s: string) => s.replace('_', ' ');
+  // `not_started` -> "Not started" (CSS `capitalize` would make it "Not Started").
+  const stateLabel = (s: string) => s.charAt(0).toUpperCase() + s.slice(1).replace('_', ' ');
   // A banner between the plots and the samples table: its edge is on top.
   const EDGE = 'border-t border-b-0';
   // `short_read_metagenomics` → "Short read metagenomics".
@@ -377,16 +459,21 @@
     }));
   }
 
-  /** One line under a node's label: a product says how many samples it holds;
-   *  a stage lists its non-zero states. */
-  function summary(n: LineageNode): string {
-    if (n.kind === 'product') {
-      const k = n.counts.completed ?? 0;
-      return `${k} sample${k === 1 ? '' : 's'}`;
-    }
-    return STATE_ORDER.filter((s) => n.counts[s])
-      .map((s) => `${n.counts[s]} ${stateLabel(s)}`)
+  /** The split a node's bar draws, for its hover: the three states a tech acts on
+   *  always, any other only when some sample is in it. */
+  const ALWAYS: LineageState[] = ['completed', 'failed', 'not_started'];
+  const split = (n: LineageNode) =>
+    STATE_ORDER.filter((s) => n.counts[s] || (n.kind !== 'product' && ALWAYS.includes(s)))
+      .map((s) => `${stateLabel(s)} ${(n.counts[s] ?? 0).toLocaleString()}`)
       .join(' · ');
+
+  /** The node's second line: a view's reference, a table's sample count; none for a
+   *  stage, whose bar carries its counts. */
+  function subline(n: LineageNode): string {
+    if (isViewId(n.id)) return n.detail ?? '';
+    if (n.kind !== 'product') return '';
+    const k = n.counts.completed ?? 0;
+    return `${k.toLocaleString()} sample${k === 1 ? '' : 's'}`;
   }
 
   /** The nodes from a root down to `n` (inclusive) that measure a per-sample
@@ -413,11 +500,24 @@
       .sort((a, b) => depth(a.id) - depth(b.id));
   }
 
+  // The lab's own name for a sample, beside its public one, so a tech finds it.
+  const sampleName = (biosampleIdx: number) => {
+    const b = studyMetadata.studyIdx === studyIdx ? studyMetadata.byIdx.get(biosampleIdx) : undefined;
+    return b ? sampleIdentity(b, 'sample_name') : '';
+  };
+  const hasNames = (g: LineageGroup) => g.samples.some((s) => sampleName(s.biosample_idx));
+  // A group spread over pools names each sample's: one biosample can be in two.
+  const multiPool = (g: LineageGroup) => new Set(g.samples.map((s) => s.sequenced_pool_idx)).size > 1;
+
   function detailColumns(g: LineageGroup, n: LineageNode) {
     return [
       { key: 'sample', label: labelHeader(g.samples.map((s) => s.label_source)) },
+      ...(hasNames(g) ? [{ key: 'name', label: 'Sample name' }] : []),
+      ...(multiPool(g) ? [{ key: 'pool', label: 'Pool' }] : []),
       ...valueChain(g, n).map((v) => ({ key: `v:${v.id}`, label: v.value_label! })),
-      ...statColumns(n)
+      ...statColumns(n),
+      // Why a completed step yielded nothing ("0 reads after demux"), and the like.
+      ...(g.samples.some((s) => s.cells[n.id]?.note) ? [{ key: 'note', label: 'Detail' }] : [])
     ];
   }
 
@@ -456,7 +556,10 @@
 
   async function loadPcoa(processingIdx: string, ref: TableRef, protocol: string, taxonomy?: ReferenceHandle) {
     pcoaFor = { ...pcoaFor, [processingIdx]: { state: 'loading' } };
-    const loaded = await studyTable(studyHandle, ref, taxonomy);
+    // Anything thrown on the way ends in the panel's error, never an endless spinner.
+    const loaded = await studyTable(handle(), ref, taxonomy).catch(
+      (e): ApiResult<FeatureTable> => ({ ok: false, status: 0, detail: String(e) })
+    );
     if (!loaded.ok) {
       pcoaFor = { ...pcoaFor, [processingIdx]: { state: 'error', message: `feature table: ${loaded.detail}` } };
       return;
@@ -471,20 +574,20 @@
       const ref = `${taxonomy.name} ${taxonomy.version}`;
       const message = data.features.length
         ? `Only ${data.samples.length} sample${data.samples.length === 1 ? '' : 's'} hold a feature ${ref} classifies; a PCoA needs three.`
-        : `${ref} classifies none of this table's features: it has no taxonomy, or none of these features.`;
+        : `${ref} classifies none of these features.`;
       pcoaFor = { ...pcoaFor, [processingIdx]: { state: 'error', message } };
       return;
     }
     const table = { ok: true as const, data };
     try {
-      let pcoa = await pyworker.pcoa(table.data);
+      let pcoa = await pyworker.pcoa(table.data, null, processingIdx);
       // Restore the last depth, if a sample still has exactly that depth, before
       // anything is shown, so the plot draws once at the depth it will stay at.
       const saved = loadPlotPrefs(studyIdx, protocol).pcoaDepth;
       if (saved != null && table.data.valueKind === 'count') {
         try {
           if (!pcoa.depths.includes(saved)) throw new Error('no sample has that depth any more');
-          pcoa = await pyworker.pcoa(table.data, saved);
+          pcoa = await pyworker.pcoa(table.data, saved, processingIdx);
         } catch (e) {
           savePlotPrefs(studyIdx, protocol, { pcoaDepth: null });
           console.warn(`Saved PCoA depth ${saved} not restored:`, e);
@@ -501,7 +604,7 @@
     if (cur?.state !== 'ok') return;
     pcoaFor = { ...pcoaFor, [processingIdx]: { ...cur, busy: true } };
     try {
-      const pcoa = await pyworker.pcoa(cur.table, depth);
+      const pcoa = await pyworker.pcoa(cur.table, depth, processingIdx);
       pcoaFor = { ...pcoaFor, [processingIdx]: { ...cur, pcoa, busy: false } };
       savePlotPrefs(studyIdx, protocol, { pcoaDepth: depth });
     } catch (e) {
@@ -578,8 +681,8 @@
     return shapeBy(Object.fromEntries(keys.map((k) => [k, fieldValue(m.byLabel[biosampleOf(k)]?.[v])])));
   }
 
-  // Settings restored from storage are checked once the metadata is in: a saved
-  // variable the study no longer has falls back to the default.
+  // Settings restored from storage are checked once the metadata is in: an unset
+  // color, or a saved variable the study no longer has, takes the default.
   $effect(() => {
     for (const g of groups) {
       const m = metaFor[g.prep_protocol];
@@ -587,8 +690,7 @@
       const vars = variablesOf(m.byLabel);
       const key = g.prep_protocol;
       const c = colorVar[key];
-      if (c && !vars.includes(c))
-        untrack(() => (colorVar = { ...colorVar, [key]: vars.includes('qiita_sample_type') ? 'qiita_sample_type' : (vars[0] ?? '') }));
+      if (!c || !vars.includes(c)) untrack(() => (colorVar = { ...colorVar, [key]: defaultColorVar(m.byLabel, vars) }));
       const sh = shapeVar[key];
       if (sh && !vars.includes(sh)) untrack(() => (shapeVar = { ...shapeVar, [key]: '' }));
     }
@@ -609,7 +711,8 @@
   // The PERMANOVA for each group's current (variable, depth), recomputed whenever
   // either changes; a stale answer (an older request's) is dropped.
   let permFor = $state<Record<string, Permanova | string | null>>({});
-  let permSeq = 0;
+  // Per group, so one group's request doesn't drop another's answer.
+  const permSeq: Record<string, number> = {};
   $effect(() => {
     for (const g of groups) {
       const sel = selected[g.prep_protocol];
@@ -624,12 +727,12 @@
         untrack(() => (permFor = { ...permFor, [key]: 'A continuous variable has no groups to test.' }));
         continue;
       }
-      const seq = ++permSeq;
+      const seq = (permSeq[key] = (permSeq[key] ?? 0) + 1);
       const groups = coloring.groups;
       untrack(() => (permFor = { ...permFor, [key]: null }));
-      pyworker.permanova(groups).then(
-        (r) => seq === permSeq && (permFor = { ...permFor, [key]: r }),
-        (e) => seq === permSeq && (permFor = { ...permFor, [key]: `PERMANOVA failed: ${String(e)}` })
+      pyworker.permanova(groups, t!.key).then(
+        (r) => seq === permSeq[key] && (permFor = { ...permFor, [key]: r }),
+        (e) => seq === permSeq[key] && (permFor = { ...permFor, [key]: `PERMANOVA failed: ${String(e)}` })
       );
     }
   });
@@ -645,9 +748,14 @@
       .map((s) => ({
         __idx: s.prep_sample_idx,
         sample: s.label,
+        name: sampleName(s.biosample_idx),
+        pool: s.sequenced_pool_idx,
+        __run: s.sequencing_run_idx,
         ...Object.fromEntries(chain.map((v) => [`v:${v.id}`, s.cells[v.id]?.value ?? '—'])),
         ...nodeStats(n, s, run),
-        __state: s.cells[n.id]?.state ?? 'not_started'
+        __state: s.cells[n.id]?.state ?? 'not_started',
+        note: s.cells[n.id]?.note ?? '',
+        __ticket: s.cells[n.id]?.ticket ?? null
       }));
   }
 
@@ -794,6 +902,11 @@
   const producedBy = (n: LineageNode) =>
     isViewId(n.id) || n.kind !== 'product' ? (n.detail ?? '') : '';
   let edgeHover = $state<{ key: string; x: number; y: number; text: string } | null>(null);
+  // The node whose status stripe is hovered, or which has focus, by `protocol:node id`;
+  // its split is also the node's accessible description.
+  const splitId = (g: LineageGroup, n: LineageNode) =>
+    `split-${`${g.prep_protocol}-${n.id}`.replace(/[^A-Za-z0-9_-]/g, '_')}`;
+  let barHover = $state<string | null>(null);
 </script>
 
 {#snippet pairs(entries: [string, unknown][])}
@@ -807,20 +920,28 @@
   </dl>
 {/snippet}
 
-{#if loading && !data}
-  <Card title="Processing lineage">
-    <Spinner label="Loading lineage…" progress={progress?.total ? progress.done / progress.total : undefined} />
-  </Card>
-{:else if error}
+{#if error}
   <Card title="Processing lineage"><PanelMessage tone="error">{error}</PanelMessage></Card>
-{:else if data && data.groups.length === 0}
+{:else if !data}
+  <Card title="Processing lineage">
+    <Spinner label={loadState.label} progress={shownProgress} />
+  </Card>
+{:else if data.groups.length === 0}
   <Card title="Processing lineage">
     <PanelMessage>No sequenced samples in this study yet.</PanelMessage>
   </Card>
-{:else if data}
+{:else}
   <!-- One card, a row per prep protocol. The graphs are left-aligned so the same
        stage sits in the same column on every row. -->
   <Card bodyClass="divide-y divide-gray-200" title="Processing lineage">
+    {#if namesError}
+      <Alert tone="warn" variant="banner" class="border-b-0">Sample names unavailable ({namesError}); feature tables can't be matched to samples.</Alert>
+    {/if}
+    {#if tableErrors.length}
+      <Alert tone="error" variant="banner" class="border-b-0">
+        Feature table{tableErrors.length === 1 ? '' : 's'} could not be read, so {tableErrors.length === 1 ? 'it is' : 'they are'} left out: {tableErrors.join('; ')}
+      </Alert>
+    {/if}
     {#if inputs?.unreadable}
       <Alert tone="warn" variant="banner" class="border-b-0">
         {inputs.unreadable.toLocaleString()} sequenced sample{inputs.unreadable === 1 ? '' : 's'} could not be read
@@ -875,13 +996,8 @@
                     {y1}
                     {x2}
                     {y2}
-                    stroke={edgeHover?.key === key
-                      ? '#0f766e'
-                      : b.node.kind === 'product'
-                        ? '#cbd5e1'
-                        : '#9ca3af'}
+                    stroke={edgeHover?.key === key ? '#0f766e' : '#9ca3af'}
                     stroke-width={edgeHover?.key === key ? 2.5 : 1.5}
-                    stroke-dasharray={b.node.kind === 'product' ? '4 3' : undefined}
                     marker-end="url(#lin-arrow-{g.prep_protocol})"
                   />
                   {#if action}
@@ -910,7 +1026,7 @@
                   y1={y(l.from.r) + NODE_H / 2}
                   x2={x(l.c)}
                   y2={y(l.r) + NODE_H / 2}
-                  stroke={launch[g.prep_protocol]?.from === l.from.node.id ? '#0f766e' : '#cbd5e1'}
+                  stroke="#cbd5e1"
                   stroke-width="1.5"
                   stroke-dasharray="4 3"
                   marker-end="url(#lin-arrow-{g.prep_protocol})"
@@ -919,48 +1035,64 @@
             </svg>
 
             {#each L.placed as p (p.node.id)}
-              {@const isProduct = p.node.kind === 'product'}
               {@const isView = isViewId(p.node.id)}
+              <!-- One style for every node: a ring marks the selection, a superseded
+                   one is faded, and one computed in this browser has a dashed edge. -->
               <button
-                class="absolute flex flex-col overflow-hidden rounded-lg border text-center transition {isView
-                  ? `border-dashed bg-white/50 opacity-80 hover:opacity-100 ${sel === p.node.id ? 'border-violet-500 ring-1 ring-violet-400' : 'border-violet-300 hover:border-violet-400'}`
-                  : sel === p.node.id
-                    ? 'border-teal-500 ring-1 ring-teal-500'
-                    : isProduct
-                      ? 'border-dashed border-teal-300 bg-teal-50/40 hover:border-teal-400'
-                      : 'border-gray-200 bg-white hover:border-gray-300'} {p.node.superseded
-                  ? 'border-dashed opacity-50 hover:opacity-100'
+                class="absolute flex flex-col overflow-hidden rounded-lg border bg-white text-center transition {isView
+                  ? 'border-dashed border-gray-300 hover:border-gray-400'
+                  : 'border-gray-200 hover:border-gray-300'} {sel === p.node.id ? 'ring-2 ring-teal-500' : ''} {p.node
+                  .superseded
+                  ? 'opacity-50 hover:opacity-100'
                   : ''}"
                 style="left:{x(p.c)}px;top:{y(p.r)}px;width:{NODE_W}px;height:{NODE_H}px"
-                title={p.node.superseded ? `Superseded: ${p.node.superseded}` : undefined}
-                onclick={() => {
-                  selected = { ...selected, [g.prep_protocol]: sel === p.node.id ? null : p.node.id };
-                  const t = tableOf(g, p.node);
-                  if (t && !pcoaFor[t.key]) loadPcoa(t.key, t.ref, g.prep_protocol, t.taxonomy);
-                  // A node with a plot (a feature table, or two counts) colors by metadata.
-                  if (t || valueChain(g, p.node).length >= 2) {
-                    if (!colorVar[g.prep_protocol])
-                      colorVar = { ...colorVar, [g.prep_protocol]: 'qiita_sample_type' };
-                  }
-                }}
+                title={p.node.superseded
+                  ? `Superseded: ${p.node.superseded}`
+                  : isView
+                    ? 'Computed in this browser; not stored'
+                    : undefined}
+                aria-describedby={splitId(g, p.node)}
+                onclick={() => toggleNode(g, p.node)}
+                onfocus={() => (barHover = `${g.prep_protocol}:${p.node.id}`)}
+                onblur={() => (barHover = null)}
               >
                 <span class="flex flex-1 flex-col items-center justify-center gap-0.5 px-2">
                   <span class="text-sm leading-tight font-medium text-gray-900">{p.node.label}</span>
-                  <span class="text-[11px] leading-tight text-gray-500"
-                    >{isView ? (p.node.detail ?? '') : summary(p.node)}</span
-                  >
+                  {#if subline(p.node)}
+                    <span class="text-[11px] leading-tight text-gray-500">{subline(p.node)}</span>
+                  {/if}
                 </span>
-                <div class="flex h-1.5 w-full bg-gray-100">
-                  {#each segments(p.node) as seg (seg.state)}<div class={seg.cls} style="width:{seg.pct}%"></div>{/each}
-                </div>
+                <!-- The status stripe along the node's bottom edge (clipped to its
+                     corners); hovering it, or the strip of node above it, shows the
+                     split, as focusing the node does. -->
+                <span
+                  class="flex h-3 w-full items-end"
+                  role="presentation"
+                  onpointerenter={() => (barHover = `${g.prep_protocol}:${p.node.id}`)}
+                  onpointerleave={() => (barHover = null)}
+                >
+                  <span class="flex h-1.5 w-full bg-gray-100">
+                    {#each segments(p.node) as seg (seg.state)}<span class={seg.cls} style="width:{seg.pct}%"></span>{/each}
+                  </span>
+                </span>
               </button>
+              <span id={splitId(g, p.node)} class="sr-only">{split(p.node)}</span>
+              {#if barHover === `${g.prep_protocol}:${p.node.id}`}
+                <div
+                  class="pointer-events-none absolute z-20 -translate-x-1/2 -translate-y-full rounded bg-gray-900 px-2 py-1 text-[11px] whitespace-nowrap text-white shadow"
+                  style="left:{x(p.c) + NODE_W / 2}px;top:{y(p.r) - 4}px"
+                  role="tooltip"
+                >
+                  {split(p.node)}
+                </div>
+              {/if}
             {/each}
             {#each L.launchers as l (l.from.node.id)}
               {@const open = launch[g.prep_protocol]?.from === l.from.node.id}
               <button
-                class="absolute flex items-center justify-center gap-1.5 rounded-lg border border-dashed text-sm font-medium transition {open
-                  ? 'border-teal-500 bg-teal-50 text-teal-800 ring-1 ring-teal-500'
-                  : 'border-gray-300 bg-white/60 text-gray-500 hover:border-teal-400 hover:text-teal-700'}"
+                class="absolute flex items-center justify-center gap-1.5 rounded-lg border border-dashed border-gray-300 bg-white text-sm font-medium transition {open
+                  ? 'text-gray-800 ring-2 ring-teal-500'
+                  : 'text-gray-500 hover:border-gray-400 hover:text-gray-800'}"
                 style="left:{x(l.c)}px;top:{y(l.r)}px;width:{NODE_W}px;height:{NODE_H}px"
                 aria-expanded={open}
                 onclick={() =>
@@ -979,10 +1111,10 @@
             {#each L.placed.filter((p) => isViewId(p.node.id)) as p (p.node.id)}
               <button
                 type="button"
-                class="absolute z-10 flex size-5 items-center justify-center rounded-full text-xs text-violet-400 hover:bg-violet-100 hover:text-violet-700"
+                class="absolute z-10 flex size-5 items-center justify-center rounded-full text-xs text-gray-400 hover:bg-gray-100 hover:text-gray-700"
                 style="left:{x(p.c) + NODE_W - 22}px;top:{y(p.r) + 2}px"
-                aria-label="Remove this view"
-                title="Remove this view"
+                aria-label="Remove filtered feature table"
+                title="Remove filtered feature table"
                 onclick={() => removeView(g, p.node.id)}>✕</button
               >
             {/each}
@@ -1032,6 +1164,7 @@
                   node={fromNode}
                   onSubmitted={() => load(studyIdx)}
                   onView={(v) => addView(g, fromNode, v)}
+                  views={(viewsFor[g.prep_protocol] ?? []).filter((v) => v.from === fromNode.id)}
                 />
               {/key}
             {/if}
@@ -1057,7 +1190,7 @@
                     {#if pc.dropped.length}
                       <p class="px-4 pt-1 text-xs text-gray-500 sm:px-6">
                         {pc.dropped.length} sample{pc.dropped.length === 1 ? ' has' : 's have'} none of
-                        the classified features and {pc.dropped.length === 1 ? 'is' : 'are'} left out of the plot.
+                        the reference's features and {pc.dropped.length === 1 ? 'is' : 'are'} left out of the plot.
                       </p>
                     {/if}
                     <PcoaPlot
@@ -1186,21 +1319,33 @@
                 table={pc.table}
                 idHeader={labelHeader(g.samples.map((s) => s.label_source))}
                 name={`${studyHandle}.${g.prep_protocol}`}
+                nameOf={(b) => {
+                  const s = g.samples.find((x) => x.label === b);
+                  return s ? sampleName(s.biosample_idx) : '';
+                }}
                 bind:visibleLabels={
                   () => (visible[g.prep_protocol] ?? []).map((r) => String(r.sample)),
                   (v) => untrack(() => (visible = { ...visible, [g.prep_protocol]: v.map((l) => ({ sample: l })) }))
                 }
               />
             {:else}
-            {@const picking =
-              launched(g)?.node.id === selNode.id && launched(g)!.workflow?.takes
-                ? { takes: launched(g)!.workflow!.takes! }
+            {@const rerunning = rerunOf[g.prep_protocol] === selNode.id}
+            {@const picking = rerunning
+              ? {
+                  takes: (s: LineageSample, n: LineageNode) => !!rerunnable(s, n)?.ok,
+                  why: (s: LineageSample, n: LineageNode) => {
+                    const r = rerunnable(s, n);
+                    return r && !r.ok ? r.why : '';
+                  }
+                }
+              : launched(g)?.node.id === selNode.id && launched(g)!.workflow?.takes
+                ? { takes: launched(g)!.workflow!.takes!, why: () => '' }
                 : null}
-            {@const failedReads =
-              selNode.kind === 'reads' && !picking
-                ? g.samples.filter((s) => s.cells[selNode.id]?.state === 'failed').length
-                : 0}
-            {@const retry = retryFor[g.prep_protocol]}
+            <!-- What a re-run could take here, and, when none, the commonest reason. -->
+            {@const candidates = g.samples.map((s) => rerunnable(s, selNode)).filter((r) => r != null)}
+            {@const rerunOk = candidates.filter((r) => r.ok).length}
+            {@const rerunWhy = rerunOk ? '' : (candidates.find((r) => !r.ok) as { why: string } | undefined)?.why ?? ''}
+            {@const result = rerunResult[g.prep_protocol]}
             {@const conf = settingsOf(selNode.params)}
             {#if selNode.superseded}
               <Alert tone="warn" variant="banner" class={EDGE}>Superseded: {selNode.superseded}</Alert>
@@ -1212,20 +1357,19 @@
                   : ''}
               </Alert>
             {/if}
-            {#if failedReads || retry?.text}
-              <Alert tone={failedReads ? 'error' : retry?.ok ? 'success' : 'warn'} variant="banner" class={sc ? 'border-y-0' : EDGE}>
+            {#if rerunning}
+              {@const n = (chosen[g.prep_protocol] ?? []).length}
+              <Alert tone="info" variant="banner" class={sc ? 'border-y-0' : EDGE}>
                 {#snippet actions()}
-                  {#if failedReads}
-                    <Button size="xs" disabled={retry?.busy} onclick={() => retryFailedReads(g, selNode)}
-                      >{retry?.busy ? 'Retrying…' : 'Retry failed'}</Button
-                    >
-                  {/if}
+                  <Button size="xs" onclick={() => (rerunOf = { ...rerunOf, [g.prep_protocol]: null })}>Cancel</Button>
+                  <Button size="xs" variant="primary" disabled={!n || result?.busy} onclick={() => rerun(g, selNode)}
+                    >{result?.busy ? 'Re-running…' : `Re-run ${n}`}</Button
+                  >
                 {/snippet}
-                {#if failedReads}{failedReads} sample{failedReads === 1 ? '' : 's'} failed to produce reads.{/if}
-                {#if retry?.text}
-                  <span class="text-xs {retry.ok ? 'text-teal-700' : 'text-amber-800'}">{retry.text}</span>
-                {/if}
+                Pick the failed samples to re-run; each re-runs its ticket.
               </Alert>
+            {:else if result?.text}
+              <Alert tone={result.ok ? 'success' : 'error'} variant="banner" class={sc ? 'border-y-0' : EDGE}>{result.text}</Alert>
             {/if}
             {#snippet traceCell(r: Record<string, unknown>)}
               {@const on = traced[g.prep_protocol] === r.__idx}
@@ -1240,8 +1384,17 @@
                 >
               {/if}
             {/snippet}
+            {#snippet poolCell(r: Record<string, unknown>)}
+              {#if r.pool != null && r.__run != null}
+                <TextLink href="/sequencing/pool/{r.__run}/{r.pool}" class="font-normal">#{r.pool}</TextLink>
+              {:else}—{/if}
+            {/snippet}
             <Grid
-              columns={detailColumns(g, selNode).map((c) => ({ name: c.key, label: c.label, cell: c.key === 's:trace' ? traceCell : undefined }))}
+              columns={detailColumns(g, selNode).map((c) => ({
+                name: c.key,
+                label: c.label,
+                cell: c.key === 's:trace' ? traceCell : c.key === 'pool' ? poolCell : undefined
+              }))}
               rows={detailRows(g, selNode)}
               pageSize={25}
               pinFirst
@@ -1257,6 +1410,12 @@
               }
             >
               {#snippet toolbar()}
+                {#if candidates.length && !picking}
+                  <Button size="xs" disabled={!rerunOk} title={rerunWhy || undefined} onclick={() => startRerun(g, selNode)}
+                    >Re-run…</Button
+                  >
+                  {#if rerunWhy}<span class="text-xs text-gray-400">{rerunWhy}</span>{/if}
+                {/if}
                 {#if conf.length}
                   <button
                     type="button"
@@ -1304,7 +1463,7 @@
                       disabled={takeable.length === 0}
                       onchange={(e) => toggleChosen(g, takeable, e.currentTarget.checked)}
                     />
-                    Run
+                    {rerunning ? 'Re-run' : 'Run'}
                   </label>
                 {:else}
                   Status
@@ -1315,7 +1474,8 @@
                 {#if picking}
                   {@const sample = g.samples.find((s) => s.prep_sample_idx === r.__idx)}
                   {@const can = !!sample && picking.takes(sample, selNode)}
-                  <label class="flex items-center gap-2" title={can ? '' : `Can't run: ${stateLabel(st)}`}>
+                  {@const why = !can && sample ? picking.why(sample, selNode) || stateLabel(st) : ''}
+                  <label class="flex items-center gap-2" title={why || undefined}>
                     <input
                       type="checkbox"
                       class={cn(CHECK, 'disabled:opacity-40')}
@@ -1323,10 +1483,15 @@
                       checked={can && (chosen[g.prep_protocol] ?? []).includes(Number(r.__idx))}
                       onchange={(e) => toggleChosen(g, [Number(r.__idx)], e.currentTarget.checked)}
                     />
-                    {#if !can}<span class="text-xs text-gray-400 capitalize">{stateLabel(st)}</span>{/if}
+                    {#if !can}<span class="text-xs text-gray-400">{why}</span>{/if}
                   </label>
                 {:else}
-                  <Badge tone={STATE_TONE[st] ?? 'gray'} class="capitalize">{stateLabel(st)}</Badge>
+                  <span class="flex items-center gap-2 whitespace-nowrap">
+                    <Badge tone={STATE_TONE[st] ?? 'gray'}>{stateLabel(st)}</Badge>
+                    {#if r.__ticket != null}
+                      <TextLink href="/tickets/{r.__ticket}" class="text-xs font-normal">#{r.__ticket}</TextLink>
+                    {/if}
+                  </span>
                 {/if}
               {/snippet}
             </Grid>

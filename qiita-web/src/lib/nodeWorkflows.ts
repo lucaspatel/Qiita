@@ -18,8 +18,11 @@ export type WorkflowFormProps = {
   node: LineageNode;
   /** Called once a submission is in, to reload the lineage. */
   onSubmitted: () => void;
-  /** Adds a view of the node's table (for a workflow that makes one). */
+  /** Adds a view of the node's table (for a workflow that makes one), or opens the
+   *  one already there. */
   onView: (view: Omit<TableView, 'from'>) => void;
+  /** The views of the node's table already in the graph. */
+  views: TableView[];
 };
 
 export type NodeWorkflow = {
@@ -40,7 +43,7 @@ const featureTable = (n: LineageNode) => n.kind === 'product' && !isViewId(n.id)
 export const NODE_WORKFLOWS: NodeWorkflow[] = [
   {
     id: 'classify',
-    label: 'Classify with a reference',
+    label: "Filter by a reference's taxonomy",
     appliesTo: featureTable,
     form: ClassifyForm
   }

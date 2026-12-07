@@ -18,9 +18,10 @@ import type {
   MaskPrepSample
 } from './sources';
 
+/** Where a sample stands at a node. A step that ran to the end is `completed` even
+ *  when it yielded nothing; the cell's `note` says so ("0 reads after demux"). */
 export type LineageState =
   | 'completed'
-  | 'no_data'
   | 'pending'
   | 'processing'
   | 'failed'
@@ -48,8 +49,16 @@ export type LineageNode = {
   params?: Record<string, unknown>;
 };
 export type LineageEdge = { source: string; target: string };
-/** `stats`: what a sample measured at the node, beyond its state (see `MASK_STATS`). */
-export type LineageCell = { state: LineageState; value: number | null; stats?: Record<string, number | null> };
+/** `stats`: what a sample measured at the node, beyond its state (see `MASK_STATS`);
+ *  `note`: why it is in that state, where the state alone doesn't say; `ticket`: the
+ *  work ticket that put it there, when known. */
+export type LineageCell = {
+  state: LineageState;
+  value: number | null;
+  stats?: Record<string, number | null>;
+  note?: string;
+  ticket?: number;
+};
 export type LabelSource = 'biosample_accession' | 'ena_sample_accession' | 'export_entity_id';
 export type LineageSample = {
   prep_sample_idx: number;
@@ -82,7 +91,7 @@ export type SampleRow = {
   sequenced_pool_idx: number | null;
   /** The sample's minted read range, once its ingest minted one: how many reads it
    *  holds, and the state of the ticket that minted it. */
-  range: { reads: number; ticket_state: WorkTicketState | null } | null;
+  range: { reads: number; ticket: number | null; ticket_state: WorkTicketState | null } | null;
   /** The read counts the sample's last read mask wrote onto it, keyed as `MASK_STATS`;
    *  null until a mask has run. */
   masked: Record<MaskStat, number | null> | null;
@@ -113,6 +122,8 @@ export type LineageInputs = {
   names: Map<number, BiosampleName>;
   /** pool idx -> its demux state; absent where the caller cannot read it. */
   demux: Map<number, PoolDemuxState>;
+  /** pool idx -> the tickets touching it that the caller can list. */
+  poolTickets: Map<number, PoolTicket[]>;
   masks: { pool: number; mask: MaskDefinitionSummary; samples: MaskPrepSample[] }[];
   /** Gate-tracked runs (assembly) over each pool, with their per-sample rosters. */
   processing: { pool: number; run: Processing; samples: ProcessingPrepSample[] }[];
@@ -122,6 +133,29 @@ export type LineageInputs = {
   /** A table's key (`tableKey`) -> its columns, once loaded. */
   tables: Map<string, TableColumns>;
 };
+
+/** A ticket touching a pool, reduced to what the lineage reads off it. */
+export type PoolTicket = { work_ticket_idx: number; action_id: string; state: WorkTicketState };
+
+/** The actions that land a pool's reads. */
+export const INGEST_ACTIONS = ['bcl-convert', 'golay-demux', 'download-ena-study'];
+
+const IN_FLIGHT: WorkTicketState[] = ['pending', 'queued', 'processing'];
+
+/** Where a pool's `actions` stand, from its tickets: in flight if any one is, else
+ *  done if any one completed, else failed if one failed; null when none is listed.
+ *  A later refused ticket doesn't undo an earlier completed one. */
+function poolStage(tickets: PoolTicket[] | undefined, actions: string[]) {
+  const mine = (tickets ?? []).filter((t) => actions.includes(t.action_id)).sort((a, b) => b.work_ticket_idx - a.work_ticket_idx);
+  const find = (states: WorkTicketState[]) => mine.find((t) => states.includes(t.state));
+  const t = find(IN_FLIGHT);
+  if (t) return { stage: 'running' as const, ticket: t.work_ticket_idx };
+  const done = find(['completed', 'no_data']);
+  if (done) return { stage: 'done' as const, ticket: done.work_ticket_idx };
+  const failed = find(['failed', 'cancelled']);
+  if (failed) return { stage: 'failed' as const, ticket: failed.work_ticket_idx };
+  return null;
+}
 
 export const READS_NODE = 'reads';
 const maskNode = (m: number) => `mask:${m}`;
@@ -149,7 +183,7 @@ export const tableKey = (t: TableRef) =>
 // completes, and its failure is theirs.
 const RANGE_STATE: Record<WorkTicketState, LineageState> = {
   completed: 'completed',
-  no_data: 'no_data',
+  no_data: 'completed',
   failed: 'failed',
   cancelled: 'failed',
   processing: 'processing',
@@ -158,11 +192,11 @@ const RANGE_STATE: Record<WorkTicketState, LineageState> = {
 };
 
 // A sample without a range, by its pool's demux state: a demux that finished left
-// it none; one still running or failed says so; anything else is unknown (an ENA
-// download is not a demux, so its pool reads `not_submitted`).
+// it none (completed, with 0 reads); one still running or failed says so; anything
+// else is unknown (an ENA download is not a demux, so its pool reads `not_submitted`).
 const NO_READS: Record<PoolDemuxState, LineageState> = {
-  completed: 'no_data',
-  no_data: 'no_data',
+  completed: 'completed',
+  no_data: 'completed',
   in_flight: 'processing',
   failed: 'failed',
   not_submitted: 'not_started'
@@ -176,9 +210,10 @@ const MASK_STATE: Record<MaskPrepSample['mask_state'], LineageState> = {
 const ASSEMBLY_STATE: Record<ProcessingPrepSample['assembly_state'], LineageState> = {
   completed: 'completed',
   pending: 'pending',
-  no_data: 'no_data',
+  no_data: 'completed',
   invalidated: 'invalidated'
 };
+const NO_READS_NOTE = '0 reads after demux';
 
 // A run's settings as a node's detail: its scalar params, less the ones that say
 // what it is (already in the detail) and the internal idxs.
@@ -193,6 +228,12 @@ export function buildLineage(inp: LineageInputs): LineageGroup[] {
   const groups = new Map<string, Group>();
   const groupOfSample = new Map<number, Group>();
 
+  // A pool some sample's reads landed in: its ingest finished, so a sample of it with
+  // none has none to land.
+  const landed = new Set(
+    inp.samples.filter((r) => r.range?.ticket_state === 'completed').map((r) => r.sequenced_pool_idx)
+  );
+
   for (const row of inp.samples) {
     const protocol = inp.protocols.get(row.prep_protocol_idx) ?? `protocol ${row.prep_protocol_idx}`;
     let g = groups.get(protocol);
@@ -200,11 +241,22 @@ export function buildLineage(inp: LineageInputs): LineageGroup[] {
     const name = inp.names.get(row.biosample_idx);
     const pool = row.sequenced_pool_idx;
     const demux = pool == null ? undefined : inp.demux.get(pool);
-    const state: LineageState = row.range
-      ? RANGE_STATE[row.range.ticket_state ?? 'completed']
-      : demux
-        ? NO_READS[demux]
-        : 'not_started';
+    const ingest = pool == null ? null : poolStage(inp.poolTickets.get(pool), INGEST_ACTIONS);
+    let reads: LineageCell;
+    if (row.range)
+      reads = {
+        state: RANGE_STATE[row.range.ticket_state ?? 'completed'],
+        value: row.range.reads,
+        ...(row.range.ticket != null && { ticket: row.range.ticket })
+      };
+    else if (ingest?.stage === 'running') reads = { state: 'processing', value: null, ticket: ingest.ticket };
+    else if (ingest?.stage === 'done' || landed.has(pool))
+      reads = { state: 'completed', value: 0, note: NO_READS_NOTE, ...(ingest && { ticket: ingest.ticket }) };
+    else if (ingest) reads = { state: 'failed', value: null, ticket: ingest.ticket };
+    else {
+      const state = demux ? NO_READS[demux] : 'not_started';
+      reads = state === 'completed' ? { state, value: 0, note: NO_READS_NOTE } : { state, value: null };
+    }
     g.samples.set(row.prep_sample_idx, {
       prep_sample_idx: row.prep_sample_idx,
       biosample_idx: row.biosample_idx,
@@ -214,7 +266,7 @@ export function buildLineage(inp: LineageInputs): LineageGroup[] {
       label_source: name?.label_source ?? 'export_entity_id',
       sequencing_run_idx: pool == null ? null : (inp.poolRuns.get(pool) ?? null),
       sequenced_pool_idx: pool,
-      cells: { [READS_NODE]: { state, value: row.range?.reads ?? null } }
+      cells: { [READS_NODE]: reads }
     });
     groupOfSample.set(row.prep_sample_idx, g);
     g.nodes.set(READS_NODE, { id: READS_NODE, kind: 'reads', label: 'Reads', detail: null, counts: {}, value_label: 'Reads', superseded: null });
@@ -268,17 +320,35 @@ export function buildLineage(inp: LineageInputs): LineageGroup[] {
       node(g, { id: tableId, kind: 'product', label: 'Feature table', detail, value_label: null, table: ref });
       edge(g, READS_NODE, asvsId);
       edge(g, asvsId, tableId);
-      // A sample of a pool the table reached and not in it: one with no reads never
-      // will be; the rest are on their way (or failed, which only a run's ticket says).
+      // A sample of a pool the table reached and not in it: one with no reads is done
+      // with none; one whose reads aren't in hasn't started. One with reads is waiting
+      // while the pool's run is in flight; once it is done (or, with no ticket to
+      // read, since the pool reached the table) the run made no ASVs of them.
       for (const s of g.samples.values()) {
-        if (!pools.has(s.sequenced_pool_idx)) continue;
+        const pool = s.sequenced_pool_idx;
+        if (!pools.has(pool)) continue;
         const asvs = columns.get(s.label);
         if (asvs != null) {
           s.cells[asvsId] = { state: 'completed', value: asvs };
           s.cells[tableId] = { state: 'completed', value: null };
-        } else {
-          s.cells[asvsId] = { state: s.cells[READS_NODE].state === 'completed' ? 'pending' : 'no_data', value: null };
+          continue;
         }
+        const reads = s.cells[READS_NODE];
+        if (reads.state !== 'completed' || !reads.value) {
+          s.cells[asvsId] =
+            reads.state === 'completed'
+              ? { state: 'completed', value: 0, note: 'No reads' }
+              : { state: 'not_started', value: null, note: 'Reads not in' };
+          continue;
+        }
+        const run = pool == null ? null : poolStage(inp.poolTickets.get(pool), [ref.method]);
+        const ticket = run ? { ticket: run.ticket } : {};
+        s.cells[asvsId] =
+          run?.stage === 'running'
+            ? { state: 'pending', value: null, ...ticket }
+            : run?.stage === 'failed'
+              ? { state: 'failed', value: null, ...ticket }
+              : { state: 'completed', value: 0, note: `No ASVs from ${reads.value.toLocaleString()} reads`, ...ticket };
       }
     }
   }
@@ -392,4 +462,24 @@ export function liveOnly(g: LineageGroup): LineageGroup {
     nodes: g.nodes.filter((n) => live.has(n.id)),
     edges: g.edges.filter((e) => live.has(e.source) && live.has(e.target))
   };
+}
+
+/** Whether `s` can be re-run from `node`, and if not, why; null for a sample that is
+ *  neither failed nor not started. A failed sample carries the ticket that failed it,
+ *  and re-driving that ticket (`POST /work-ticket/{idx}/run`) runs its step again.
+ *  That is the only per-sample trigger: a sample that never started has no ticket,
+ *  and its step starts with its pool's run. `visible`: the tickets the caller can
+ *  list, which are the ones it may re-drive. */
+export function canRerun(
+  s: LineageSample,
+  node: LineageNode,
+  visible: Set<number>
+): { ok: true; ticket: number } | { ok: false; why: string } | null {
+  const c = s.cells[node.id];
+  const state = c?.state ?? 'not_started';
+  if (state === 'not_started') return { ok: false, why: "Starts with its pool's run" };
+  if (state !== 'failed') return null;
+  if (c?.ticket == null) return { ok: false, why: 'No ticket to re-run' };
+  if (!visible.has(c.ticket)) return { ok: false, why: 'Not your ticket' };
+  return { ok: true, ticket: c.ticket };
 }

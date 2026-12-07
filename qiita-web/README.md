@@ -19,6 +19,12 @@ login can return to it. The environments in the CLI's `~/.qiita/config.toml`
 are offered too, each behind its own proxy prefix; a token is only ever sent to
 the environment it was minted on.
 
+From a phone on the LAN, use `npm run dev:https` (same flags, e.g.
+`QIITA_BASE=… npm run dev:https -- --port 5182`). Plain http on a LAN address is
+not a secure context; Safari runs WebAssembly there without its JIT, so the
+Pyodide analyses (PCoA, metadata checks) refuse to start. `scripts/dev-https.sh`
+says how to make the phone trust the certificate.
+
 ## The API client
 
 `src/lib/api.ts` is `openapi-fetch` over `src/lib/api/schema.d.ts`, which is

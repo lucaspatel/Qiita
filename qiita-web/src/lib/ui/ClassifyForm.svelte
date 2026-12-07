@@ -7,7 +7,7 @@
   import Select from './Select.svelte';
   import Button from './Button.svelte';
 
-  let { onView }: WorkflowFormProps = $props();
+  let { onView, views }: WorkflowFormProps = $props();
 
   // The references a table can be classified by: the ones the server serves. A
   // reference does not say whether it carries a taxonomy, so nothing is preselected;
@@ -26,6 +26,8 @@
     });
   });
   const ref = $derived(refs.find((x) => String(x.reference_idx) === picked));
+  // A reference this table is already classified by opens that view; nothing reruns.
+  const added = (r: Reference) => views.some((v) => v.taxonomy.name === r.name && v.taxonomy.version === r.version);
 </script>
 
 <label class="flex flex-col gap-1 text-xs text-gray-600">
@@ -33,14 +35,11 @@
   <Select class="w-64" bind:value={picked}>
     <option value="" disabled>Choose a reference…</option>
     {#each refs as r (r.reference_idx)}
-      <option value={String(r.reference_idx)}>{r.name} {r.version}</option>
+      <option value={String(r.reference_idx)}>{r.name} {r.version}{added(r) ? ' (open)' : ''}</option>
     {/each}
   </Select>
 </label>
 <Button variant="primary" disabled={!ref} onclick={() => ref && onView({ taxonomy: { name: ref.name, version: ref.version } })}>
-  Add classified table
+  {ref && added(ref) ? 'Open filtered feature table' : 'Add filtered feature table'}
 </Button>
-<p class="w-full text-xs {error ? 'text-red-700' : 'text-gray-500'}">
-  {error ||
-    "Keeps the features the reference's taxonomy classifies, each with its lineage; read each time it's opened, nothing is stored."}
-</p>
+{#if error}<p class="w-full text-xs text-red-700">{error}</p>{/if}

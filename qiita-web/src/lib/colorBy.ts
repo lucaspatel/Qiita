@@ -166,3 +166,17 @@ export function shapeBy(values: Record<string, string | null>): Shaping {
   if (missingN) legend.push({ label: 'missing', ...MISSING_SHAPE, n: missingN });
   return { symbolOf, legend, repeats: ordered.length > SHAPES.length };
 }
+
+/** The variable to color by when none was chosen: `qiita_sample_type` if it splits
+ *  the samples, else the first (of `vars`, in order) that splits them into a few
+ *  groups. A variable with one value, or one per sample (an ID), colors nothing
+ *  apart; the first variable stands in when none splits them. */
+export function defaultColorVar(byLabel: Record<string, Record<string, MetaField>>, vars: string[]): string {
+  const rows = Object.values(byLabel);
+  const splits = (v: string) => {
+    const n = new Set(rows.map((r) => fieldValue(r[v])).filter((x) => x != null)).size;
+    return n >= 2 && n <= Math.min(MAX_CATEGORIES, rows.length - 1);
+  };
+  const preferred = ['qiita_sample_type', ...vars.filter((v) => v !== 'qiita_sample_type')];
+  return preferred.find((v) => vars.includes(v) && splits(v)) ?? vars[0] ?? '';
+}

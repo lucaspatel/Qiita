@@ -92,7 +92,7 @@ describe('withViews', () => {
   it('adds a view as a node off the table it reads, each sample carrying that table\'s cell', () => {
     const g = withViews(group, [view]);
     const id = viewId(view);
-    expect(g.nodes.at(-1)).toMatchObject({ id, kind: 'product', label: 'Feature table', detail: 'classified by gg2 2024.09' });
+    expect(g.nodes.at(-1)).toMatchObject({ id, kind: 'product', label: 'Filtered feature table', detail: 'gg2 2024.09' });
     expect(g.edges.at(-1)).toEqual({ source: 'asv', target: id });
     expect(g.samples[0].cells[id]).toEqual(group.samples[0].cells.asv);
   });

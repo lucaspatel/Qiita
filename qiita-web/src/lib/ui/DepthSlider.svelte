@@ -7,6 +7,7 @@
     depths,
     value,
     allowOff = false,
+    offLabel = 'off (relative abundance)',
     unit = 'counts',
     disabled = false,
     onCommit,
@@ -15,6 +16,8 @@
     depths: number[];
     value: number | null;
     allowOff?: boolean;
+    /** What step 0 reads as, when `allowOff`. */
+    offLabel?: string;
     unit?: string;
     disabled?: boolean;
     onCommit: (depth: number | null) => void;
@@ -51,7 +54,7 @@
   />
   <span class="ml-auto shrink-0 text-right whitespace-nowrap tabular-nums sm:ml-0 sm:w-56">
     {#if depth == null}
-      off (relative abundance)
+      {offLabel}
     {:else}
       {depth.toLocaleString()} {unit} · keeps {kept}/{depths.length}
     {/if}
