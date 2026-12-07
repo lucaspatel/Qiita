@@ -5,7 +5,7 @@
 // to extend.
 
 import { emptyRun, type Plate, type RunFacts, type StudyFacts } from './sampleSheet';
-import type { Rack } from './visionmate';
+import type { Rack } from './rackScan';
 
 /** A decision the tech made about one well while settling its tube. */
 export type Decision = { primary?: number; exclude?: boolean; blank?: boolean };

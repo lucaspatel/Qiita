@@ -4,12 +4,13 @@
 
 import { EACH, OTHER, wellKey, type AmpliconPrep } from './state';
 
-/** What Qiita-miint answers for one tube code (server: POST /biosample/resolve-roster). */
-/** `name` is the biosample's sample name, which the sheet's sample_name takes; a tube
- *  resolved without one is named by its tube code. */
+/** What Qiita-miint answers for one tube code (tubeLookup.ts). `name` is the
+ *  biosample's sample name, which the sheet's sample_name takes; a tube resolved
+ *  without one is named by its tube code. `unlinked`: a biosample in no active study. */
 export type Resolution =
   | { kind: 'ok'; qb: string; study_idx: number; name?: string }
   | { kind: 'multi'; qb: string; studies: number[]; name?: string }
+  | { kind: 'unlinked'; qb: string }
   | { kind: 'blank' };
 
 /** Tube code (10 digits, zero-padded) → resolution. A tube absent from it is unknown. */
@@ -20,7 +21,7 @@ export type Cell =
   | { state: 'sample'; study: string; qb: string | null; name?: string }
   | { state: 'blank' }
   | { state: 'excluded' }
-  | { state: 'unknown' }
+  | { state: 'unknown'; unlinked?: true }
   | { state: 'multi'; studies: number[] }
   | { state: 'duplicate'; other: string };
 
@@ -28,7 +29,7 @@ export type ResolvedWell = { r: number; well: string; tube: string; cell: Cell }
 
 /** A cell's problem as a person reads it, or '' when it has none. */
 export function problemOf(cell: Cell): string {
-  if (cell.state === 'unknown') return 'not in Qiita-miint';
+  if (cell.state === 'unknown') return cell.unlinked ? 'in no study' : 'not in Qiita-miint';
   if (cell.state === 'multi') return `in ${cell.studies.length} studies: choose one`;
   if (cell.state === 'duplicate') return `the same tube is also at ${cell.other}`;
   return '';
@@ -58,6 +59,7 @@ function cellOf(prep: AmpliconPrep, registry: Registry, places: Map<string, stri
   const res = registry.get(tube);
   if (!res) return prep.sheetOnly[prep.racks[r].rackId] ? { state: 'sample', study: OTHER, qb: null } : { state: 'unknown' };
   if (res.kind === 'blank') return { state: 'blank' };
+  if (res.kind === 'unlinked') return { state: 'unknown', unlinked: true };
   if (res.kind === 'multi')
     return d.primary ? { state: 'sample', study: String(d.primary), qb: res.qb, name: res.name } : { state: 'multi', studies: res.studies };
   return { state: 'sample', study: String(res.study_idx), qb: res.qb, name: res.name };
@@ -79,6 +81,8 @@ export type Resolved = {
   multi: ResolvedWell[];
   dupes: ResolvedWell[];
   blanks: ResolvedWell[];
+  /** Wells whose barcode the reader could not read, not yet left out. */
+  unread: { r: number; well: string }[];
   /** Wells the tech still has to settle before the plates can be laid out. */
   needFix: number;
   /** The studies with at least one sample: Qiita studies by ID, then any sheet-only
@@ -95,6 +99,7 @@ export function resolve(prep: AmpliconPrep, registry: Registry): Resolved {
   const unknown = all.filter((x) => x.cell.state === 'unknown');
   const multi = all.filter((x) => x.cell.state === 'multi');
   const dupes = all.filter((x) => x.cell.state === 'duplicate');
+  const unread = prep.racks.flatMap((rack, r) => (rack.unread ?? []).filter((well) => !prep.decisions[wellKey(r, well)]?.exclude).map((well) => ({ r, well })));
   return {
     cells,
     all,
@@ -102,7 +107,8 @@ export function resolve(prep: AmpliconPrep, registry: Registry): Resolved {
     multi,
     dupes,
     blanks: all.filter((x) => x.cell.state === 'blank'),
-    needFix: unknown.length + multi.length + dupes.length,
+    unread,
+    needFix: unknown.length + multi.length + dupes.length + unread.length,
     studyKeys: [...new Set(all.flatMap((x) => (x.cell.state === 'sample' ? [x.cell.study] : [])))].sort(byStudyKey)
   };
 }

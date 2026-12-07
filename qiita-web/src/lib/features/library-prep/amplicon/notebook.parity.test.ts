@@ -11,7 +11,7 @@ import { to384 } from './plate';
 import type { Resolution } from './resolve';
 import { PLATE_COLUMNS, RUN_COLUMNS, STUDY_COLUMNS, type Plate } from './sampleSheet';
 import { emptyAmplicon, POSITIONS } from './state';
-import { parseVisionMate, TUBE_DIGITS } from './visionmate';
+import { parseRackScan, TUBE_DIGITS } from './rackScan';
 
 const EXAMPLE = {
   plateMaps: [16, 17, 18, 21].map((n) => `notebooks/test_data/Plate_Maps/2022_summer_Celeste_Adaptation_${n}_plate_map.tsv`),
@@ -41,7 +41,7 @@ describe.skipIf(unavailable)(`the amplicon notebook's example${unavailable ? ` (
     // and run facts. Both sides copy those through, so they come from the notebook's
     // rows; what is tested is everything built from them.
     const prep = emptyAmplicon();
-    prep.racks = EXAMPLE.plateMaps.map((p) => parseVisionMate(p.split('/').pop()!, klFile(p)));
+    prep.racks = EXAMPLE.plateMaps.map((p) => parseRackScan(p.split('/').pop()!, klFile(p)));
     const byTube = new Map(notebook.map((row) => [tubeKey(row.TubeCode), row]));
     prep.racks.forEach((rack, r) => {
       expect(rack.problems, rack.fileName).toEqual([]);
