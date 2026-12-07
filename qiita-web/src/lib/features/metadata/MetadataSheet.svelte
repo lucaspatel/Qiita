@@ -142,14 +142,9 @@
   let ai = $state<{ problems: Problem[]; reports: CheckReport[]; running: boolean }>({ problems: [], reports: [], running: false });
   let dismissed = $state(new Set<string>());
   let aiRun: AbortController | null = null;
-  // What each row is checked as: the caller's picks, the best column for an axis the
-  // check couldn't infer (a guess, until picked), and the last check's account of it.
+  // What each row is checked as: the caller's picks, and the last check's account of it.
+  // An axis the check can't infer waits for a pick.
   let resolution = $state<TypeResolution>({});
-  let guessed = $state<TypeResolution>({});
-  const checkedAs = (): TypeResolution => ({
-    host: resolution.host ?? guessed.host,
-    sample: resolution.sample ?? guessed.sample
-  });
   let types = $state<{
     taxonomy: TypeTaxonomy;
     columns: { host: TypeColumn[]; sample: TypeColumn[] };
@@ -175,7 +170,6 @@
     changes = new Map();
     pending = new Set();
     resolution = {};
-    guessed = {};
     types = null;
   });
   // Check once the rows are in, and again whenever they are replaced (after a save).
@@ -199,7 +193,7 @@
     try {
       const input = metameqInput(sheet, changes);
       const file = new File([input.tsv], 'metadata.tsv', { type: 'text/tab-separated-values' });
-      const result = (await metameq.validate(file, checkedAs())) as MetameqValidationResult & { review?: Review };
+      const result = (await metameq.validate(file, resolution)) as MetameqValidationResult & { review?: Review };
       // Only the sheet's own columns hold a type, not the copies metameq reads too.
       const own = new Set(input.headers);
       if (result.typeColumns)
@@ -211,13 +205,6 @@
           context: result.resolvedContext ?? { host: null, sample: null }
         };
       if (result.needsTypeResolution) {
-        // An axis with no pick and no guess yet: check against its best column.
-        const guess = (result.unresolved ?? []).filter((a) => !resolution[a] && !guessed[a] && result.typeColumns?.[a]?.[0]);
-        if (guess.length) {
-          guessed = { ...guessed, ...Object.fromEntries(guess.map((a) => [a, { column: result.typeColumns![a][0].column }])) };
-          recheck = true;
-          return;
-        }
         outcome = { issues: new Map(), problems: [], errors: [], reviewed: false, needsType: true };
         return;
       }

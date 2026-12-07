@@ -118,6 +118,16 @@ def _with_insdc_missing_terms(config):
     return config
 
 
+def _with_sample_type_maps(config: dict) -> dict:
+    """`config` with an empty sample type map on every host type that has none. A host
+    type such as "control" defines no sample types, and metameq's extension raises
+    KeyError on its rows rather than reporting their sample type as unknown. Mutates
+    and returns it."""
+    for cfg in (config.get("host_type_specific_metadata") or {}).values():
+        cfg.setdefault("sample_type_specific_metadata", {})
+    return config
+
+
 def _type_taxonomy(config: dict) -> dict:
     """The config's host/sample type vocabulary, for the resolution modal: the
     valid host types, the valid sample types under each, the reverse map (which
@@ -304,7 +314,7 @@ def run_metameq_validation(
 
         # 3. Load config and its type taxonomy, and the columns that could hold
         #    each type (what the caller offers to pick from)
-        config = _with_insdc_missing_terms(extract_config_dict(config_path))
+        config = _with_sample_type_maps(_with_insdc_missing_terms(extract_config_dict(config_path)))
         taxonomy = _type_taxonomy(config)
         result["taxonomy"] = taxonomy
         names = {axis: _type_names(config, axis, taxonomy) for axis in ("host", "sample")}

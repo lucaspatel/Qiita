@@ -38,7 +38,7 @@
   const nRows = $derived(Object.keys(rows).length);
   const base = (): AxisResolution =>
     context?.mode === 'value' ? { value: context.value } : context?.column ? { column: context.column } : {};
-  const shown = $derived(current ?? `${label}…`);
+  const shown = $derived(current ? `${label}: ${current}` : `${label}…`);
   const title = $derived(
     [
       current
@@ -51,7 +51,7 @@
       .join(' · ')
   );
 
-  const MAX_TEXT = 96; // px of shown text before it ends in an ellipsis
+  const MAX_TEXT = 176; // px of shown text before it ends in an ellipsis
   let natural = $state(0);
   // The closed dropdown always shows `shown`, so a pick of the current option fires too.
   let choice = $state('');

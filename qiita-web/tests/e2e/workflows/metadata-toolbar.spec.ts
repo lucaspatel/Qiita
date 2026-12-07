@@ -68,7 +68,7 @@ test('picking a host checks again at once, against that host, and it is no longe
   await host(page).selectOption('v:mouse');
   await expect.poll(async () => (await checks(page)).length).toBeGreaterThan(before);
   expect((await checks(page)).at(-1)!.resolution).toMatchObject({ host: { value: 'mouse' } });
-  await expect(shown(host(page))).toHaveText('mouse');
+  await expect(shown(host(page))).toHaveText('Host: mouse');
   await isPicked(host(page));
   // The sample type the user hasn't touched stays a guess.
   await isGuess(sampleType(page));
@@ -94,6 +94,15 @@ test('a sheet that names no host asks for one; the pick checks the sheet', async
   await host(page).selectOption('v:human');
   await expect(findings(page).getByText("'last week' is not a date", { exact: false })).toBeVisible();
   await expect(findings(page).getByText(/^Not checked/)).toHaveCount(0);
+});
+
+test('a column that names a host in only a few rows is offered, not guessed', async ({ page, api }) => {
+  // An environmental sheet: no host column, and one free-text column with "human" once.
+  const rows = untaxed(humans(4)).map(({ host_common_name: _, ...r }, i) => ({ ...r, comment: i ? 'shore' : 'human' }));
+  await openUploader(page, api, rows);
+  await expect(findings(page).getByText(/^Not checked: pick a host/)).toBeVisible();
+  await expect(host(page)).toHaveAttribute('title', /pick one/i);
+  await expect(host(page).locator('option[value="c:comment"]')).toHaveCount(1);
 });
 
 test('human stool with blanks the sheet calls "blank": the untyped rows are set from the Host dropdown and then checked', async ({ page, api }) => {
