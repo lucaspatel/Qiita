@@ -43,7 +43,7 @@ _None yet._
   so it takes its per-principal advisory lock shared: two writes naming the same user as a
   study or biosample owner or PI no longer wait on each other, and a `qiita.user` delete still
   waits on both. No row changes. `dbmate` applies it. (#930)
-- `20261206000000_exported_feature_observed_no_accession` adds a CHECK that an
+- `20261208000000_exported_feature_observed_no_accession` adds a CHECK that an
   `observed_feature` row carries no accession, and corrects two comments; `dbmate` applies
   it (#N).
 
