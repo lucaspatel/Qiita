@@ -3,7 +3,7 @@
   import { parseChangelog, type Inline } from '$lib/changelog';
   import Card from '$lib/ui/Card.svelte';
   import PageHeading from '$lib/ui/PageHeading.svelte';
-  import { changelog, version } from '$lib/version';
+  import { changelog } from '$lib/changelogSource';
 
   const blocks = parseChangelog(changelog).filter((b) => !(b.kind === 'heading' && b.level === 1));
 </script>
@@ -19,7 +19,7 @@
   {/each}
 {/snippet}
 
-<PageHeading title="Changelog" subtitle="Running {version}" />
+<PageHeading title="Changelog" />
 <div class="mt-6">
 <Card>
   <div class="max-w-3xl space-y-3 p-6 text-sm text-gray-700">
