@@ -104,7 +104,14 @@ for (const status of [409, 422]) {
     await load(page);
     await uploadButton(page).click();
     await expect(dialog.getByText(`HTTP ${status} — row 2: sample_name gut.2 already exists in this study`)).toBeVisible();
-    await expect(dialog.getByText('No samples were created: fix the named row and upload again.')).toBeVisible();
+    // A 409 is a sample already in the study: not a value to fix in the sheet.
+    await expect(
+      dialog.getByText(
+        status === 409
+          ? 'No samples were created: a sample already in this study is changed on the Samples tab, not added again.'
+          : 'No samples were created: fix the named row and upload again.'
+      )
+    ).toBeVisible();
     await expect(dialog.getByText('2 rows × 5 columns')).toBeVisible();
     await expect(dialog.getByText(/✓ Created/)).toHaveCount(0);
     await expect(uploadButton(page)).toBeEnabled();

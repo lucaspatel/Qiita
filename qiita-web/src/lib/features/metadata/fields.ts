@@ -11,11 +11,19 @@ export type FieldCreate = Schemas['BiosampleStudyFieldCreateRequest'];
 const MISSING_TERMS = new Set(['not applicable', 'not collected', 'not provided', 'restricted access']);
 export const isMissingTerm = (v: string) => MISSING_TERMS.has(v.trim()) || v.trim().startsWith('missing: ');
 
-/** `numeric` when every value that isn't blank or a missing-value marker is a number,
- *  and there is one; else `text`, which takes anything. */
+/** What labs write for "no value" that the server does not read as one, and INSDC's bare
+ *  "missing". Not missing-value markers to write, but no evidence of a column's type. */
+const LAB_MISSING = new Set(['na', 'n/a', 'n.a.', 'nan', 'null', 'none', 'missing', 'unknown', '-', '--', '.', '?', '#n/a']);
+const isBlankish = (v: string) => !v || isMissingTerm(v) || LAB_MISSING.has(v.toLowerCase());
+/** A plain decimal: an optional sign, digits with an optional fraction, an optional
+ *  exponent. Not `Number()`, which also reads hex, binary and "Infinity". */
+const DECIMAL = /^[+-]?(\d+\.?\d*|\.\d+)([eE][+-]?\d+)?$/;
+
+/** `numeric` when every value that isn't blank or a missing-value spelling is a decimal
+ *  number, and there is one; else `text`, which takes anything. */
 export function sniffType(values: string[]): 'numeric' | 'text' {
-  const real = values.map((v) => v.trim()).filter((v) => v && !isMissingTerm(v));
-  return real.length && real.every((v) => Number.isFinite(Number(v))) ? 'numeric' : 'text';
+  const real = values.map((v) => v.trim()).filter((v) => !isBlankish(v));
+  return real.length && real.every((v) => DECIMAL.test(v)) ? 'numeric' : 'text';
 }
 
 /** The fields to create so that every column resolves on the study: none for a name the

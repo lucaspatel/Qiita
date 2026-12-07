@@ -2,7 +2,8 @@
   // Metadata-sheet → bulk biosample import, scoped to ONE study. Embedded on the
   // study detail page (the study is the context, so there's no study-picker here). The
   // sheet is a MetadataSheet: checked by metameq and fixed or edited in place before
-  // anything is sent. The check is advisory; upload is never blocked on it.
+  // anything is sent. The check is advisory; upload is blocked only on a repeated
+  // sample name. Rows the study already holds are left out of the upload.
   import { api, type ApiResult, type BiosampleRow, type BulkImportResult } from '$lib/api';
   import Select from '$lib/ui/Select.svelte';
   import DropZone from '$lib/ui/DropZone.svelte';
@@ -13,6 +14,9 @@
   import MetadataSheet from './MetadataSheet.svelte';
   import { createFields, planFields, type FieldCreate } from './fields';
   import type { Column } from './samples';
+  import { repeatedNames } from './sheetChecks';
+  import { alreadyStored, readSheet } from './upload';
+  import { studyMetadata } from '$lib/studyMetadata.svelte';
   import { cellOf, columnsOf, SAMPLE_NAME, type Changes, type Sheet } from './validate';
 
   let {
@@ -71,26 +75,15 @@
   });
 
   function parse(text: string) {
-    const lines = text.replace(/\r\n?/g, '\n').split('\n').filter((l) => l.trim() !== '');
-    if (!lines.length) {
-      parseMsg = 'The file is empty.';
+    const read = readSheet(text);
+    if ('error' in read) {
+      parseMsg = read.error;
       return;
     }
-    const delim = lines[0].includes('\t') ? '\t' : ','; // lab prep templates are TSV
-    const names = lines[0].split(delim).map((h) => h.trim());
-    const repeated = names.filter((h, i) => names.indexOf(h) !== i);
-    if (repeated.length) {
-      parseMsg = `The sheet names ${[...new Set(repeated)].join(', ')} more than once, so which value belongs where can't be told.`;
-      return;
-    }
-    headers = names;
+    headers = read.headers;
     // Set with the sheet, not after it, so the dialog grows from where it was.
     loaded = true;
-    cells = lines.slice(1).map((l) => {
-      const row = l.split(delim).map((c) => c.trim());
-      while (row.length < names.length) row.push(''); // rectangular, for editing
-      return row;
-    });
+    cells = read.cells;
     changes = new Map();
     parseMsg = '';
   }
@@ -126,19 +119,40 @@
   let submitting = $state(false);
   let result = $state<BulkImportResult | null>(null);
   let submitErr = $state('');
+  // A 409: some sample is already in the study, which no fix to the sheet's values cures.
+  let submitConflict = $state(false);
+
+  // Each row's metadata as it would be sent.
+  const metadataRows = $derived(sheet.names.map((_, r) => Object.fromEntries(metadataColumns.flatMap((c) => (c.values[r] ? [[c.name, c.values[r]]] : [])))));
+
+  // The rows whose sample the study already holds, read from its stored samples (loaded
+  // for the page; read here in case they aren't yet). An identical row has nothing to
+  // add; one that differs is an edit, made on the Samples tab. Both are left out, rather
+  // than sent for the server to refuse the whole sheet.
+  $effect(() => {
+    if (loaded) studyMetadata.load(studyIdx);
+  });
+  const storedRead = $derived(studyMetadata.studyIdx === studyIdx && !studyMetadata.loading);
+  const stored = $derived(
+    storedRead ? alreadyStored(sheet.names, metadataRows, studyMetadata.samples, idFieldName.trim()) : { same: [], differ: [] }
+  );
+  const leftOut = $derived(new Set([...stored.same, ...stored.differ]));
+  const toSend = $derived(sheet.names.flatMap((_, r) => (leftOut.has(r) ? [] : [r])));
 
   function samples(): BiosampleRow[] {
     const tube = effective.find((c) => c.name === tubeColumn);
-    return sheet.names.map((name, r) => ({
+    return toSend.map((r) => ({
       owner_idx: ownerIdx ?? 0,
       owner_biosample_id_field_name: idFieldName.trim(),
-      owner_biosample_id_value: name,
-      metadata: Object.fromEntries(metadataColumns.flatMap((c) => (c.values[r] ? [[c.name, c.values[r]]] : []))),
+      owner_biosample_id_value: sheet.names[r],
+      metadata: metadataRows[r],
       matrix_tube_id: tube ? tube.values[r] || null : null
     }));
   }
 
-  const ready = $derived(!!ownerIdx && idCol >= 0 && cells.length > 0 && !submitting);
+  // Two rows of one name would be one sample twice: the sheet's findings name them.
+  const repeated = $derived(repeatedNames(sheet.names, SAMPLE_NAME).length > 0);
+  const ready = $derived(!!ownerIdx && idCol >= 0 && storedRead && toSend.length > 0 && !repeated && !submitting);
 
   async function createAndImport(): Promise<ApiResult<BulkImportResult>> {
     const planned = await planFields(studyIdx, metadataColumns);
@@ -154,6 +168,7 @@
     submitErr = '';
     const r = await createAndImport();
     submitting = false;
+    submitConflict = !r.ok && r.status === 409;
     if (r.ok) {
       result = r.data;
       onUploaded?.();
@@ -219,14 +234,36 @@
           · tubes {#if tubeColumn}by <code class="text-gray-800">{tubeColumn}</code>{:else}<span class="text-gray-400">none in sheet</span>{/if}
         {/if}
       </span>
-      <Button variant="primary" class="ml-auto" onclick={upload} disabled={!ready}
-        >{submitting ? 'Uploading…' : `Upload ${cells.length} sample${cells.length === 1 ? '' : 's'}`}</Button
+      <Button
+        variant="primary"
+        class="ml-auto"
+        onclick={upload}
+        disabled={!ready}
+        title={repeated ? 'Each sample needs its own name: see the rows listed below' : undefined}
+        >{submitting ? 'Uploading…' : `Upload ${toSend.length} sample${toSend.length === 1 ? '' : 's'}`}</Button
       >
     </div>
     {#if submitErr}
       <Alert tone="error" variant="banner">
         {submitErr}
-        <span class="text-xs text-red-600/80">No samples were created: fix the named row and upload again.</span>
+        <span class="text-xs text-red-600/80"
+          >No samples were created: {submitConflict
+            ? 'a sample already in this study is changed on the Samples tab, not added again.'
+            : 'fix the named row and upload again.'}</span
+        >
+      </Alert>
+    {/if}
+    {#if leftOut.size}
+      {@const names = (rows: number[]) => rows.slice(0, 5).map((r) => sheet.names[r]).join(', ') + (rows.length > 5 ? ` and ${rows.length - 5} more` : '')}
+      <Alert tone="info" variant="banner">
+        {#if !toSend.length && !stored.differ.length}
+          Nothing new to add: this study already has every sample in the sheet, as it is.
+        {:else}
+          {#if stored.same.length}{stored.same.length} already in this study as {stored.same.length === 1 ? 'it is' : 'they are'} ({names(stored.same)}), left out.{/if}
+          {#if stored.differ.length}
+            {stored.differ.length} already in this study with other values ({names(stored.differ)}), left out: change them on the Samples tab.
+          {/if}
+        {/if}
       </Alert>
     {/if}
     {#if idCol < 0}

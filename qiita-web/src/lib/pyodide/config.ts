@@ -23,7 +23,7 @@ export const PACKAGE_SETS = {
       '/wheels/cerberus-1.3.8-py3-none-any.whl',
       '/wheels/et_xmlfile-2.0.0-py3-none-any.whl',
       '/wheels/openpyxl-3.1.5-py2.py3-none-any.whl',
-      '/wheels/metameq-2026.3.1-py3-none-any.whl'
+      '/wheels/metameq-2026.3.1+3.gecb5916-py3-none-any.whl'
     ],
     code: ['/validation.py', '/metadata_review.py']
   },

@@ -75,6 +75,7 @@
     resizable = false,
     columnMenu,
     editButtons = true,
+    keepHistory = true,
     selectable = false,
     editable = false,
     canEditRows: canEditRowsProp = true,
@@ -125,6 +126,9 @@
     /** Editable: Undo/Redo (and add row/column) buttons in the toolbar. Off for a host
      *  that puts them in its own toolbar, through `undo`, `redo` and `undoState`. */
     editButtons?: boolean;
+    /** Editable: keep an undo history of edits, on ⌘Z and ⇧⌘Z. Off for a host that keeps
+     *  its own: the grid records nothing and leaves those keys to it. */
+    keepHistory?: boolean;
     /** Click or drag to select cells, and copy them. */
     selectable?: boolean;
     editable?: boolean;
@@ -134,7 +138,8 @@
     canEditColumns?: boolean;
     /** `row:column` → message, by index in `rows`; the cell is marked. */
     issues?: Map<string, string>;
-    /** `row:column` → the value before a fix, by index in `rows`; the cell is tinted. */
+    /** `row:column` → a changed cell's tooltip, worded by the caller (what it was), by
+     *  index in `rows`; the cell is tinted. */
     changes?: Map<string, string>;
     empty?: string;
     /** Controls at the toolbar's right. */
@@ -473,15 +478,18 @@
       values: (column: string) => model.map((m) => text(m.getValue(column)))
     };
   });
-  /** Select one cell by its index in `rows` and its column, and scroll to it. False
-   *  when a filter hides its row. */
+  /** Select one cell by its index in `rows` and its column, scroll to it, and take the
+   *  keyboard focus, so what is typed next goes into it. False when a filter hides its row. */
   export function focusCell(row: number, column: string): boolean {
     const r = rows[row];
     if (!r) return false;
     const i = model.findIndex((m) => m.id === rowIds()[row]);
     const j = leaf.findIndex((c) => c.id === column);
     if (i < 0 || j < 0) return false;
-    if (canSelect) table.setFocusedCell(model[i].id, leaf[j].id);
+    if (canSelect) {
+      table.setFocusedCell(model[i].id, leaf[j].id);
+      scrollEl?.focus({ preventScroll: true });
+    }
     reveal(i, j);
     return true;
   }
@@ -546,10 +554,12 @@
       .map((w) => ({ row: w.row, column: w.column, from: text(field(rows[w.row], w.column)), to: w.value }))
       .filter((b) => b.from !== b.to);
     if (!batch.length) return;
-    past.push(batch);
-    if (past.length > 200) past.shift();
-    future = [];
-    histV++;
+    if (keepHistory) {
+      past.push(batch);
+      if (past.length > 200) past.shift();
+      future = [];
+      histV++;
+    }
     emit(batch, 'to');
   }
 
@@ -567,7 +577,7 @@
     onchange?.({ rows, columns });
   }
   function apply(next: Partial<Snap>) {
-    history.push(now());
+    if (keepHistory) history.push(now());
     take(next);
   }
   /** Whether there is an edit to undo, and one to redo. */
@@ -726,12 +736,12 @@
       table.selectAllCells();
       return;
     }
-    if (isEditable && mod && k.toLowerCase() === 'z') {
+    if (isEditable && keepHistory && mod && k.toLowerCase() === 'z') {
       e.preventDefault();
       e.shiftKey ? redo() : undo();
       return;
     }
-    if (isEditable && mod && k.toLowerCase() === 'y') {
+    if (isEditable && keepHistory && mod && k.toLowerCase() === 'y') {
       e.preventDefault();
       redo();
       return;
@@ -1228,7 +1238,7 @@
                     {issue ? 'bg-red-50 text-red-800' : custom ? custom : was !== undefined ? 'bg-teal-50 text-teal-800' : filling ? 'bg-teal-50' : canSelect && cell.getIsSelected() && !focused ? 'bg-teal-600/5' : stick(j) ? 'bg-white group-hover:bg-gray-50' : spec?.scope === 'local' ? 'bg-gray-50 group-hover:bg-gray-100' : 'group-hover:bg-gray-50'}
                     {spec?.locked && isEditable ? 'text-gray-500' : 'text-gray-700'}"
                   style:left={stick(j) ? `${pinLeft}px` : undefined}
-                  title={issue ?? (was !== undefined ? `Was '${was}'` : (spec?.title?.(row.original) ?? (fixed && !spec?.cell ? text(value) : undefined)))}
+                  title={issue ?? (was !== undefined ? was : (spec?.title?.(row.original) ?? (fixed && !spec?.cell ? text(value) : undefined)))}
                   onmousedown={(e) => onCellDown(e, cell, i, j)}
                   onclick={(e) => oncellclick?.(row.original, cell.column.id, e)}
                   onmouseenter={(e) => canSelect && onCellEnter(e, cell, i, j)}

@@ -113,6 +113,71 @@ describe('fixes', () => {
     expect(placeReview(fixable('other'), input, 'accession').problems[0].fix?.source).toBe('suggested');
   });
 
+  describe("a field's only allowed value", () => {
+    const units = inputOf({
+      names: ['a', 'b', 'c', 'd', 'e'],
+      columns: ['host_height_units', 'host_life_stage'],
+      rows: [
+        { host_height_units: 'not provided', host_life_stage: 'Adult' },
+        { host_height_units: 'CM ', host_life_stage: 'adult' },
+        { host_height_units: 'not provided', host_life_stage: 'kid' },
+        { host_height_units: 'cm', host_life_stage: '' },
+        { host_height_units: 'inches', host_life_stage: 'adult' }
+      ]
+    });
+    const notAllowed = (sample: string, f: string, value: string, allowed: string[]): Issue => ({
+      ...issue(sample, f, 'error', `'${value}' is not an allowed value. Allowed: ${allowed.join(', ')}.`),
+      value,
+      allowed
+    });
+    const placed = placeReview(
+      review([
+        notAllowed('a', 'host_height_units', 'not provided', ['cm']),
+        notAllowed('b', 'host_height_units', 'CM ', ['cm']),
+        notAllowed('c', 'host_height_units', 'not provided', ['cm']),
+        notAllowed('e', 'host_height_units', 'inches', ['cm']),
+        notAllowed('a', 'host_life_stage', 'Adult', ['adult', 'child', 'not applicable']),
+        notAllowed('c', 'host_life_stage', 'kid', ['adult', 'child', 'not applicable'])
+      ]),
+      units,
+      'id'
+    );
+
+    it('is offered as the fix, on every row whatever the value was', () => {
+      const fixes = placed.problems.filter((p) => p.at?.column === 'host_height_units').map((p) => [p.at?.label, p.fix?.value, p.fix?.source]);
+      expect(fixes).toEqual([
+        ['a', 'cm', 'suggested'],
+        ['b', 'cm', 'suggested'],
+        ['c', 'cm', 'suggested'],
+        ['e', 'cm', 'suggested']
+      ]);
+      expect(placed.problems[0].fix?.label).toBe('cm (the only allowed value)');
+    });
+
+    it('is not offered when the field allows more than one value', () => {
+      expect(placed.problems.filter((p) => p.at?.column === 'host_life_stage').map((p) => p.fix)).toEqual([undefined, undefined]);
+    });
+
+    it("gives way to the assistant's suggestion, and needs a list to come from", () => {
+      const r = review([
+        { ...notAllowed('a', 'host_height_units', 'not provided', ['cm']), suggestions: [{ value: 'not applicable', label: 'n/a (llm)', rule: 'llm' }] },
+        { ...issue('b', 'host_height_units', 'error', "'CM ' is not a number."), value: 'CM ' },
+        notAllowed('c', 'host_height_units', 'not provided', [])
+      ]);
+      expect(placeReview(r, units, 'id').problems.map((p) => p.fix?.value)).toEqual(['not applicable', undefined, undefined]);
+    });
+
+    it('applies as one change per cell, leaving the cell already right alone', () => {
+      const changes = withFixes(new Map(), placed.problems);
+      expect([...changes].map(([k, c]) => [k, c.from, c.to])).toEqual([
+        ['0:host_height_units', 'not provided', 'cm'],
+        ['1:host_height_units', 'CM ', 'cm'],
+        ['2:host_height_units', 'not provided', 'cm'],
+        ['4:host_height_units', 'inches', 'cm']
+      ]);
+    });
+  });
+
   it('never fixes the id column', () => {
     const r = review([{ ...issue('QB1', SAMPLE_NAME), suggestions: [{ value: 'x', label: 'x', rule: 'spelling' }] }]);
     expect(placeReview(r, input, 'accession').problems[0].fix).toBeUndefined();
@@ -181,6 +246,77 @@ describe('extensionFixes', () => {
 
   it('offers nothing without an extension', () => {
     expect(extensionFixes(input, null)).toEqual([]);
+  });
+});
+
+describe("metameq's names for Qiita's columns", () => {
+  // Qiita's spellings, with the mess a real study carries.
+  const sheet = {
+    names: ['QB1', 'QB2', 'QB3'],
+    columns: ['geographic_location_latitude', 'host_sex', 'collection_timestamp', 'ph'],
+    rows: [
+      { geographic_location_latitude: '32.7', host_sex: 'female', collection_timestamp: '2020-01-01', ph: '7' },
+      { geographic_location_latitude: 'abc', host_sex: 'Male ', collection_timestamp: 'yesterday', ph: '' },
+      { geographic_location_latitude: '', host_sex: 'not provided', collection_timestamp: '', ph: 'x' }
+    ]
+  };
+  const input = inputOf(sheet);
+  const at = (p: { at?: { row: number; column: string } }) => (p.at ? `${p.at.row}:${p.at.column}` : '');
+
+  it("hands metameq a copy of each column under metameq's name, and checks the sheet as it is", () => {
+    expect(input.headers).toEqual([SAMPLE_NAME, 'geographic_location_latitude', 'host_sex', 'collection_timestamp', 'ph']);
+    const [head, second] = input.tsv.split('\n').map((l) => l.split('\t'));
+    expect(head.slice(5)).toEqual(['collection_date', 'latitude', 'sex']);
+    expect(second.slice(5)).toEqual(['2020-01-01', '32.7', 'female']);
+    expect(input.columnOf.get('latitude')).toBe('geographic_location_latitude');
+    // Not on the sheet under any name: metameq's name stands.
+    expect(input.columnOf.has('env_biome')).toBe(false);
+  });
+
+  it("places metameq's findings on the sheet's own column, once per cell and message", () => {
+    const date = "'yesterday' is not a date.";
+    const { problems } = placeReview(
+      review([
+        { ...issue('QB2', 'latitude', 'error', "'abc' is not a number."), value: 'abc' },
+        { ...issue('QB2', 'sex', 'error', "'Male ' is not an allowed value."), value: 'Male ' },
+        { ...issue('QB2', 'collection_date', 'error', date), value: 'yesterday' },
+        { ...issue('QB2', 'collection_timestamp', 'error', date), value: 'yesterday' },
+        issue('QB3', 'env_biome', 'error', 'Required.'),
+        issue('QB1', 'ph', 'error', 'not a number')
+      ]),
+      input,
+      'id'
+    );
+    expect(problems.map((p) => [at(p), p.message])).toEqual([
+      ['1:geographic_location_latitude', "'abc' is not a number."],
+      ['1:host_sex', "'Male ' is not an allowed value."],
+      ['1:collection_timestamp', date],
+      ['0:ph', 'not a number'],
+      ['', 'env_biome: required, missing from 1 sample']
+    ]);
+  });
+
+  it("fills an empty cell once, on the sheet's column, whichever name metameq filled it under", () => {
+    const extended = [
+      { sample_name: 'QB1', geographic_location_latitude: '32.7', latitude: 32.7, sex: 'female', env_biome: 'not applicable' },
+      { sample_name: 'QB2', geographic_location_latitude: 'abc', latitude: 'abc', sex: 'Male ', env_biome: 'not applicable' },
+      { sample_name: 'QB3', geographic_location_latitude: null, latitude: 'not applicable', collection_date: 'not applicable', collection_timestamp: 'not applicable', env_biome: 'not applicable' }
+    ];
+    expect(extensionFixes(input, extended).map((p) => [at(p), p.fix?.value])).toEqual([
+      ['0:env_biome', 'not applicable'],
+      ['1:env_biome', 'not applicable'],
+      ['2:geographic_location_latitude', 'not applicable'],
+      ['2:collection_timestamp', 'not applicable'],
+      ['2:env_biome', 'not applicable']
+    ]);
+  });
+
+  it("reads a column already under metameq's name as itself", () => {
+    const legacy = inputOf({ names: ['a'], columns: ['sex', 'host_sex', 'latitude'], rows: [{ sex: 'female', host_sex: 'F', latitude: '1' }] });
+    expect(legacy.tsv.split('\n')[0].split('\t')).toEqual([SAMPLE_NAME, 'sex', 'host_sex', 'latitude']);
+    expect(legacy.columnOf.has('sex')).toBe(false);
+    const { problems } = placeReview(review([{ ...issue('a', 'sex', 'error', 'bad'), value: 'female' }]), legacy, 'id');
+    expect(problems.map(at)).toEqual(['0:sex']);
   });
 });
 

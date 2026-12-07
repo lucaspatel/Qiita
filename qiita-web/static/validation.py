@@ -28,12 +28,6 @@ import io
 import sys
 import traceback
 
-# Monkey-patch: metameq 2026.2.6 format_validation_msgs_as_df crashes on
-# cerberus anyof errors because they produce nested dict error messages that
-# pandas can't sort. Patch converts all error messages to strings first.
-# Must patch in both modules since metadata_extender imports it directly.
-import metameq.src.metadata_extender as _me  # noqa: E402
-import metameq.src.metadata_validator as _mv  # noqa: E402
 import pandas as pd
 from metameq import (
     HOSTTYPE_SHORTHAND_KEY,
@@ -45,43 +39,10 @@ from metameq import (
 )
 from metameq.src.metadata_extender import _extend_metadata_from_full_flat_config
 
-if not hasattr(_mv, "_orig_format_validation_msgs_as_df"):
-    _mv._orig_format_validation_msgs_as_df = _mv.format_validation_msgs_as_df
-
-    def _safe_format_validation_msgs_as_df(validation_msgs):
-        for msg in validation_msgs:
-            msg["error_message"] = [
-                str(e) if not isinstance(e, str) else e for e in msg["error_message"]
-            ]
-        return _mv._orig_format_validation_msgs_as_df(validation_msgs)
-
-    _mv.format_validation_msgs_as_df = _safe_format_validation_msgs_as_df
-    _me.format_validation_msgs_as_df = _safe_format_validation_msgs_as_df
-
-# Monkey-patch: metameq casts every field's whole column to its declared type
-# before cerberus validates (metadata_validator.validate_metadata_df), and
-# cast_field_to_type RAISES on the first uncastable cell — so one bad value (e.g.
-# "metagenome" in the required-integer taxon_id field) aborts the entire validate
-# AND the extension it runs inside, surfacing as a stack trace instead of a finding.
-# The cast is validation in disguise: cerberus runs next and reports the same value
-# as a normal type error ("must be of integer type"). So degrade the cast to return
-# the raw value on failure, letting cerberus do the reporting. One bad cell becomes
-# one finding, never a crash; castable cells are unaffected.
-import metameq.src.util as _util  # noqa: E402
-
-if not hasattr(_mv, "_orig_cast_field_to_type"):
-    _mv._orig_cast_field_to_type = _mv.cast_field_to_type
-
-    def _safe_cast_field_to_type(raw_field_val, allowed_pandas_types):
-        try:
-            return _mv._orig_cast_field_to_type(raw_field_val, allowed_pandas_types)
-        except ValueError:
-            return raw_field_val
-
-    # validate_metadata_df resolves the name in its own module namespace; patch there
-    # (and at the source) so every call site degrades.
-    _mv.cast_field_to_type = _safe_cast_field_to_type
-    _util.cast_field_to_type = _safe_cast_field_to_type
+# Only an empty cell is missing. pandas' default also reads "NA", "null", "n/a" and
+# the like as NaN, which metameq then fills with a default and never reports, while
+# the cell itself would upload as typed.
+_ONLY_EMPTY_IS_NA = {"keep_default_na": False, "na_values": [""]}
 
 
 # Map QC note strings to the internal column key they relate to
@@ -328,10 +289,10 @@ def run_metameq_validation(
         # 1. Load metadata — read headers from raw file to preserve blanks
         #    (pandas renames empty headers to "Unnamed: X")
         if file_ext in (".xlsx",):
-            raw_df = pd.read_excel(data_path, dtype=str)
+            raw_df = pd.read_excel(data_path, dtype=str, **_ONLY_EMPTY_IS_NA)
         else:
             sep = "," if file_ext == ".csv" else "\t"
-            raw_df = pd.read_csv(data_path, sep=sep, dtype=str, header=0)
+            raw_df = pd.read_csv(data_path, sep=sep, dtype=str, header=0, **_ONLY_EMPTY_IS_NA)
             with open(data_path) as f:
                 real_headers = f.readline().rstrip("\r\n").split(sep)
             if len(real_headers) == len(raw_df.columns):
@@ -435,7 +396,20 @@ def run_metameq_validation(
         combined_df.sort_values(by=[SAMPLE_NAME_KEY, "field_name", "error_message"], inplace=True)
         combined_df.reset_index(drop=True, inplace=True)
 
-        # 9. Drop internal columns from metadata
+        # 9. A row metameq skipped (unknown host or sample type) keeps its own values:
+        #    metameq fills its blanks with the global default all the same, but it knows
+        #    nothing of which fields apply to it, so those are not defaults to offer.
+        skipped = metadata_df[QC_NOTE_KEY] != ""
+        if skipped.any():
+            raw_by_name = raw_df.drop_duplicates(SAMPLE_NAME_KEY).set_index(SAMPLE_NAME_KEY)
+            names = metadata_df.loc[skipped, SAMPLE_NAME_KEY]
+            for col in metadata_df.columns:
+                if col in raw_by_name.columns:
+                    metadata_df.loc[skipped, col] = names.map(raw_by_name[col])
+                elif col not in (SAMPLE_NAME_KEY, QC_NOTE_KEY):
+                    metadata_df.loc[skipped, col] = None
+
+        # 10. Drop internal columns from metadata
         internal_cols = [HOSTTYPE_SHORTHAND_KEY, SAMPLETYPE_SHORTHAND_KEY, QC_NOTE_KEY]
         metadata_df = metadata_df.drop(columns=internal_cols)
 
