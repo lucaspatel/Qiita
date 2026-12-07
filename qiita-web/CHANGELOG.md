@@ -42,32 +42,48 @@ The first version.
 
 ### Added
 
-- **App shell.** Sign-in by browser token or CLI login, an environment switcher per
-  control plane, ⌘K search over studies, samples, runs, pools and jobs, and layouts
-  for desktop and phone.
-- **Home.** Your jobs, studies and preps in progress, dashboard tiles and jobs per day.
-- **Studies.** List, open by handle, create. A study page with overview, details,
-  access, samples and lineage.
-- **Sample metadata.** A samples grid checked by metameq in the browser, with fixes to
-  apply one at a time or to N rows, undo and redo, optional LLM suggestions, and Save.
-  Add samples from a CSV or TSV, creating the fields the sheet needs.
-- **Lineage.** A study's reads, ASVs and feature tables as one graph, with per-sample
-  states and why a sample has no reads or ASVs.
-- **Feature tables.** Read from the Arrow stream; grid, taxon and sequence filters,
-  classification by a reference, PCoA and PERMANOVA in the browser, color by metadata,
-  saved views, and BIOM download.
-- **Study export.** A zip built in the browser, with each table filtered by every
-  taxonomy reference.
-- **Ingestion.** ENA import, and Load a run: a run ID and sheet checked live, then
-  registered and loaded and followed to its ASVs.
-- **Library prep.** From a box of tubes to a pre-flight: plates, rack scans from any
-  scanner export with tube lookup, layout, amplicon and long-read sheets, built with
-  kl-run-preflight in the browser.
-- **Pre-flight files.** Open, explore and edit in the browser.
-- **Sequencing.** Runs list with a QC trend by instrument; run and pool pages with
-  read counts and read states.
-- **Jobs.** List and job page with steps, retries and logs.
-- **References, prep protocols, papers feed** (with accession detection and import),
-  **profile** with API tokens, **settings**, and an **admin** console for roles, tokens
-  and caps.
-- **/demo.** Component and grid galleries, and mockups of proposed features.
+- **App shell**
+  - Sign-in by browser token or CLI login
+  - An environment switcher per control plane
+  - ⌘K search over studies, samples, runs, pools and jobs
+  - Desktop and phone layouts
+- **Home**
+  - Your jobs, studies and preps in progress
+  - Dashboard tiles and jobs per day
+- **Studies**
+  - List, open by handle, create
+  - Overview, details, access, samples and lineage
+- **Sample metadata**
+  - Checked by metameq in the browser
+  - Fixes one at a time or to N rows, with undo and redo
+  - Optional LLM suggestions
+  - Edit and save
+  - Add samples from a CSV or TSV, creating the fields the sheet needs
+- **Lineage**
+  - Reads, ASVs and feature tables as one graph
+  - Per-sample states, and why a sample has no reads or ASVs
+- **Feature tables**
+  - Grid with taxon, sequence and ID filters
+  - Classify by a reference
+  - PCoA and PERMANOVA in the browser, colored by metadata
+  - Saved views and BIOM download
+- **Study export**
+  - A zip built in the browser, each table filtered by every taxonomy reference
+- **Ingestion**
+  - ENA import
+  - Load a run: checked live, registered, loaded and followed to its ASVs
+- **Library prep**
+  - From a box of tubes to a pre-flight
+  - Rack scans from any scanner export, with tube lookup
+  - Amplicon and long-read sheets, built with kl-run-preflight in the browser
+  - Pre-flight files opened, explored and edited in the browser
+- **Sequencing**
+  - Runs list with a QC trend by instrument
+  - Run and pool pages with read counts
+- **Jobs**
+  - List, and a job page with steps, retries and logs
+- **References, prep protocols and papers**
+  - Papers feed with accession detection and import
+- **Profile, settings and admin**
+  - API tokens
+  - Roles, tokens and caps
