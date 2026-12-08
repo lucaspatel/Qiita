@@ -185,7 +185,7 @@ test('a refresh refused for a sample already in the study says so as an upload d
   await expect(dialog.getByText("Couldn't refresh the report", { exact: false })).toHaveCount(0);
 });
 
-test('a suggestion whose field could not be read says so, not that it has no description', async ({ page, api }) => {
+test('a suggestion whose field list could not be read says so, not that it has no description', async ({ page, api }) => {
   fakeImport(api);
   const dialog = await open(page, api);
   api.on('get', '/api/v1/biosample-global-field', () => ({ status: 503, detail: 'Service Unavailable' }));
@@ -193,6 +193,6 @@ test('a suggestion whose field could not be read says so, not that it has no des
   await page.getByRole('button', { name: 'Add samples' }).click();
   await dialog.locator('input[type=file]').first().setInputFiles({ name: 'messy-headers.tsv', mimeType: 'text/tab-separated-values', buffer: Buffer.from(MESSY) });
   await upload(page).click();
-  await expect(dialog.getByText('global field: not in the field lists').first()).toBeVisible();
+  await expect(dialog.getByText("global field: details couldn't be loaded").first()).toBeVisible();
   await expect(dialog.getByText('no description')).toHaveCount(0);
 });

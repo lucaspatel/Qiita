@@ -73,15 +73,19 @@
   let idFields = $state<string[] | null>(null);
   let idFieldName = $state(NEW_ID_FIELD);
   // The study's and the global fields, read to describe each field that the report
-  // suggests. A failed read leaves those fields undescribed, as not found.
+  // suggests. A failed read is said, not shown as fields without a description.
   let studyFields = $state<BiosampleStudyField[]>([]);
   let globalFields = $state<Schemas['BiosampleGlobalFieldResponse'][]>([]);
+  let fieldsUnread = $state(false);
   $effect(() => {
-    api.biosampleGlobalFields().then((r) => r.ok && (globalFields = r.data));
+    api.biosampleGlobalFields().then((r) => (r.ok ? (globalFields = r.data) : (fieldsUnread = true)));
   });
   $effect(() => {
     api.biosampleFields(studyIdx).then((r) => {
-      if (!r.ok) return;
+      if (!r.ok) {
+        fieldsUnread = true;
+        return;
+      }
       studyFields = r.data;
       idFields = r.data.filter((f) => f.unique_in_study && f.data_type === 'text').map((f) => f.display_name);
       if (idFields.length) idFieldName = idFields.includes(SAMPLE_NAME) ? SAMPLE_NAME : idFields[0];
@@ -150,11 +154,9 @@
   // Every column the rows may carry, in sheet order: the server reads a listed column
   // that no row carries as blank in every row.
   const sentColumns = $derived([...metadataColumns.map((c) => c.name), ...(tubeColumn ? ['matrix_tube_id'] : [])]);
-  // Every name the upload uses. A rename is refused a name in it, but a fix that adds a
-  // column, or a change of id field, can still repeat one, and the import would read
-  // the two columns as one.
-  const taken = $derived([...new Set([SAMPLE_NAME, idFieldName.trim()]), ...sentColumns]);
-  const clash = $derived(taken.find((n, i) => taken.indexOf(n) !== i) ?? null);
+  // A rename is refused a name already sent, but a fix that adds a column can still
+  // repeat one, and the import would read the two columns as one.
+  const clash = $derived(sentColumns.find((n, i) => sentColumns.indexOf(n) !== i) ?? null);
 
   function samples(): BiosampleRow[] {
     const tube = effective.find((c) => c.key === tubeColumn);
@@ -185,8 +187,7 @@
   // answers with a report and creates nothing.
   let refreshing = $state(false);
   let refreshFailed = $state(false);
-  // Each request's number. A refresh's answer is dropped once the sheet has changed since
-  // it was sent; an upload's never is, since it may have created the samples.
+  // Each request's number, to tell an answer about an earlier sheet.
   let sent = 0;
   $effect(() => {
     void [sheet, changes, idFieldName];
@@ -203,7 +204,9 @@
     const r = await api.bulkImportBiosamples(studyIdx, samples(), sentColumns, approve ? preview?.approval_code : undefined);
     submitting = false;
     refreshing = false;
-    if (!approve && mine !== sent) return;
+    // A report or a refresh's answer for an earlier sheet is dropped; an upload's other
+    // answers are not, since they say whether samples were created.
+    if (mine !== sent && (!approve || 'preview' in r)) return;
     if ('preview' in r) {
       // A stale code is answered with the current report and a new code.
       preview = r.preview;
@@ -229,7 +232,12 @@
   }
 
   function rename(from: string, to: string) {
-    const next = withRename(renames, taken, from, to);
+    const idField = idFieldName.trim();
+    if (to === idField && idField !== SAMPLE_NAME) {
+      renameMsg = `Sample ids are stored as ${to}`;
+      return;
+    }
+    const next = withRename(renames, [SAMPLE_NAME, ...sentColumns], from, to);
     if ('refused' in next) {
       renameMsg = next.refused;
       return;
@@ -324,7 +332,8 @@
                       <li class="flex flex-wrap items-baseline gap-x-2">
                         <Button size="xs" variant="outline" disabled={submitting} onclick={() => rename(c.column, f.name)}>Rename to <code>{f.name}</code></Button>
                         <span class="text-xs text-gray-600"
-                          >{f.source} field{f.dataType ? `, ${f.dataType}` : ''}{f.controlled ? ', controlled terms' : ''}: {#if !f.found}<i>not in the field lists</i
+                          >{f.source} field{f.dataType ? `, ${f.dataType}` : ''}{f.controlled ? ', controlled terms' : ''}: {#if fieldsUnread}<i>details couldn't be loaded</i
+                            >{:else if !f.found}<i>not in the field lists</i
                             >{:else if f.description}{f.description}{:else}<i>no description</i>{/if}</span
                         >
                       </li>
