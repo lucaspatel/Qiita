@@ -201,9 +201,19 @@ from qiita_common.models.ena_import import (
     BatchItemState,
 )
 from qiita_common.models.health import HealthResponse, HealthStatus
+from qiita_common.models.host_contig_flag import (
+    MAX_HOST_CONTIG_FLAG_TARGETS,
+    HostContigFlag,
+    HostContigFlagCreateRequest,
+    HostContigFlagMutationResponse,
+    HostContigTargets,
+)
 from qiita_common.models.host_filter_profile import (
     HostFilterOutcome,
     HostFilterProfile,
+    HostFilterProfileChange,
+    HostFilterProfileRepointRequest,
+    HostFilterProfileRepointResponse,
     HostFilterResolution,
 )
 from qiita_common.models.output_equivalence import (
@@ -265,6 +275,7 @@ from qiita_common.models.reference import (
     INDEX_TYPE_MINIMAP2,
     INDEX_TYPE_RYPE_ROUTER,
     MAX_EXPORTED_FEATURE_ENTITIES,
+    MINIMAP2_HOST_PRESETS,
     NODE_CACHED_INDEX_TYPES,
     READ_MASK_BUCKET,
     SERVABLE_REFERENCE_STATUSES,
@@ -294,6 +305,8 @@ from qiita_common.models.reference import (
     ReferenceExclusionListItem,
     ReferenceExclusionMutationResponse,
     ReferenceExclusionSyncResponse,
+    ReferenceFeatureGenomeSyncResponse,
+    ReferenceGenomeMapTicketResponse,
     ReferenceGenomeMember,
     ReferenceIndex,
     ReferenceIndexState,
@@ -305,6 +318,11 @@ from qiita_common.models.reference import (
     ReferenceStatusUpdate,
     Tier,
     read_mask_reason_sql_list,
+)
+from qiita_common.models.reference_derivation import (
+    HOST_CONTIG_EXCLUSION,
+    ReferenceDerivation,
+    ReferenceDeriveRequest,
 )
 from qiita_common.models.run_folder import (
     IlluminaRunInfo,
@@ -354,6 +372,7 @@ from qiita_common.models.sequencing import (
     MaskDefinitionMintRequest,
     MaskDefinitionStatus,
     MaskDefinitionStatusUpdate,
+    MaskDefinitionSuccessorRequest,
     MaskDefinitionSummary,
     MaskedReadExportManifest,
     MaskedReadExportSample,
@@ -413,6 +432,9 @@ from qiita_common.models.step import (
     AlignmentCohortDoGetTicketRequest,
     AlignmentDoGetTicketRequest,
     AssemblyDoGetTicketRequest,
+    AssemblyGenomeMapTicketResponse,
+    AssemblyPlacementRequest,
+    AssemblyPlacementTicketResponse,
     AssemblyRunDoGetTicketRequest,
     DoGetTicketRequest,
     DoGetTicketResponse,
@@ -562,6 +584,7 @@ __all__ = [
     "GLOBAL_FIELD_IDX_ATTR",
     "HOST_FILTER_INDEX_TYPE_MINIMAP2",
     "HOST_FILTER_INDEX_TYPE_RYPE",
+    "MINIMAP2_HOST_PRESETS",
     "HOST_FILTER_REQUIRED_INDEX_TYPES",
     "IDX_KEY",
     "INDEX_TYPE_BOWTIE2",
@@ -619,7 +642,20 @@ __all__ = [
     # Host filter.
     "HostFilterOutcome",
     "HostFilterProfile",
+    "HostFilterProfileChange",
+    "HostFilterProfileRepointRequest",
+    "HostFilterProfileRepointResponse",
     "HostFilterResolution",
+    # Host contig flag.
+    "MAX_HOST_CONTIG_FLAG_TARGETS",
+    "HostContigFlag",
+    "HostContigFlagCreateRequest",
+    "HostContigFlagMutationResponse",
+    "HostContigTargets",
+    # Reference derivation.
+    "HOST_CONTIG_EXCLUSION",
+    "ReferenceDerivation",
+    "ReferenceDeriveRequest",
     # Reference.
     "FeatureHashEntry",
     "FieldDataType",
@@ -646,6 +682,8 @@ __all__ = [
     "ReferenceExclusionListItem",
     "ReferenceExclusionMutationResponse",
     "ReferenceExclusionSyncResponse",
+    "ReferenceFeatureGenomeSyncResponse",
+    "ReferenceGenomeMapTicketResponse",
     "ReferenceGenomeMember",
     "ReferenceIndex",
     "CurrentPlacementRuns",
@@ -710,6 +748,9 @@ __all__ = [
     "AlignmentCohortDoGetTicketRequest",
     "AlignmentDoGetTicketRequest",
     "AssemblyDoGetTicketRequest",
+    "AssemblyPlacementRequest",
+    "AssemblyGenomeMapTicketResponse",
+    "AssemblyPlacementTicketResponse",
     "AssemblyRunDoGetTicketRequest",
     "ReadDoGetTicketRequest",
     "DoGetTicketRequest",
@@ -945,6 +986,7 @@ __all__ = [
     "SyndnaReadCountSample",
     "MaskDefinitionStatus",
     "MaskDefinitionStatusUpdate",
+    "MaskDefinitionSuccessorRequest",
     "MaskSampleState",
     "MaskSampleStatusUpdate",
     "MaskSampleStatusUpdateResponse",
