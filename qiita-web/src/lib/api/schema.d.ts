@@ -231,32 +231,33 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
-    "/api/v1/reference/{reference_idx}/genome-map/parquet": {
+    "/api/v1/reference/{reference_idx}/genome-map/doget": {
         parameters: {
             query?: never;
             header?: never;
             path?: never;
             cookie?: never;
         };
-        /**
-         * Get Reference Genome Map Parquet
-         * @description The same map as the JSON route above, as Parquet, with no cap.
-         *
-         *     Same rows, same four columns, same order — `GENOME_MAP_ROWS_SQL` is shared
-         *     text, not a second query, so the two forms and `export_member_genome`'s
-         *     compute-side Parquet cannot disagree about which features have genomes.
-         *
-         *     No cap and no `truncated`; `actions.library._genome_map_parquet_body` carries
-         *     why this form can drop what the JSON route needs.
-         *
-         *     404s an unknown reference; a reference with no genome-bearing features is a 200
-         *     with a zero-row Parquet — a valid file with the right schema, not an empty
-         *     body, which is what `read_parquet` needs on a 16S reference. Same "empty is a
-         *     meaningful clean state" posture the JSON route takes.
-         */
-        get: operations["get_reference_genome_map_parquet_api_v1_reference__reference_idx__genome_map_parquet_get"];
+        get?: never;
         put?: never;
-        post?: never;
+        /**
+         * Create Reference Genome Map Ticket
+         * @description The same pairs as the JSON route above, with no cap: a DoGet ticket for the
+         *     data plane's `reference_genome_map` surface, and the pair count and checksum
+         *     Postgres holds for the reference (`genome_map_fingerprint`).
+         *
+         *     The surface reads the lake's `feature_genome` mirror, which the control plane
+         *     replaces from Postgres after each reference load (`sync_feature_genome`); the
+         *     client's check of the stream against them is `_stage_genome_map` in
+         *     `cli/user/feature_table.py`.
+         *
+         *     404s an unknown reference; a reference with no genome-bearing features signs a
+         *     ticket for an empty stream, a count of 0 and a checksum of 0. Its own route rather
+         *     than a table of `POST /{reference_idx}/ticket/doget`: that route's answer has no
+         *     place for the count, and it refuses a reference that is not `active` or
+         *     `indexing`, which this map, as the JSON route, does not.
+         */
+        post: operations["create_reference_genome_map_ticket_api_v1_reference__reference_idx__genome_map_doget_post"];
         delete?: never;
         options?: never;
         head?: never;
@@ -400,6 +401,33 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/api/v1/reference/feature-genome/sync": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * Sync Feature Genome Mirror
+         * @description Replace the data plane's `feature_genome` mirror with `qiita.feature_genome`
+         *     (`reference:write`, the scope that loads a reference), making no Postgres change.
+         *     Every reference load runs the same sync as its last step
+         *     (`actions.library.sync_feature_genome`); this is the recovery when one failed, the
+         *     DuckLake catalog was rebuilt, or Postgres links changed outside a load and that
+         *     change's own sync failed (the WoL genome repair syncs after it commits). 503
+         *     without PATH_SCRATCH, or when a concurrent sync held the lock; 502 when the data
+         *     plane failed. Both can be re-issued: the replace is whole.
+         */
+        post: operations["sync_feature_genome_mirror_api_v1_reference_feature_genome_sync_post"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/api/v1/reference/{reference_idx}/phylogeny/mint-edge-id": {
         parameters: {
             query?: never;
@@ -516,6 +544,98 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/api/v1/reference/{reference_idx}/host-contig-flag": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * List Host Contig Flag
+         * @description The reference's active flags, or its whole flag history with
+         *     `include_unflagged`. 404s an unknown reference, so a typo is distinguishable
+         *     from a reference with nothing flagged.
+         */
+        get: operations["list_host_contig_flag_api_v1_reference__reference_idx__host_contig_flag_get"];
+        put?: never;
+        /**
+         * Flag Host Contig
+         * @description Flag contigs of an active host reference as not-host. All-or-nothing: every
+         *     target must resolve to exactly one member or nothing is flagged. A contig
+         *     already actively flagged keeps its original flag and is reported unchanged.
+         */
+        post: operations["flag_host_contig_api_v1_reference__reference_idx__host_contig_flag_post"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/reference/{reference_idx}/host-contig-flag/unflag": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * Unflag Host Contig
+         * @description Soft-unflag contigs. All-or-nothing like the flag; a contig with no active
+         *     flag is reported unchanged.
+         */
+        post: operations["unflag_host_contig_api_v1_reference__reference_idx__host_contig_flag_unflag_post"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/reference/{reference_idx}/derive": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * Derive Reference
+         * @description Create a host reference derived from active host reference `reference_idx`,
+         *     excluding its active flags. Refuses a source with no active flag, or one whose
+         *     every member is flagged.
+         */
+        post: operations["derive_reference_api_v1_reference__reference_idx__derive_post"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/reference/{reference_idx}/derivation": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * Get Reference Derivation
+         * @description Where `reference_idx` was derived from and the flags it excluded. 404s a
+         *     reference that was not derived, as well as an unknown one.
+         */
+        get: operations["get_reference_derivation_api_v1_reference__reference_idx__derivation_get"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/api/v1/host-filter-profile": {
         parameters: {
             query?: never;
@@ -528,13 +648,13 @@ export interface paths {
          * @description List host-filter profiles, optionally narrowed to one `platform`.
          *
          *     The scope is `reference:read` rather than a new one: a profile names no
-         *     sample, only which reference builds deplete which host, so it is reference
+         *     biosample or prep_sample, only which reference builds deplete which host, so it is reference
          *     config. But `reference:read` is held by every human role and service account,
          *     so it discriminates nothing on its own — the effective gate is the
          *     wet_lab_admin role, which is deliberately STRICTER than the reference reads
          *     this route's rows point at (those are anonymous-OK). The asymmetry is
-         *     intentional: which organism we deplete, for which study's samples, is closer
-         *     to sample policy than to reference metadata, and the audience that acts on it
+         *     intentional: which organism we deplete, for which study's biosamples, is closer
+         *     to biosample policy than to reference metadata, and the audience that acts on it
          *     is the one that submits read masks. It is not the roster's gate, which pairs
          *     the same role with `prep_sample:read`.
          *
@@ -543,6 +663,57 @@ export interface paths {
          *     footgun to guard against here.
          */
         get: operations["list_host_filter_profile_api_v1_host_filter_profile_get"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/host-filter-profile/{host_filter_profile_idx}": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        /**
+         * Repoint Host Filter Profile Route
+         * @description Point a profile at new reference builds, recording who and why.
+         *
+         *     Every later submission for that host and platform resolves to the new builds and
+         *     so mints a new mask; masks already minted keep naming the old builds. Gated by
+         *     `mask_definition:lifecycle`; `auth/scopes.py` says why that scope.
+         *
+         *     An omitted `minimap2_reference_idx` keeps the profile's second stage and `null`
+         *     drops it. A request naming the builds that the profile already points at
+         *     changes nothing and returns `change: null`. Both builds that the profile ends up
+         *     naming are checked, a kept one included. `404` unknown profile, `422` unknown or
+         *     non-host reference, `409` a build that is not active or lacks its stage's index.
+         */
+        patch: operations["repoint_host_filter_profile_route_api_v1_host_filter_profile__host_filter_profile_idx__patch"];
+        trace?: never;
+    };
+    "/api/v1/host-filter-profile/{host_filter_profile_idx}/change": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * List Host Filter Profile Change
+         * @description A profile's repoints, in the order they were applied. Gated as the profile
+         *     list is: the history is where the list's current row came from.
+         */
+        get: operations["list_host_filter_profile_change_api_v1_host_filter_profile__host_filter_profile_idx__change_get"];
         put?: never;
         post?: never;
         delete?: never;
@@ -2617,6 +2788,46 @@ export interface paths {
         patch: operations["update_mask_definition_status_route_api_v1_mask_definition__mask_idx__status_patch"];
         trace?: never;
     };
+    "/api/v1/mask-definition/{mask_idx}/successor": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * Mint Mask Successor Route
+         * @description Mint (or return) the mask that a submission would now mint for this mask's
+         *     config on other host builds: the same params, rebuilt by
+         *     `runner.successor_mask_params`, with the builds that the body names as the host
+         *     references. Nothing links the two masks; an output equivalence between them is the
+         *     record of how they compare.
+         *
+         *     The builds are a host-filter profile's current ones, for a mask minted through
+         *     that profile before it was repointed, so that a later submission resolving
+         *     through the profile lands on this mask; or two explicit host references, for a
+         *     mask minted with explicit ones, so that a later submission naming the same
+         *     references does; each of those keeps the mask's build in its stage or takes a
+         *     reference derived from it. Either way each build must be able to filter, as for a
+         *     repoint.
+         *
+         *     `404` unknown mask; `422` unknown profile, or an unknown or non-host reference;
+         *     `409` a deprecated mask, one that already names the builds, a build that is not
+         *     active or lacks its stage's index, a mask whose builds the profile was never
+         *     repointed away from or another profile also names (now or before), explicit
+         *     builds that change the mask's stages or are not derived from its own, or one whose
+         *     params a submission would no longer build. Gated by `mask_definition:lifecycle`;
+         *     `auth/scopes.py` says why that scope.
+         */
+        post: operations["mint_mask_successor_route_api_v1_mask_definition__mask_idx__successor_post"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/api/v1/mask-definition/{mask_idx}/sample-status": {
         parameters: {
             query?: never;
@@ -3060,56 +3271,56 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
-    "/api/v1/assembly/{prep_sample_idx}/{processing_idx}/genome-map/parquet": {
+    "/api/v1/assembly/{prep_sample_idx}/{processing_idx}/genome-map/doget": {
         parameters: {
             query?: never;
             header?: never;
             path?: never;
             cookie?: never;
         };
-        /**
-         * Get Assembly Genome Map Parquet
-         * @description The same map as the JSON route below, as Parquet, with no cap — the de novo
-         *     twin of ``GET /reference/{idx}/genome-map/parquet``.
-         *
-         *     Runs the identical gates through ``_authorize_assembly_genome_map``, so the
-         *     422 on unminted memberships still fires and still fires before any body
-         *     exists. A zero-row run is a 200 with a valid zero-row Parquet — a completed run
-         *     whose contigs are all UNBINNED — and degrades to the reference arm rather than
-         *     erroring. A run that produced no contig at all never reaches here: it closes at
-         *     ``'no_data'``, which ``_require_completed_assembly_run`` answers 404.
-         */
-        get: operations["get_assembly_genome_map_parquet_api_v1_assembly__prep_sample_idx___processing_idx__genome_map_parquet_get"];
+        get?: never;
         put?: never;
-        post?: never;
+        /**
+         * Create Assembly Genome Map Doget Ticket
+         * @description Tickets for one assembly run's genome map (`ASSEMBLY_GENOME_MAP_TABLE`:
+         *     `(feature_idx, genome_idx)` of its MAG and LCG contigs) and its CheckM rows
+         *     (`BIN_QUALITY_TABLE`), uncapped: what a client-built combined feature table reads
+         *     for one prep_sample's de novo arm. The streamed twin of the capped JSON map below.
+         *
+         *     ``assembly:doget``, the scope that opens ``bin_quality`` to a human. Runs the
+         *     genome map's gates (``_authorize_assembly_genome_map``) before signing, so a 404
+         *     (a run that produced no contig), a 409 (a run not completed) and the 422 on
+         *     unminted memberships mean what they mean on the JSON map. Matching the scores to
+         *     the genomes is the reader's (`qiita_common.analytic`'s genome-quality SQL).
+         */
+        post: operations["create_assembly_genome_map_doget_ticket_api_v1_assembly__prep_sample_idx___processing_idx__genome_map_doget_post"];
         delete?: never;
         options?: never;
         head?: never;
         patch?: never;
         trace?: never;
     };
-    "/api/v1/assembly/{prep_sample_idx}/{processing_idx}/genome-quality/parquet": {
+    "/api/v1/assembly/{processing_idx}/placement/doget": {
         parameters: {
             query?: never;
             header?: never;
             path?: never;
             cookie?: never;
         };
-        /**
-         * Get Assembly Genome Quality Parquet
-         * @description One assembly run's MAG and LCG genomes with their CheckM scores, as Parquet:
-         *     `genome_idx` plus `BIN_QUALITY_SCORE_COLUMNS`, one row per genome: the rows
-         *     `fetch_denovo_genome_quality` returns.
-         *
-         *     ``assembly:doget``, the scope that opens ``bin_quality`` to a human through
-         *     the run mint. Runs the genome map's gates (``_authorize_assembly_genome_map``)
-         *     first, so a 404 and a 422 here mean what they mean there. 422 also when a
-         *     genome has no usable score (`unscored_genome_detail`); 502 when the data plane
-         *     read fails. `prep_sample_idx` is in the path and not in the rows, as on the map.
-         */
-        get: operations["get_assembly_genome_quality_parquet_api_v1_assembly__prep_sample_idx___processing_idx__genome_quality_parquet_get"];
+        get?: never;
         put?: never;
-        post?: never;
+        /**
+         * Create Assembly Placement Doget Ticket
+         * @description The ticket for where the MAGs and LCGs of assembly processing `processing_idx`'s
+         *     cohort sit on the reference's tree, for a feature table's tree:
+         *     `denovo_placement.placement_ticket` says which placement and which rows.
+         *
+         *     ``assembly:doget``, as the genome-map ticket route. `Tier.VIEWER` on every study the
+         *     cohort links to, then 404 for an unknown reference, then a ``'completed'`` gate for
+         *     each prep_sample (404 / 409 as on the genome map). 422 when `processing_idx` is
+         *     itself a placement.
+         */
+        post: operations["create_assembly_placement_doget_ticket_api_v1_assembly__processing_idx__placement_doget_post"];
         delete?: never;
         options?: never;
         head?: never;
@@ -3151,26 +3362,6 @@ export interface paths {
          *     one, which is the reference twin's reasoning unchanged.
          */
         get: operations["get_assembly_genome_map_api_v1_assembly__prep_sample_idx___processing_idx__genome_map_get"];
-        put?: never;
-        post?: never;
-        delete?: never;
-        options?: never;
-        head?: never;
-        patch?: never;
-        trace?: never;
-    };
-    "/api/v1/assembly/{prep_sample_idx}/{processing_idx}/membership/parquet": {
-        parameters: {
-            query?: never;
-            header?: never;
-            path?: never;
-            cookie?: never;
-        };
-        /**
-         * Get Assembly Membership Parquet
-         * @description The same rows as the JSON route below, as Parquet, with no cap.
-         */
-        get: operations["get_assembly_membership_parquet_api_v1_assembly__prep_sample_idx___processing_idx__membership_parquet_get"];
         put?: never;
         post?: never;
         delete?: never;
@@ -5762,7 +5953,7 @@ export interface components {
          *     each prep_sample's reads to both genomes.
          *
          *     Refuses over its cap the way its reference twin does, for the same reason, and
-         *     has the same uncapped Parquet sibling at `.../genome-map/parquet`, and
+         *     has the same kind of uncapped streamed twin, at `POST .../genome-map/doget`, and
          *     carries no `truncated` for the same reason. 404s a run that never assembled —
          *     an unknown prep_sample, an unknown processing_idx, and a real pair that
          *     assembled nothing are one answer, matching the assembly DoGet routes.
@@ -5776,6 +5967,18 @@ export interface components {
             entries: components["schemas"]["GenomeMapEntry"][];
             /** Count */
             count: number;
+        };
+        /**
+         * AssemblyGenomeMapTicketResponse
+         * @description Answer of POST /api/v1/assembly/{prep_sample_idx}/{processing_idx}/genome-map/doget:
+         *     base64 tickets for one run's genome map (`assembly_constants.ASSEMBLY_GENOME_MAP_TABLE`)
+         *     and its CheckM rows (`assembly_constants.BIN_QUALITY_TABLE`).
+         */
+        AssemblyGenomeMapTicketResponse: {
+            /** Genome Map Ticket */
+            genome_map_ticket: string;
+            /** Genome Quality Ticket */
+            genome_quality_ticket: string;
         };
         /**
          * AssemblyMembershipEntry
@@ -5812,9 +6015,9 @@ export interface components {
          *     serves UNBINNED contigs too and does not read `genome_idx` at all. A contig in
          *     two subjects of the run is two entries.
          *
-         *     Refuses over its cap with a 413 rather than truncating, and has an uncapped
-         *     Parquet sibling at `.../membership/parquet`, for the reason
-         *     `AssemblyGenomeMapResponse` gives.
+         *     Refuses over its cap with a 413 rather than truncating, for the reason
+         *     `AssemblyGenomeMapResponse` gives; the uncapped form is the human assembly run
+         *     mint's `assembly_membership` DoGet.
          */
         AssemblyMembershipResponse: {
             /** Prep Sample Idx */
@@ -5827,14 +6030,50 @@ export interface components {
             count: number;
         };
         /**
+         * AssemblyPlacementRequest
+         * @description Body for POST /api/v1/assembly/{processing_idx}/placement/doget: the cohort
+         *     of one assembly processing whose subjects' placements a feature table's tree
+         *     inserts, the reference that the table is built on, and the cap fraction of the
+         *     placement to read. The route reads the placement on that reference's active krepp
+         *     build.
+         */
+        AssemblyPlacementRequest: {
+            /** Reference Idx */
+            reference_idx: number;
+            /** Prep Sample Idx */
+            prep_sample_idx: number[];
+            /** Cap Fraction */
+            cap_fraction: number;
+        };
+        /**
+         * AssemblyPlacementTicketResponse
+         * @description Answer of POST /api/v1/assembly/{processing_idx}/placement/doget.
+         *
+         *     `ticket` (base64) streams the candidate placements of the cohort's runs of the
+         *     placement that the current settings mint for the assembly processing
+         *     (`placement_constants.PLACEMENT_GENOME_CANDIDATE_TABLE`), and
+         *     `placement_params_hash` (hex) names that placement; both are None when the assembly
+         *     processing has no such placement. `placements_under_other_settings` counts its
+         *     other active placements: under other settings, on another krepp build or at another
+         *     cap fraction.
+         */
+        AssemblyPlacementTicketResponse: {
+            /** Ticket */
+            ticket: string | null;
+            /** Placement Params Hash */
+            placement_params_hash: string | null;
+            /** Placements Under Other Settings */
+            placements_under_other_settings: number;
+        };
+        /**
          * AssemblyRunDoGetTicketRequest
          * @description Body for POST /api/v1/assembly/{prep_sample_idx}/{processing_idx}/ticket/doget.
          *
          *     The scientist-facing counterpart of ``AssemblyDoGetTicketRequest``: the run is
          *     named in the PATH, so the only thing left for the body is which surface to
          *     read. Same signed filter, same data-plane resolution. The closed ``table`` set
-         *     is the service route's plus ``bin_quality`` (``ASSEMBLY_RUN_DOGET_TABLES`` in
-         *     the route).
+         *     is the service route's plus ``bin_quality`` and ``assembly_membership``
+         *     (``ASSEMBLY_RUN_DOGET_TABLES`` in the route).
          *
          *     Deliberately not a subclass of its twin: the identifiers moving from body to
          *     path is the whole difference, and inheriting the pair back in would let a
@@ -6638,6 +6877,22 @@ export interface components {
             runs: components["schemas"]["PlacementRunKey"][];
         };
         /**
+         * DataTypeMetrics
+         * @description A `data_type` check's metrics: how many sampled reads fell in each marker class or
+         *     none, and the Rfam release and model checksum they were classified with. Counts rather
+         *     than shares, because the verdict is computed on the counts; a reader divides by
+         *     `n_sampled`.
+         */
+        DataTypeMetrics: {
+            /** N Sampled */
+            n_sampled: number;
+            counts: components["schemas"]["MarkerCounts"];
+            /** Rfam Release */
+            rfam_release: string;
+            /** Model Sha256 */
+            model_sha256: string;
+        };
+        /**
          * DecisionProvenance
          * @description The output-equivalence verdicts a resolution was computed under, without internal ids.
          *
@@ -6847,6 +7102,16 @@ export interface components {
             deprecated_upstreams?: components["schemas"]["DeprecatedUpstream"][];
         };
         /**
+         * DownloadSource
+         * @description A source of a run's reads: NCBI's SRA object or ENA's FASTQs. A ticket's
+         *     `download_source` is the order they are tried in; a stored run's `reads_source` is
+         *     the one its reads came from. The values are the CHECK on
+         *     `qiita.sequenced_sample.reads_source` (TEXT/CHECK, not a Postgres ENUM; see
+         *     CLAUDE.md "Enum parity").
+         * @enum {string}
+         */
+        DownloadSource: "sra" | "ena";
+        /**
          * EnaRunImportOutcome
          * @description One ENA run's registration outcome within a batch item, surfaced on
          *     `GET /api/v1/ena-import-batch/{idx}`.
@@ -6867,6 +7132,8 @@ export interface components {
             failure_type?: components["schemas"]["FailureType"] | null;
             /** Metadata Warnings */
             metadata_warnings?: string[];
+            reads_source?: components["schemas"]["DownloadSource"] | null;
+            download_integrity_check?: components["schemas"]["IntegrityCheck"] | null;
         };
         /**
          * ExportedFeature
@@ -7332,9 +7599,10 @@ export interface components {
          * @description Returned by GET /reference/{reference_idx}/genome-map: the whole
          *     reference's feature_idx → genome lookup, rolling alignment rows up to genomes.
          *
-         *     The same rows are served uncapped at `GET .../genome-map/parquet`, which is
-         *     what a caller refused by the 413 below should call instead — and what the
-         *     client-side feature-table recipe reads.
+         *     The same pairs are streamed uncapped, without the provenance columns, on the
+         *     ticket `POST .../genome-map/doget` answers, which is what a caller refused by the
+         *     413 below should call instead — and what the client-side feature-table recipe
+         *     reads.
          *
          *     One entry per (feature, genome) pair, ordered by (feature_idx, genome_idx). A
          *     feature shared across genomes (a plasmid) contributes one entry per genome, so
@@ -7346,7 +7614,7 @@ export interface components {
          *     short lookup table yields a WRONG feature table rather than a partial one. A
          *     200 is always the complete map, so the field could only ever be False — and a
          *     boolean that never varies is one a caller checks instead of the status
-         *     code. The Parquet form has no cap at all: `routes/_helpers.GENOME_MAP_HARD_CAP`
+         *     code. The streamed form has no cap at all: `routes/_helpers.GENOME_MAP_HARD_CAP`
          *     bounds this representation, not the data.
          */
         GenomeMapResponse: {
@@ -7395,6 +7663,73 @@ export interface components {
             } | null;
         };
         /**
+         * HostContigFlag
+         * @description One `qiita.host_contig_flag` row, with the member's accession joined in.
+         */
+        HostContigFlag: {
+            /** Host Contig Flag Idx */
+            host_contig_flag_idx: number;
+            /** Reference Idx */
+            reference_idx: number;
+            /** Feature Idx */
+            feature_idx: number;
+            /** Accession */
+            accession?: string | null;
+            /** Reason */
+            reason: string;
+            /** Flagged By Idx */
+            flagged_by_idx: number;
+            /**
+             * Flagged At
+             * Format: date-time
+             */
+            flagged_at: string;
+            /** Unflagged At */
+            unflagged_at?: string | null;
+            /** Unflagged By Idx */
+            unflagged_by_idx?: number | null;
+        };
+        /**
+         * HostContigFlagCreateRequest
+         * @description Flag the targets as not-host, with why.
+         */
+        HostContigFlagCreateRequest: {
+            /** Accessions */
+            accessions?: string[] | null;
+            /** Feature Idxs */
+            feature_idxs?: number[] | null;
+            /** Reason */
+            reason: string;
+        };
+        /**
+         * HostContigFlagMutationResponse
+         * @description Result of a flag or an unflag (both POST). `changed` lists the flags the call
+         *     created or unflagged; `unchanged_feature_idxs` names targets that were already in
+         *     the requested state (an already-active flag, or nothing active to unflag).
+         */
+        HostContigFlagMutationResponse: {
+            /** Reference Idx */
+            reference_idx: number;
+            /** Changed */
+            changed: components["schemas"]["HostContigFlag"][];
+            /** Unchanged Feature Idxs */
+            unchanged_feature_idxs: number[];
+        };
+        /**
+         * HostContigTargets
+         * @description Contigs of one host reference (the reference is the path's), named by exactly
+         *     one of `accessions` (the reference's own FASTA-header ids) or `feature_idxs`. The
+         *     second exists because byte-identical contigs collapse to one member under the
+         *     lexicographically smallest header, so a contig's own header can be absent from
+         *     the reference. All-or-nothing: one unresolved target changes nothing.
+         */
+        HostContigTargets: {
+            /** Accessions */
+            accessions?: string[] | null;
+            /** Feature Idxs */
+            feature_idxs?: number[] | null;
+        };
+        /**
          * HostFilterOutcome
          * @description What should happen to one biosample's reads, host-filtering-wise.
          *
@@ -7413,10 +7748,9 @@ export interface components {
          *     `minimap2_reference_idx` is the optional stage 2; None means this profile
          *     stops after stage 1.
          *
-         *     Both fields name a `qiita.reference`, not an on-disk path. Whether that
-         *     reference is ACTIVE and its index actually built is a run-time question,
-         *     answered later by the runner's reference resolution — a profile pins
-         *     identity, not readiness.
+         *     Both fields name a `qiita.reference`, not an on-disk path. A repoint checks that
+         *     each build is active with its index built; submit checks again, because a
+         *     reference's status can change afterwards.
          */
         HostFilterProfile: {
             /** Idx */
@@ -7428,6 +7762,55 @@ export interface components {
             rype_reference_idx: number;
             /** Minimap2 Reference Idx */
             minimap2_reference_idx?: number | null;
+        };
+        /**
+         * HostFilterProfileChange
+         * @description One row of `qiita.host_filter_profile_change`: a repoint, before and after.
+         */
+        HostFilterProfileChange: {
+            /** Host Filter Profile Change Idx */
+            host_filter_profile_change_idx: number;
+            /** Host Filter Profile Idx */
+            host_filter_profile_idx: number;
+            /** Previous Rype Reference Idx */
+            previous_rype_reference_idx: number;
+            /** Previous Minimap2 Reference Idx */
+            previous_minimap2_reference_idx?: number | null;
+            /** Rype Reference Idx */
+            rype_reference_idx: number;
+            /** Minimap2 Reference Idx */
+            minimap2_reference_idx?: number | null;
+            /** Reason */
+            reason: string;
+            /** Changed By Idx */
+            changed_by_idx: number;
+            /**
+             * Changed At
+             * Format: date-time
+             */
+            changed_at: string;
+        };
+        /**
+         * HostFilterProfileRepointRequest
+         * @description Repoint a profile at new reference builds. `minimap2_reference_idx` follows
+         *     the PATCH convention: omitted keeps the profile's second stage, `null` drops it.
+         */
+        HostFilterProfileRepointRequest: {
+            /** Rype Reference Idx */
+            rype_reference_idx: number;
+            /** Minimap2 Reference Idx */
+            minimap2_reference_idx?: number | null;
+            /** Reason */
+            reason: string;
+        };
+        /**
+         * HostFilterProfileRepointResponse
+         * @description The profile after a repoint. `change` is the history row written, or None when
+         *     the request named the builds that the profile already pointed at.
+         */
+        HostFilterProfileRepointResponse: {
+            profile: components["schemas"]["HostFilterProfile"];
+            change?: components["schemas"]["HostFilterProfileChange"] | null;
         };
         /**
          * HostFilterResolution
@@ -7502,6 +7885,45 @@ export interface components {
             instrument_run_id: string;
             /** Instrument Model */
             instrument_model: string;
+        };
+        /**
+         * IntegrityCheck
+         * @description The check a stored run's reads passed. The values are the CHECK on
+         *     `qiita.sequenced_sample.download_integrity_check`.
+         *
+         *     - `fastq_md5`: from ENA, each FASTQ checked against ENA's `fastq_md5` (by miint, and
+         *       by the job for a paired run's unpaired FASTQ), and the run's spot and base counts
+         *       against the Portal's `read_count` / `base_count` when it reports them. It does not
+         *       record whether counts were compared, nor a FASTQ miint read unchecked because ENA
+         *       lists no `fastq_md5` for it.
+         *     - `portal_counts`: from SRA, the run's spot and base counts equal to the ENA
+         *       Portal's `read_count` / `base_count`, on top of the checksums `read_sra` verifies;
+         *       the spot count alone where the Portal reports no `base_count` (0 or none).
+         *     - `sra_checksums`: from SRA, only the checksums `read_sra` verifies, because the
+         *       Portal reports no reads for the run.
+         *
+         *     `fastq_md5` goes only with ENA as the source, the other two only with SRA; the
+         *     `sequenced_sample_reads_source_pair` CHECK refuses any other pairing.
+         *
+         *     `read_sra` verifies every checksum the object stores, but not every column stores
+         *     one, so some damage goes undetected; SRA objects carry no digest that maps to
+         *     `fastq_md5` (https://the-miint.github.io/duckdb-miint/reading/, `read_sra`,
+         *     "Behavior").
+         * @enum {string}
+         */
+        IntegrityCheck: "fastq_md5" | "portal_counts" | "sra_checksums";
+        /** MarkerCounts */
+        MarkerCounts: {
+            /** Marker 16S */
+            marker_16s: number;
+            /** Marker 18S */
+            marker_18s: number;
+            /** Marker 23S 28S */
+            marker_23s_28s: number;
+            /** Marker 5S 5 8S */
+            marker_5s_5_8s: number;
+            /** Unclassified */
+            unclassified: number;
         };
         /**
          * MaskDefinition
@@ -7579,7 +8001,8 @@ export interface components {
          *     `params` is the full config blob — host references, QC settings, etc.;
          *     its canonical-JSON SHA-256 is the dedup key, so the same config always
          *     resolves to the same mask_idx fleet-wide (idempotent mint). Service-account
-         *     callers with `read_masked:doget` only — humans never mint masks.
+         *     callers with `read_masked:doget` only; a human mints only a successor
+         *     (`MaskDefinitionSuccessorRequest`).
          */
         MaskDefinitionMintRequest: {
             /** Filter Workflow */
@@ -7626,6 +8049,25 @@ export interface components {
             reason?: string | null;
             /** Superseded By */
             superseded_by?: number | null;
+        };
+        /**
+         * MaskDefinitionSuccessorRequest
+         * @description Body for POST /api/v1/mask-definition/{mask_idx}/successor: the builds the
+         *     successor takes in place of the ones the mask names.
+         *
+         *     Either `host_filter_profile_idx`, for a mask minted through a profile that was
+         *     since repointed (its current builds), or the two host references themselves, for
+         *     a mask minted with explicit ones (a submission's `--host-*-reference-idx`). The
+         *     explicit form names both, `host_minimap2_reference_idx` null for no second stage,
+         *     so that dropping the second stage is never an omission.
+         */
+        MaskDefinitionSuccessorRequest: {
+            /** Host Filter Profile Idx */
+            host_filter_profile_idx?: number | null;
+            /** Host Rype Reference Idx */
+            host_rype_reference_idx?: number | null;
+            /** Host Minimap2 Reference Idx */
+            host_minimap2_reference_idx?: number | null;
         };
         /**
          * MaskDefinitionSummary
@@ -8742,6 +9184,7 @@ export interface components {
             measured_value: number | null;
             /** Threshold */
             threshold: number | null;
+            data_type_metric: components["schemas"]["DataTypeMetrics"] | null;
             /** Work Ticket Idx */
             work_ticket_idx: number;
             /**
@@ -9220,10 +9663,14 @@ export interface components {
          *     `annotation_term_deleted` counts ORPHANED terms — a term is global, shared across
          *     every reference that cites it, so it goes only once no surviving annotation
          *     anywhere still links to it. Same orphan rule `orphan_feature_count` reports.
+         *     `host_contig_flag_deleted` counts the reference's host contig flags, active and
+         *     unflagged alike.
          */
         ReferenceDeleteResponse: {
             /** Reference Idx */
             reference_idx: number;
+            /** Host Contig Flag Deleted */
+            host_contig_flag_deleted: number;
             /** Membership Deleted */
             membership_deleted: number;
             /** Annotation Deleted */
@@ -9240,6 +9687,36 @@ export interface components {
             orphan_feature_count: number;
             /** Artifacts Removed */
             artifacts_removed: boolean;
+        };
+        /**
+         * ReferenceDerivation
+         * @description Where a derived reference came from, and the flags it excluded (the snapshot
+         *     taken when it was derived, not the source's current flags). When it was derived
+         *     is the derived reference's own `created_at`.
+         */
+        ReferenceDerivation: {
+            /** Reference Idx */
+            reference_idx: number;
+            /** Source Reference Idx */
+            source_reference_idx: number;
+            /**
+             * Method
+             * @constant
+             */
+            method: "host_contig_exclusion";
+            /** Excluded */
+            excluded: components["schemas"]["HostContigFlag"][];
+        };
+        /**
+         * ReferenceDeriveRequest
+         * @description The derived reference's identity. Everything else (`is_host`, `kind`, which
+         *     contigs it leaves out) follows from the source and its active flags.
+         */
+        ReferenceDeriveRequest: {
+            /** Name */
+            name: string;
+            /** Version */
+            version: string;
         };
         /**
          * ReferenceExclusionCreateRequest
@@ -9330,6 +9807,36 @@ export interface components {
         ReferenceExclusionSyncResponse: {
             /** Synced Feature Count */
             synced_feature_count: number;
+        };
+        /**
+         * ReferenceFeatureGenomeSyncResponse
+         * @description Result of POST /reference/feature-genome/sync: the rows of the data plane's
+         *     `feature_genome` mirror after it was replaced from `qiita.feature_genome`.
+         */
+        ReferenceFeatureGenomeSyncResponse: {
+            /** Synced Row Count */
+            synced_row_count: number;
+        };
+        /**
+         * ReferenceGenomeMapTicketResponse
+         * @description POST /reference/{reference_idx}/genome-map/doget: a DoGet ticket for the
+         *     reference's `reference_genome_map` surface, and how many `(feature_idx,
+         *     genome_idx)` pairs Postgres holds for it with their checksum, which the client
+         *     checks the stream against (`_stage_genome_map` in `qiita feature-table build`
+         *     says why).
+         *
+         *     `pair_checksum` is `sum(feature_idx * genome_idx)` over the pairs, in decimal
+         *     digits. A string, not a JSON number: the sum passes 2**63 on a large reference
+         *     (feature_idx and genome_idx each run past 10**7), and a JSON reader that parses
+         *     numbers as doubles, as many do, would round it.
+         */
+        ReferenceGenomeMapTicketResponse: {
+            /** Ticket */
+            ticket: string;
+            /** Pair Count */
+            pair_count: number;
+            /** Pair Checksum */
+            pair_checksum: string;
         };
         /**
          * ReferenceGenomeMember
@@ -12441,7 +12948,7 @@ export interface operations {
             };
         };
     };
-    get_reference_genome_map_parquet_api_v1_reference__reference_idx__genome_map_parquet_get: {
+    create_reference_genome_map_ticket_api_v1_reference__reference_idx__genome_map_doget_post: {
         parameters: {
             query?: never;
             header?: never;
@@ -12453,12 +12960,12 @@ export interface operations {
         requestBody?: never;
         responses: {
             /** @description Successful Response */
-            200: {
+            201: {
                 headers: {
                     [name: string]: unknown;
                 };
                 content: {
-                    "application/vnd.apache.parquet": unknown;
+                    "application/json": components["schemas"]["ReferenceGenomeMapTicketResponse"];
                 };
             };
             /** @description Validation Error */
@@ -12656,6 +13163,26 @@ export interface operations {
             };
         };
     };
+    sync_feature_genome_mirror_api_v1_reference_feature_genome_sync_post: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ReferenceFeatureGenomeSyncResponse"];
+                };
+            };
+        };
+    };
     mint_reference_phylogeny_edge_id_api_v1_reference__reference_idx__phylogeny_mint_edge_id_post: {
         parameters: {
             query?: never;
@@ -12753,6 +13280,175 @@ export interface operations {
             };
         };
     };
+    list_host_contig_flag_api_v1_reference__reference_idx__host_contig_flag_get: {
+        parameters: {
+            query?: {
+                include_unflagged?: boolean;
+            };
+            header?: never;
+            path: {
+                reference_idx: number;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HostContigFlag"][];
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    flag_host_contig_api_v1_reference__reference_idx__host_contig_flag_post: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                reference_idx: number;
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["HostContigFlagCreateRequest"];
+            };
+        };
+        responses: {
+            /** @description Successful Response */
+            201: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HostContigFlagMutationResponse"];
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    unflag_host_contig_api_v1_reference__reference_idx__host_contig_flag_unflag_post: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                reference_idx: number;
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["HostContigTargets"];
+            };
+        };
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HostContigFlagMutationResponse"];
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    derive_reference_api_v1_reference__reference_idx__derive_post: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                reference_idx: number;
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["ReferenceDeriveRequest"];
+            };
+        };
+        responses: {
+            /** @description Successful Response */
+            201: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ReferenceDerivation"];
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    get_reference_derivation_api_v1_reference__reference_idx__derivation_get: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                reference_idx: number;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ReferenceDerivation"];
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
     list_host_filter_profile_api_v1_host_filter_profile_get: {
         parameters: {
             query?: {
@@ -12771,6 +13467,72 @@ export interface operations {
                 };
                 content: {
                     "application/json": components["schemas"]["HostFilterProfile"][];
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    repoint_host_filter_profile_route_api_v1_host_filter_profile__host_filter_profile_idx__patch: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                host_filter_profile_idx: number;
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["HostFilterProfileRepointRequest"];
+            };
+        };
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HostFilterProfileRepointResponse"];
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    list_host_filter_profile_change_api_v1_host_filter_profile__host_filter_profile_idx__change_get: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                host_filter_profile_idx: number;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HostFilterProfileChange"][];
                 };
             };
             /** @description Validation Error */
@@ -14924,6 +15686,41 @@ export interface operations {
             };
         };
     };
+    mint_mask_successor_route_api_v1_mask_definition__mask_idx__successor_post: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                mask_idx: number;
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["MaskDefinitionSuccessorRequest"];
+            };
+        };
+        responses: {
+            /** @description Successful Response */
+            201: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["MaskDefinition"];
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
     update_mask_sample_status_route_api_v1_mask_definition__mask_idx__sample_status_patch: {
         parameters: {
             query?: never;
@@ -15337,7 +16134,7 @@ export interface operations {
             };
         };
     };
-    get_assembly_genome_map_parquet_api_v1_assembly__prep_sample_idx___processing_idx__genome_map_parquet_get: {
+    create_assembly_genome_map_doget_ticket_api_v1_assembly__prep_sample_idx___processing_idx__genome_map_doget_post: {
         parameters: {
             query?: never;
             header?: never;
@@ -15350,12 +16147,12 @@ export interface operations {
         requestBody?: never;
         responses: {
             /** @description Successful Response */
-            200: {
+            201: {
                 headers: {
                     [name: string]: unknown;
                 };
                 content: {
-                    "application/vnd.apache.parquet": unknown;
+                    "application/json": components["schemas"]["AssemblyGenomeMapTicketResponse"];
                 };
             };
             /** @description Validation Error */
@@ -15369,25 +16166,28 @@ export interface operations {
             };
         };
     };
-    get_assembly_genome_quality_parquet_api_v1_assembly__prep_sample_idx___processing_idx__genome_quality_parquet_get: {
+    create_assembly_placement_doget_ticket_api_v1_assembly__processing_idx__placement_doget_post: {
         parameters: {
             query?: never;
             header?: never;
             path: {
-                prep_sample_idx: number;
                 processing_idx: number;
             };
             cookie?: never;
         };
-        requestBody?: never;
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["AssemblyPlacementRequest"];
+            };
+        };
         responses: {
             /** @description Successful Response */
-            200: {
+            201: {
                 headers: {
                     [name: string]: unknown;
                 };
                 content: {
-                    "application/vnd.apache.parquet": unknown;
+                    "application/json": components["schemas"]["AssemblyPlacementTicketResponse"];
                 };
             };
             /** @description Validation Error */
@@ -15420,38 +16220,6 @@ export interface operations {
                 };
                 content: {
                     "application/json": components["schemas"]["AssemblyGenomeMapResponse"];
-                };
-            };
-            /** @description Validation Error */
-            422: {
-                headers: {
-                    [name: string]: unknown;
-                };
-                content: {
-                    "application/json": components["schemas"]["HTTPValidationError"];
-                };
-            };
-        };
-    };
-    get_assembly_membership_parquet_api_v1_assembly__prep_sample_idx___processing_idx__membership_parquet_get: {
-        parameters: {
-            query?: never;
-            header?: never;
-            path: {
-                prep_sample_idx: number;
-                processing_idx: number;
-            };
-            cookie?: never;
-        };
-        requestBody?: never;
-        responses: {
-            /** @description Successful Response */
-            200: {
-                headers: {
-                    [name: string]: unknown;
-                };
-                content: {
-                    "application/vnd.apache.parquet": unknown;
                 };
             };
             /** @description Validation Error */
