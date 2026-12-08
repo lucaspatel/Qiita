@@ -26,7 +26,8 @@ const CATALOG: NearMatch[] = [
   { name: 'sample type', source: 'global', name_kind: 'display_name' },
   { name: 'sample_type', source: 'global', name_kind: 'internal_name' },
   { name: 'collection date', source: 'global', name_kind: 'display_name' },
-  { name: 'sex', source: 'study', name_kind: 'display_name' }
+  { name: 'sex', source: 'study', name_kind: 'display_name' },
+  { name: 'sample_name', source: 'study', name_kind: 'display_name' }
 ];
 const fold = (s: string) => s.replace(/_/g, ' ').toLowerCase().split(/\s+/).filter(Boolean).join(' ');
 
@@ -156,4 +157,42 @@ test('a refresh the server fails says so, and the rename can still be undone', a
   await expect(dialog.getByRole('button', { name: 'Rename to sample type' })).toBeVisible();
   await expect(dialog.getByText("Couldn't refresh the report", { exact: false })).toHaveCount(0);
   expect(sent).toHaveLength(3);
+});
+
+test("a rename to the sample id field's name is refused", async ({ page, api }) => {
+  const sent = fakeImport(api);
+  const dialog = await open(page, api, 'sample_name\tSample_Name\nA.1\tx\nA.2\ty');
+  await upload(page).click();
+  await dialog.getByRole('button', { name: 'Rename to sample_name' }).click();
+  await expect(dialog.getByText('Another column is already named sample_name')).toBeVisible();
+  expect(sent).toHaveLength(1);
+});
+
+test('two columns sent under one name block the upload', async ({ page, api }) => {
+  fakeImport(api);
+  // The first tube column is sent as matrix_tube_id; the second keeps that name.
+  const dialog = await open(page, api, 'sample_name\ttube_id\tmatrix_tube_id\nA.1\t1\t2\nA.2\t3\t4');
+  await expect(dialog.getByText('Two columns are named matrix_tube_id.')).toBeVisible();
+  await expect(upload(page)).toBeDisabled();
+});
+
+test('a refresh refused for a sample already in the study says so as an upload does', async ({ page, api }) => {
+  fakeImport(api, { 2: { status: 409, detail: 'row 0: sample_name JUNK-01 already exists in this study' } });
+  const dialog = await open(page, api);
+  await upload(page).click();
+  await dialog.getByRole('button', { name: 'Rename to sample type' }).click();
+  await expect(dialog.getByText('changed on the Samples tab, not added again', { exact: false })).toBeVisible();
+  await expect(dialog.getByText("Couldn't refresh the report", { exact: false })).toHaveCount(0);
+});
+
+test('a suggestion whose field could not be read says so, not that it has no description', async ({ page, api }) => {
+  fakeImport(api);
+  const dialog = await open(page, api);
+  api.on('get', '/api/v1/biosample-global-field', () => ({ status: 503, detail: 'Service Unavailable' }));
+  await page.reload();
+  await page.getByRole('button', { name: 'Add samples' }).click();
+  await dialog.locator('input[type=file]').first().setInputFiles({ name: 'messy-headers.tsv', mimeType: 'text/tab-separated-values', buffer: Buffer.from(MESSY) });
+  await upload(page).click();
+  await expect(dialog.getByText('global field: not in the field lists').first()).toBeVisible();
+  await expect(dialog.getByText('no description')).toHaveCount(0);
 });

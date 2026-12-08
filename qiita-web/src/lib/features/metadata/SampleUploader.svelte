@@ -72,7 +72,8 @@
   const NEW_ID_FIELD = 'owner sample name';
   let idFields = $state<string[] | null>(null);
   let idFieldName = $state(NEW_ID_FIELD);
-  // The fields a report's suggestions name, read to say what each one is.
+  // The study's and the global fields, read to describe each field that the report
+  // suggests. A failed read leaves those fields undescribed, as not found.
   let studyFields = $state<BiosampleStudyField[]>([]);
   let globalFields = $state<Schemas['BiosampleGlobalFieldResponse'][]>([]);
   $effect(() => {
@@ -149,9 +150,11 @@
   // Every column the rows may carry, in sheet order: the server reads a listed column
   // that no row carries as blank in every row.
   const sentColumns = $derived([...metadataColumns.map((c) => c.name), ...(tubeColumn ? ['matrix_tube_id'] : [])]);
-  // A rename is checked when made; a column a later fix adds can still take its name, and
-  // two columns of one name would be sent as one.
-  const clash = $derived(sentColumns.find((n, i) => sentColumns.indexOf(n) !== i) ?? null);
+  // Every name the upload uses. A rename is refused a name in it, but a fix that adds a
+  // column, or a change of id field, can still repeat one, and the import would read
+  // the two columns as one.
+  const taken = $derived([...new Set([SAMPLE_NAME, idFieldName.trim()]), ...sentColumns]);
+  const clash = $derived(taken.find((n, i) => taken.indexOf(n) !== i) ?? null);
 
   function samples(): BiosampleRow[] {
     const tube = effective.find((c) => c.key === tubeColumn);
@@ -182,7 +185,8 @@
   // answers with a report and creates nothing.
   let refreshing = $state(false);
   let refreshFailed = $state(false);
-  // Each request's number: an answer to one the sheet has since moved past is dropped.
+  // Each request's number. A refresh's answer is dropped once the sheet has changed since
+  // it was sent; an upload's never is, since it may have created the samples.
   let sent = 0;
   $effect(() => {
     void [sheet, changes, idFieldName];
@@ -199,14 +203,14 @@
     const r = await api.bulkImportBiosamples(studyIdx, samples(), sentColumns, approve ? preview?.approval_code : undefined);
     submitting = false;
     refreshing = false;
-    if (mine !== sent) return;
+    if (!approve && mine !== sent) return;
     if ('preview' in r) {
       // A stale code is answered with the current report and a new code.
       preview = r.preview;
       return;
     }
     preview = null;
-    // A sample already in the study is said as on upload: no report is wrong there.
+    // A 409 on a refresh means a sample is already in the study: shown as on upload.
     refreshFailed = !approve && !r.ok && r.status !== 409;
     submitConflict = !r.ok && r.status === 409;
     if (r.ok) {
@@ -225,7 +229,7 @@
   }
 
   function rename(from: string, to: string) {
-    const next = withRename(renames, [SAMPLE_NAME, idFieldName.trim(), ...sentColumns], from, to);
+    const next = withRename(renames, taken, from, to);
     if ('refused' in next) {
       renameMsg = next.refused;
       return;
@@ -320,9 +324,8 @@
                       <li class="flex flex-wrap items-baseline gap-x-2">
                         <Button size="xs" variant="outline" disabled={submitting} onclick={() => rename(c.column, f.name)}>Rename to <code>{f.name}</code></Button>
                         <span class="text-xs text-gray-600"
-                          >{f.source} field{f.dataType ? `, ${f.dataType}` : ''}{f.controlled ? ', controlled terms' : ''}: {#if f.description}{f.description}{:else}<i
-                              >no description</i
-                            >{/if}</span
+                          >{f.source} field{f.dataType ? `, ${f.dataType}` : ''}{f.controlled ? ', controlled terms' : ''}: {#if !f.found}<i>not in the field lists</i
+                            >{:else if f.description}{f.description}{:else}<i>no description</i>{/if}</span
                         >
                       </li>
                     {/each}
@@ -332,7 +335,7 @@
             </ul>
           {/if}
           {#if renameMsg}<p class="text-red-700">{renameMsg}</p>{/if}
-          {#if clash}<p class="text-red-700">Two columns are named {clash}: undo a rename.</p>{/if}
+          {#if clash}<p class="text-red-700">Two columns are named {clash}{renames.length ? ': undo a rename' : ''}.</p>{/if}
           {#if lastRename}
             <p class="text-xs">
               Renamed <code>{lastRename.from}</code> → <code>{lastRename.to}</code>

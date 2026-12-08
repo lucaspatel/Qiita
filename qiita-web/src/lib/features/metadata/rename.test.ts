@@ -100,15 +100,15 @@ describe('offers', () => {
         global
       )
     ).toEqual([
-      { name: 'sample type', source: 'global', description: 'What was sampled', dataType: 'text', controlled: false },
-      { name: 'qiita_sample_type', source: 'study', description: 'EMPO term', dataType: 'text', controlled: true },
-      { name: 'sample_types', source: 'study', description: null, dataType: 'text', controlled: false }
+      { name: 'sample type', source: 'global', found: true, description: 'What was sampled', dataType: 'text', controlled: false },
+      { name: 'qiita_sample_type', source: 'study', found: true, description: 'EMPO term', dataType: 'text', controlled: true },
+      { name: 'sample_types', source: 'study', found: true, description: null, dataType: 'text', controlled: false }
     ]);
   });
 
-  it('says nothing it cannot read: a field in neither list has no description or type', () => {
+  it('marks a field in neither list as not found, with nothing known about it', () => {
     expect(offers([{ name: 'gone', source: 'global', name_kind: 'display_name' }], [], [])).toEqual([
-      { name: 'gone', source: 'global', description: null, dataType: null, controlled: false }
+      { name: 'gone', source: 'global', found: false, description: null, dataType: null, controlled: false }
     ]);
   });
 });

@@ -28,11 +28,13 @@ export function withRename(renames: Rename[], names: string[], from: string, to:
   return why ? { refused: why } : [...renames, { from, to }];
 }
 
-/** A field the report names as resembling a column: what a rename to it would fill.
+/** A field that the report says resembles a column, which a rename to it would fill.
  *  Similar names are often different fields, so this says what the field is. */
 export type Offer = {
   name: string;
   source: NearMatch['source'];
+  /** It is in the field lists read; when not, nothing below is known. */
+  found: boolean;
   description: string | null;
   dataType: string | null;
   /** Its values are terms from a controlled vocabulary. */
@@ -59,6 +61,7 @@ export function offers(nearMatches: NearMatch[], study: StudyFieldInfo[], global
       {
         name: m.name,
         source: m.source,
+        found: !!f,
         description: f?.description ?? linked?.description ?? null,
         dataType: f?.data_type ?? null,
         controlled: (f?.terminology_idx ?? linked?.terminology_idx ?? null) != null
