@@ -27,7 +27,8 @@ const CATALOG: NearMatch[] = [
   { name: 'sample_type', source: 'global', name_kind: 'internal_name' },
   { name: 'collection date', source: 'global', name_kind: 'display_name' },
   { name: 'sex', source: 'study', name_kind: 'display_name' },
-  { name: 'sample_name', source: 'study', name_kind: 'display_name' }
+  { name: 'sample_name', source: 'study', name_kind: 'display_name' },
+  { name: 'owner sample name', source: 'study', name_kind: 'display_name' }
 ];
 const fold = (s: string) => s.replace(/_/g, ' ').toLowerCase().split(/\s+/).filter(Boolean).join(' ');
 
@@ -62,11 +63,11 @@ function fakeImport(api: FakeApi, fail: Record<number, Fail> = {}) {
   return sent;
 }
 
-async function open(page: Page, api: FakeApi, sheet = MESSY) {
+async function open(page: Page, api: FakeApi, sheet = MESSY, idField = true) {
   await page.context().route('**/cdn.jsdelivr.net/pyodide/**', (r) => r.abort());
   stubStudy(api);
   api.reply('get', '/api/v1/study/{study_idx}/biosample-field', [
-    biosampleField(),
+    ...(idField ? [biosampleField()] : []),
     biosampleField({ biosample_study_field_idx: 2, display_name: 'sex', unique_in_study: false, description: 'Biological sex' })
   ]);
   api.reply('get', '/api/v1/biosample-global-field', [
@@ -195,4 +196,15 @@ test('a suggestion whose field list could not be read says so, not that it has n
   await upload(page).click();
   await expect(dialog.getByText("global field: details couldn't be loaded").first()).toBeVisible();
   await expect(dialog.getByText('no description')).toHaveCount(0);
+});
+
+test("a rename to a new sample id field's name is refused by naming that field", async ({ page, api }) => {
+  const sent = fakeImport(api);
+  // A study with no id field yet stores the ids under a new one, `owner sample name`.
+  const dialog = await open(page, api, 'sample_name\tOwner Sample Name\nA.1\tx\nA.2\ty', false);
+  await upload(page).click();
+  await dialog.getByRole('button', { name: 'Rename to owner sample name' }).click();
+  await expect(dialog.getByText('Sample ids are stored as owner sample name')).toBeVisible();
+  await expect(dialog.getByText(/^Renamed/)).toHaveCount(0);
+  expect(sent).toHaveLength(1);
 });

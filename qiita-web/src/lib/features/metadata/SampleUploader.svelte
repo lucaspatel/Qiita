@@ -73,7 +73,7 @@
   let idFields = $state<string[] | null>(null);
   let idFieldName = $state(NEW_ID_FIELD);
   // The study's and the global fields, read to describe each field that the report
-  // suggests. A failed read is said, not shown as fields without a description.
+  // suggests. If a read fails, a suggestion without a description says its details couldn't be loaded.
   let studyFields = $state<BiosampleStudyField[]>([]);
   let globalFields = $state<Schemas['BiosampleGlobalFieldResponse'][]>([]);
   let fieldsUnread = $state(false);
@@ -332,9 +332,8 @@
                       <li class="flex flex-wrap items-baseline gap-x-2">
                         <Button size="xs" variant="outline" disabled={submitting} onclick={() => rename(c.column, f.name)}>Rename to <code>{f.name}</code></Button>
                         <span class="text-xs text-gray-600"
-                          >{f.source} field{f.dataType ? `, ${f.dataType}` : ''}{f.controlled ? ', controlled terms' : ''}: {#if fieldsUnread}<i>details couldn't be loaded</i
-                            >{:else if !f.found}<i>not in the field lists</i
-                            >{:else if f.description}{f.description}{:else}<i>no description</i>{/if}</span
+                          >{f.source} field{f.dataType ? `, ${f.dataType}` : ''}{f.controlled ? ', controlled terms' : ''}: {#if f.description}{f.description}{:else if fieldsUnread}<i>details couldn't be loaded</i
+                            >{:else if !f.found}<i>not in the field lists</i>{:else}<i>no description</i>{/if}</span
                         >
                       </li>
                     {/each}
