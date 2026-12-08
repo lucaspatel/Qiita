@@ -206,7 +206,8 @@
       return;
     }
     preview = null;
-    refreshFailed = !approve && !r.ok;
+    // A sample already in the study is said as on upload: no report is wrong there.
+    refreshFailed = !approve && !r.ok && r.status !== 409;
     submitConflict = !r.ok && r.status === 409;
     if (r.ok) {
       result = r.data;
