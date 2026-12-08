@@ -12,7 +12,7 @@
     api,
     type PrepProtocol,
     type Reference,
-    type RosterFailure,
+    type AllOrNothingFailure,
     type Schemas,
     type StudySummary,
     type WorkTicketSummary as WorkTicket
@@ -256,7 +256,7 @@
 
   // The samples: each one's biosample and studies.
   let roster = $state.raw<
-    Part<{ rows: Schemas['RosterResolvedRow'][]; studies: Map<number, string> }> | { state: 'refused'; failure: RosterFailure }
+    Part<{ rows: Schemas['RosterResolvedRow'][]; studies: Map<number, string> }> | { state: 'refused'; failure: AllOrNothingFailure }
   >(idle);
   let rosterFor: Uint8Array | null = null;
   $effect(() => {
@@ -273,7 +273,7 @@
           ids.map((i, k) => [i, recs[k].ok ? (recs[k].data as { export_entity_id: string }).export_entity_id : `study ${i}`])
         );
         roster = { state: 'ok', value: { rows: res.data.rows, studies } };
-      } else if ('roster' in res) roster = { state: 'refused', failure: res.roster };
+      } else if ('refused' in res) roster = { state: 'refused', failure: res.refused };
       else roster = { state: 'error', message: `The samples can’t be checked (${res.detail}). Try again, or ask a Qiita admin.` };
     });
   });

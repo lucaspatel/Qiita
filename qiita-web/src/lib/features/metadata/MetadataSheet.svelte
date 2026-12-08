@@ -58,6 +58,7 @@
     onreveal,
     loading = false,
     height = '60vh',
+    focusRow = -1,
     lead,
     actions,
     notice
@@ -82,6 +83,8 @@
     /** Rows are still arriving: hold the check. */
     loading?: boolean;
     height?: string;
+    /** A row to scroll to and highlight, by index; -1 for none. */
+    focusRow?: number;
     /** Controls at the toolbar's left. */
     lead?: Snippet;
     /** Actions at the toolbar's right (Save, Upload). */
@@ -358,13 +361,26 @@
   async function pick(p: Problem) {
     if (!p.at) return;
     if (!gridColumns.some((c) => c.name === p.at!.column)) onreveal?.(p.at.column);
-    // A grid given new columns rebuilds; retry until it can take the focus.
+    await focusAt(p.at.row, p.at.column);
+  }
+  /** Focus a cell; a grid given new rows or columns rebuilds, so retry until it can. */
+  async function focusAt(row: number, column: string) {
     for (let attempt = 0; attempt < 40; attempt++) {
       await tick();
-      if (grid?.focusCell(p.at.row, p.at.column)) return;
+      if (grid?.focusCell(row, column)) return;
       await new Promise((r) => setTimeout(r, 50));
     }
   }
+  // Matched by the name in its pinned column: the grid's rows are not the objects
+  // given to it.
+  const focusName = $derived(idColumn.values[focusRow] || null);
+  // Scrolled to once per row asked for.
+  let focusedRow = -1;
+  $effect(() => {
+    if (focusRow < 0 || focusRow === focusedRow) return;
+    focusedRow = focusRow;
+    focusAt(focusRow, ID);
+  });
 </script>
 
 <!-- The changes not yet written: in the findings band while it shows, which keeps
@@ -486,6 +502,7 @@
   issues={shownIssues}
   changes={changeNotes}
   {height}
+  cellClass={focusName ? (r) => (r[ID] === focusName ? 'bg-amber-50' : undefined) : undefined}
   {editable}
   onedit={editable ? onedit : undefined}
   editButtons={false}

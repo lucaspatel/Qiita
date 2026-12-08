@@ -29,7 +29,8 @@
     samples,
     columns,
     canEdit = false,
-    loading = false
+    loading = false,
+    focus = null
   }: {
     studyIdx: number;
     samples: Biosample[];
@@ -37,6 +38,8 @@
     /** The caller may write the study's metadata (member+, or wet_lab_admin+). */
     canEdit?: boolean;
     loading?: boolean;
+    /** The handle of a sample to scroll to and highlight. */
+    focus?: string | null;
   } = $props();
 
   // The pinned first column: which identity handle names each row, picked from its
@@ -103,6 +106,7 @@
   shown={(c) => showLocal || c.scope === 'global'}
   onreveal={() => (showLocal = true)}
   {loading}
+  focusRow={focus ? samples.findIndex((s) => s.export_entity_id === focus) : -1}
 >
   {#snippet lead()}
     <Toggle bind:checked={showLocal} label="Show local metadata" class="select-none" />

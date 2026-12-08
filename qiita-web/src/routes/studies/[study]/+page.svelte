@@ -14,6 +14,7 @@
   import TextLink from '$lib/ui/TextLink.svelte';
   import SampleUploader from '$lib/features/metadata/SampleUploader.svelte';
   import SampleGrid from '$lib/features/metadata/SampleGrid.svelte';
+  import LinkSamples from '$lib/features/metadata/LinkSamples.svelte';
   import StudyPools from '$lib/ui/StudyPools.svelte';
   import StudyExport from '$lib/features/study-export/StudyExport.svelte';
   import Tabs from '$lib/ui/Tabs.svelte';
@@ -30,7 +31,12 @@
 
 
   // --- study record, split across tabs ---
-  let tab = $state('overview');
+  // `?sample=QB…` opens the Samples tab with that sample's row in view.
+  const focusSample = $derived(page.url.searchParams.get('sample'));
+  let tab = $state(page.url.searchParams.get('sample') ? 'samples' : 'overview');
+  $effect(() => {
+    if (focusSample) tab = 'samples';
+  });
   // Overview shows the prose fields full-width; everything else (except the title,
   // which is the page heading) falls to Details, so a new field is never dropped.
   const OVERVIEW_KEYS = ['description', 'abstract'];
@@ -76,6 +82,7 @@
   const sampleErr = $derived(studyMetadata.studyIdx === studyIdx ? studyMetadata.error : '');
   const samplesLoading = $derived(studyMetadata.studyIdx !== studyIdx || studyMetadata.loading);
   let addOpen = $state(false);
+  let linkOpen = $state(false);
   let sheetLoaded = $state(false);
   let loadSeq = 0;
   let loadedFor = -1;
@@ -166,6 +173,7 @@
 <PageHeading title={studyTitle}>
   {#snippet actions()}
     {#if auth.isSet && studyIdx}
+      <Button variant="outline" onclick={() => (linkOpen = true)}>Link samples</Button>
       <Button variant="primary" onclick={() => (addOpen = true)}>Add samples</Button>
     {/if}
   {/snippet}
@@ -211,7 +219,7 @@
                 progress={samplesLoading && total ? samples.length / total : undefined}
               />
             {:else if samples.length}
-              <SampleGrid {studyIdx} {samples} {columns} canEdit={!!access?.ok} />
+              <SampleGrid {studyIdx} {samples} {columns} canEdit={!!access?.ok} focus={focusSample} />
             {:else}
               <PanelMessage>No samples linked to this study.</PanelMessage>
             {/if}
@@ -286,6 +294,10 @@
     studyHandle={rec && rec.study_idx === studyIdx && typeof rec.export_entity_id === 'string' ? rec.export_entity_id : null}
   />
 {/if}
+
+<Modal bind:open={linkOpen} size="sm" title="Link existing samples">
+  <LinkSamples {studyIdx} onlinked={() => load(studyIdx, { force: true })} />
+</Modal>
 
 <Modal bind:open={addOpen} size={sheetLoaded ? 'full' : 'sm'} flush title="Add samples">
   <SampleUploader

@@ -5,6 +5,7 @@
 // (with the run's pools), a job number. Text also goes to the server's full-text study
 // search, and is matched against references and the app's pages.
 import { api, type BiosampleLookupKey, type StudySummary, type StudyLookupKey } from './api';
+import { sampleHref, sampleKey, sampleStudies } from './sample';
 
 export type HitGroup = 'Studies' | 'Samples' | 'Runs and pools' | 'Jobs' | 'References' | 'Pages';
 export type Hit = { group: HitGroup; label: string; detail?: string; href: string };
@@ -18,15 +19,8 @@ const STUDY_IDS: [RegExp, StudyLookupKey][] = [
   [/^PRJ[A-Z]{2}\d+$/, 'bioproject_accession'],
   [/^[EDS]RP\d+$/, 'ena_study_accession']
 ];
-// An accession is tried under both accession keys: which column holds a SAM… or an ERS…
-// value depends on how the sample came in.
+// An accession is tried under both accession keys (see `sampleKey`).
 const ACCESSION_KEYS: BiosampleLookupKey[] = ['biosample_accession', 'ena_sample_accession'];
-const SAMPLE_IDS: [RegExp, BiosampleLookupKey[]][] = [
-  [/^QB\d+$/, ['export_entity_id']],
-  [/^SAM[A-Z]{0,2}\d+$/, ACCESSION_KEYS],
-  [/^[EDS]RS\d+$/, ACCESSION_KEYS],
-  [/^\d{10}$/, ['matrix_tube_id']]
-];
 // Illumina's `YYMMDD_INSTRUMENT_RUN_FLOWCELL`, PacBio's `r84050_20231012_...`, and an ENA
 // import's `PRJDB42707:illumina`.
 const RUN_ID = /^[A-Za-z0-9-]+[_:][A-Za-z0-9_:.-]+$/;
@@ -44,7 +38,8 @@ export function classify(
   const value = q.trim();
   const upper = value.toUpperCase();
   for (const [re, key] of STUDY_IDS) if (re.test(upper)) return { kind: 'study', key, value: upper };
-  for (const [re, keys] of SAMPLE_IDS) if (re.test(upper)) return { kind: 'sample', keys, value: upper };
+  const sample = sampleKey(upper);
+  if (sample) return { kind: 'sample', keys: ACCESSION_KEYS.includes(sample) ? ACCESSION_KEYS : [sample], value: upper };
   if (RUN_ID.test(value)) return { kind: 'run', value };
   const job = JOB.exec(value);
   if (job) return { kind: 'job', idx: Number(job[1]) };
@@ -57,7 +52,7 @@ const MAX_STUDY_PAGES = 40;
 
 let studies: Promise<StudySummary[]> | null = null;
 /** Every study the caller can see, loaded once per page load. */
-function studyIndex(): Promise<StudySummary[]> {
+export function studyIndex(): Promise<StudySummary[]> {
   return (studies ??= (async () => {
     const all: StudySummary[] = [];
     let after: number | undefined;
@@ -116,19 +111,18 @@ async function exact(c: ReturnType<typeof classify>): Promise<Hit[]> {
   if (c.kind === 'sample') {
     const found = await Promise.all(c.keys.map((key) => api.lookupBiosamples(key, [c.value], 'idx')));
     const idxs = new Set(found.flatMap((r) => (r.ok && typeof r.data.resolved[c.value] === 'number' ? [r.data.resolved[c.value] as number] : [])));
-    const linked = await Promise.all([...idxs].map((idx) => api.biosampleStudies(idx)));
-    // A biosample has no page of its own; it opens in each study it belongs to.
-    const byIdx = new Map((await studyIndex()).flatMap((s) => ('study_idx' in s ? [[s.study_idx, s] as const] : [])));
-    return linked.flatMap((r) =>
-      r.ok
-        ? r.data.studies.map((s): Hit => {
-            const study = byIdx.get(s.study_idx);
-            return study
-              ? { group: 'Samples', label: c.value, detail: `in ${study.export_entity_id} · ${study.title}`, href: `/studies/${study.export_entity_id}` }
-              : { group: 'Samples', label: c.value, detail: 'in a study', href: `/studies/${s.study_idx}` };
-          })
-        : []
+    // One hit per sample, opening its page; its studies are listed there.
+    const hits = await Promise.all(
+      [...idxs].map(async (idx): Promise<Hit | null> => {
+        const [b, studies] = await Promise.all([api.biosample(idx), sampleStudies(idx)]);
+        if (!b.ok) return null;
+        const handle = b.data.export_entity_id;
+        const where = studies.ok ? (studies.data.length ? `in ${studies.data.map((s) => s.handle).join(', ')}` : 'in no study') : '';
+        const detail = [c.value === handle ? '' : c.value, where].filter(Boolean).join(' · ');
+        return { group: 'Samples', label: handle, detail: detail || undefined, href: sampleHref(handle) };
+      })
     );
+    return hits.filter((h) => h !== null);
   }
   if (c.kind === 'run') {
     const r = await api.lookupRuns([c.value]);

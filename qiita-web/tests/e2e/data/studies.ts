@@ -105,6 +105,13 @@ export const studyBiosample = (
   local_metadata: Object.fromEntries(Object.entries(local).map(([k, v]) => [k, entry(k, v)]))
 });
 
+/** A biosample on its own (GET /biosample/{idx}): global metadata only. */
+export const biosampleRecord = (n: number, o: Partial<S['BiosampleResponse']> = {}): S['BiosampleResponse'] => {
+  const { local_metadata, ...rest } = studyBiosample(n);
+  void local_metadata;
+  return { ...rest, ...o };
+};
+
 export const idxs = (list: number[]): S['IdxsListResponse'] => ({
   idxs: list,
   count: list.length,
@@ -244,6 +251,51 @@ export function stubStudy(
       sequenced_pool_idx: 11,
       alignments: []
     });
+}
+
+const STUDIES = { 7: 'QS7', 12: 'QSa1', 20: 'QS20', 30: 'QS30' } as const;
+const TITLES: Record<number, string> = { 7: 'Gut microbiome over time', 12: 'Soil cores', 20: 'Infant cohort', 30: 'Ocean transect' };
+
+/** The study page's reads (`stubStudy`) plus the sample pages': QB2 (accession
+ *  SAMEA3604232, tube 0363132553) is in QS7 and QSa1, QB6 in no study, and nothing
+ *  else resolves. The caller administers every study but QS30. Returns the links, by
+ *  biosample idx, for a test to change. */
+export function stubSamples(api: FakeApi, links: Record<number, number[]> = { 2: [7, 12], 6: [] }) {
+  stubStudy(api);
+  const handles: Record<string, number> = { QB2: 2, QB6: 6, SAMEA3604232: 2 };
+  api
+    .reply(
+      'get',
+      '/api/v1/study',
+      studyList(
+        Object.entries(STUDIES).map(([i, h]) =>
+          studySummary({ study_idx: Number(i), export_entity_id: h, title: TITLES[Number(i)], caller_tier: Number(i) === 30 ? 'viewer' : 'admin' })
+        )
+      )
+    )
+    .on('post', '/api/v1/biosample/lookup', ({ body }) => {
+      const { key, values } = body as { key: string; values: string[] };
+      const hit = (v: string) => (key === 'export_entity_id' ? /^QB/.test(v) : key === 'biosample_accession') && handles[v] != null;
+      return { resolved: Object.fromEntries(values.filter(hit).map((v) => [v, handles[v]])), missing: values.filter((v) => !hit(v)) };
+    })
+    .on('get', '/api/v1/biosample/{biosample_idx}', ({ params }) => {
+      const n = Number(params.biosample_idx);
+      return biosampleRecord(n, n === 2 ? { biosample_accession: 'SAMEA3604232', matrix_tube_id: '0363132553' } : {});
+    })
+    .on('get', '/api/v1/biosample/{biosample_idx}/study/list', ({ params }) => {
+      const ids = links[Number(params.biosample_idx)] ?? [];
+      return {
+        studies: ids.map((study_idx) => ({ study_idx, bioproject_accession: null, ena_study_accession: null })),
+        count: ids.length,
+        truncated: false,
+        caller_system_role: 'system_admin' as const
+      };
+    })
+    .on('get', '/api/v1/study/{study_idx}', ({ params }) => {
+      const i = Number(params.study_idx) as keyof typeof STUDIES;
+      return studyRecord({ study_idx: i, export_entity_id: STUDIES[i], title: TITLES[i] });
+    });
+  return links;
 }
 
 export const workTicket = (n: number, o: Partial<S['WorkTicketSummary']> = {}): S['WorkTicketSummary'] => ({

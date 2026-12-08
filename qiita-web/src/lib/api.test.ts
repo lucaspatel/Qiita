@@ -271,9 +271,15 @@ describe('whoami', () => {
 
 describe('resolveRoster', () => {
   it('returns the roster verdict on a 422 that lists problems', async () => {
-    const roster = { message: '2 rows do not resolve', problems: [{ item_id: 'A1', message: 'unknown' }] };
-    answer(() => json(422, { detail: roster }));
-    expect(await api.resolveRoster([])).toEqual({ ok: false, status: 422, roster });
+    const refused = { message: '2 rows do not resolve', problems: [{ item_id: 'A1', message: 'unknown' }] };
+    answer(() => json(422, { detail: refused }));
+    expect(await api.resolveRoster([])).toEqual({ ok: false, status: 422, refused });
+  });
+
+  it('bulkLinkBiosamples keeps its refusal the same way', async () => {
+    const refused = { message: '1 of 2 values could not be linked', problems: [{ item_id: 'QB9', message: 'there is no biosample QB9' }] };
+    answer(() => json(422, { detail: refused }));
+    expect(await api.bulkLinkBiosamples(7, 'export_entity_id', ['QB1', 'QB9'])).toEqual({ ok: false, status: 422, refused });
   });
 
   it('reads any other 422 as an ordinary detail', async () => {

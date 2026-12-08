@@ -123,13 +123,30 @@ async function call<D>(
   }
 }
 
+/** `call`, with an all-or-nothing request's 422 kept whole as `refused`. */
+async function allOrNothing<D>(
+  pending: Promise<{ data?: D; error?: unknown; response: Response }>,
+  timeoutMs = REQUEST_TIMEOUT_MS
+): Promise<ApiResult<D> | { ok: false; status: 422; refused: AllOrNothingFailure }> {
+  try {
+    const { data, error, response } = await pending;
+    if (response.ok) return { ok: true, status: response.status, data: data as D };
+    const d = (error as { detail?: unknown } | undefined)?.detail;
+    if (response.status === 422 && d && typeof d === 'object' && 'problems' in d)
+      return { ok: false, status: 422, refused: d as AllOrNothingFailure };
+    return { ok: false, status: response.status, detail: errorDetail(error, response.statusText) };
+  } catch (e) {
+    return networkErr(e, timeoutMs);
+  }
+}
+
 // --- types the pages name (aliases of the generated schema) ----------------
 
 /** The signed-in person. The UI signs in people only; `api.whoami` refuses the rest. */
 export type Whoami = Schemas['WhoAmIHumanResponse'];
-/** The 422 `detail` of POST /biosample/resolve-roster (not in the OpenAPI schema):
- *  every row that does not resolve, by pool item id. */
-export type RosterFailure = { message: string; problems: { item_id: string; message: string }[] };
+/** The 422 `detail` of an all-or-nothing request (not in the OpenAPI schema): every
+ *  item refused, by its id in the request, and nothing done. */
+export type AllOrNothingFailure = { message: string; problems: { item_id: string; message: string }[] };
 export type Reference = Schemas['ReferenceResponse'];
 export type ReferenceIndex = Schemas['ReferenceIndex'];
 export type ReferenceExclusion = Schemas['ReferenceExclusionListItem'];
@@ -298,6 +315,19 @@ export const api = {
         ...T()
       })
     ),
+  /** Link one existing biosample into a study: 201 linked, 200 already linked. Admin on
+   *  the study and owner of the biosample, or wet_lab_admin+. */
+  linkBiosample: (study_idx: number, biosample_idx: number) =>
+    call(
+      client.POST('/api/v1/study/{study_idx}/biosample/{biosample_idx}/link', { params: { path: { study_idx, biosample_idx } }, ...T() })
+    ),
+  /** Link existing biosamples, named by one identifier kind, into a study, all or
+   *  nothing. A 422 is the server's list of the values it refused. */
+  bulkLinkBiosamples: (study_idx: number, key: Schemas['BiosampleBulkLinkRequest']['key'], values: string[]) =>
+    allOrNothing(
+      client.POST('/api/v1/study/{study_idx}/biosample/bulk-link', { params: { path: { study_idx } }, body: { key, values }, ...T(60_000) }),
+      60_000
+    ),
   biosampleIdxs: (study_idx: number) =>
     call(client.GET('/api/v1/study/{study_idx}/biosample/list-idxs', { params: { path: { study_idx } }, ...T() })),
   /** A biosample as one study sees it: global fields plus the study's own. */
@@ -341,20 +371,8 @@ export const api = {
   // --- registering a run (the CLI ingest gestures' run → pool → roster chain) ---
   /** Resolve each pre-flight row to its biosample and studies. A 422 is the
    *  roster's verdict: every row that does not resolve, with why. */
-  resolveRoster: async (
-    rows: Schemas['RosterResolveRow'][]
-  ): Promise<ApiResult<Schemas['RosterResolveResponse']> | { ok: false; status: 422; roster: RosterFailure }> => {
-    try {
-      const r = await client.POST('/api/v1/biosample/resolve-roster', { body: { rows }, ...T(60_000) });
-      if (r.response.ok && r.data) return { ok: true, status: r.response.status, data: r.data };
-      const d = (r.error as { detail?: unknown } | undefined)?.detail;
-      if (r.response.status === 422 && d && typeof d === 'object' && 'problems' in d)
-        return { ok: false, status: 422, roster: d as RosterFailure };
-      return { ok: false, status: r.response.status, detail: errorDetail(r.error, r.response.statusText) };
-    } catch (e) {
-      return networkErr(e, 60_000);
-    }
-  },
+  resolveRoster: (rows: Schemas['RosterResolveRow'][]) =>
+    allOrNothing(client.POST('/api/v1/biosample/resolve-roster', { body: { rows }, ...T(60_000) }), 60_000),
   /** Runs by instrument run id; `missing` lists the ids with none. */
   lookupRuns: (instrument_run_ids: string[]) =>
     call(client.POST('/api/v1/sequencing-run/lookup-by-instrument-run-id', { body: { instrument_run_ids }, ...T() })),
