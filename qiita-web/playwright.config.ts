@@ -4,7 +4,7 @@ import { defineConfig, devices } from '@playwright/test';
 // server with no backend: QIITA_BASE names an address nothing listens on and every
 // API call is answered by the test (tests/e2e/fixtures.ts), so a run never touches a
 // real Qiita and does not depend on the developer's ~/.qiita config.
-const PORT = 5181;
+const PORT = Number(process.env.E2E_PORT ?? 5181);
 
 export default defineConfig({
   testDir: 'tests/e2e',
