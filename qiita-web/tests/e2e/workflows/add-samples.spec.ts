@@ -116,7 +116,6 @@ test('a study with no sample id field yet stores the ids under a new one', async
     names.push(...(ctx.body as { rows: { owner_biosample_id_field_name: string }[] }).rows.map((r) => r.owner_biosample_id_field_name));
     return bulkImported(10, 2);
   });
-  api.on('post', '/api/v1/study/{study_idx}/biosample-field', (ctx) => biosampleField({ display_name: (ctx.body as { display_name: string }).display_name }));
   const dialog = await openUploader(page, api, []);
   await load(page);
   await expect(dialog.getByText('(new)')).toBeVisible();
@@ -186,36 +185,13 @@ test('the upload button is disabled while the upload is in flight', async ({ pag
   expect(sent).toBe(1);
 });
 
-test('the columns the study lacks become its fields before the samples are sent', async ({ page, api }) => {
-  const calls: unknown[] = [];
-  api.on('post', '/api/v1/study/{study_idx}/biosample-field', (ctx) => {
-    calls.push(ctx.body);
-    return biosampleField({ display_name: (ctx.body as { display_name: string }).display_name });
-  });
-  api.on('post', '/api/v1/study/{study_idx}/biosample/bulk', () => {
-    calls.push('bulk');
-    return bulkImported(10, 2);
-  });
-  const dialog = await openUploader(page, api, [biosampleField()]);
-  await load(page);
-  await expect(dialog.getByText('3 new fields')).toBeVisible();
-  await uploadButton(page).click();
-  await expect(dialog.getByText(/✓ Created 2 biosamples/)).toBeVisible();
-  expect(calls).toEqual([
-    { display_name: 'host_common_name', biosample_global_field_idx: 4 },
-    { display_name: 'ph', data_type: 'numeric' },
-    { display_name: 'notes', data_type: 'text' },
-    'bulk'
-  ]);
-});
-
-test('a refused field stops the upload before any sample is sent', async ({ page, api }) => {
+test('no field is created before the report is approved: the import creates them', async ({ page, api }) => {
   let bulk = 0;
-  api.on('post', '/api/v1/study/{study_idx}/biosample-field', () => ({ status: 403, detail: 'member access required' }));
   api.on('post', '/api/v1/study/{study_idx}/biosample/bulk', () => (bulk++, bulkImported(10, 2)));
   const dialog = await openUploader(page, api, [biosampleField()]);
   await load(page);
   await uploadButton(page).click();
-  await expect(dialog.getByText('HTTP 403 — creating field host_common_name: member access required')).toBeVisible();
-  expect(bulk).toBe(0);
+  await expect(dialog.getByText(/✓ Created 2 biosamples/)).toBeVisible();
+  expect(bulk).toBe(1);
+  expect(api.calls.filter((c) => c.startsWith('POST') && c.endsWith('/biosample-field'))).toEqual([]);
 });

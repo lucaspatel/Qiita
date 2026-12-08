@@ -12,7 +12,6 @@
   import TextLink from '$lib/ui/TextLink.svelte';
   import { errorText } from '$lib/ui/PanelMessage.svelte';
   import MetadataSheet from './MetadataSheet.svelte';
-  import { createFields, planFields, type FieldCreate } from './fields';
   import type { Column } from './samples';
   import { repeatedNames } from './sheetChecks';
   import { alreadyStored, readSheet } from './upload';
@@ -100,20 +99,8 @@
   const effective = $derived(
     columnsOf(sheet, changes).map((name) => ({ name, values: sheet.names.map((_, r) => cellOf(sheet, changes, r, name)) }))
   );
-  // The study fields the sheet's columns need, created on upload: a write never creates
-  // one, so a column the study lacks would refuse the whole sheet.
+  // A column that names no field becomes a study text field once the report is approved.
   const metadataColumns = $derived(effective.filter((c) => c.name !== tubeColumn));
-  // Which fields are new depends on the names alone; their types are read at upload.
-  const columnNames = $derived(metadataColumns.map((c) => c.name).join('\t'));
-  let newFields = $state<FieldCreate[] | null>(null);
-  $effect(() => {
-    const names = columnNames ? columnNames.split('\t') : [];
-    newFields = null;
-    if (!names.length) return;
-    let stale = false;
-    planFields(studyIdx, names.map((name) => ({ name, values: [] }))).then((r) => !stale && r.ok && (newFields = r.data));
-    return () => (stale = true);
-  });
 
   // --- submit ---
   let submitting = $state(false);
@@ -166,19 +153,11 @@
     preview = null;
   });
 
-  async function createAndImport() {
-    const planned = await planFields(studyIdx, metadataColumns);
-    if (!planned.ok) return planned;
-    const created = await createFields(studyIdx, planned.data);
-    if (!created.ok) return created;
-    return api.bulkImportBiosamples(studyIdx, samples(), sentColumns, preview?.approval_code);
-  }
-
   async function upload() {
     submitting = true;
     result = null;
     submitErr = '';
-    const r = await createAndImport();
+    const r = await api.bulkImportBiosamples(studyIdx, samples(), sentColumns, preview?.approval_code);
     submitting = false;
     if ('preview' in r) {
       // A stale code is answered with the current report and a new code.
@@ -243,11 +222,6 @@
             </Select>
           {:else}
             <code class="text-gray-800" title={idFields?.length ? "The study's sample id field" : 'A new field: the study has no sample id field yet'}>{idFieldName}</code>{idFields?.length ? '' : ' (new)'}
-          {/if}
-          {#if newFields?.length}
-            · <span class="text-teal-700" title={newFields.map((f) => f.display_name).join(', ')}
-              >{newFields.length} new field{newFields.length === 1 ? '' : 's'}</span
-            >
           {/if}
           · tubes {#if tubeColumn}by <code class="text-gray-800">{tubeColumn}</code>{:else}<span class="text-gray-400">none in sheet</span>{/if}
         {/if}
