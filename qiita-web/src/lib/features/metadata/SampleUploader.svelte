@@ -4,7 +4,7 @@
   // sheet is a MetadataSheet: checked by metameq and fixed or edited in place before
   // anything is sent. The check is advisory; upload is blocked only on a repeated
   // sample name. Rows the study already holds are left out of the upload.
-  import { api, type BiosampleRow, type BulkImportPreview, type BulkImportResult } from '$lib/api';
+  import { api, type BiosampleRow, type BiosampleStudyField, type BulkImportPreview, type BulkImportResult, type Schemas } from '$lib/api';
   import Select from '$lib/ui/Select.svelte';
   import DropZone from '$lib/ui/DropZone.svelte';
   import Alert from '$lib/ui/Alert.svelte';
@@ -72,9 +72,16 @@
   const NEW_ID_FIELD = 'owner sample name';
   let idFields = $state<string[] | null>(null);
   let idFieldName = $state(NEW_ID_FIELD);
+  // The fields a report's suggestions name, read to say what each one is.
+  let studyFields = $state<BiosampleStudyField[]>([]);
+  let globalFields = $state<Schemas['BiosampleGlobalFieldResponse'][]>([]);
+  $effect(() => {
+    api.biosampleGlobalFields().then((r) => r.ok && (globalFields = r.data));
+  });
   $effect(() => {
     api.biosampleFields(studyIdx).then((r) => {
       if (!r.ok) return;
+      studyFields = r.data;
       idFields = r.data.filter((f) => f.unique_in_study && f.data_type === 'text').map((f) => f.display_name);
       if (idFields.length) idFieldName = idFields.includes(SAMPLE_NAME) ? SAMPLE_NAME : idFields[0];
     });
@@ -233,8 +240,8 @@
   // New columns the report says resemble an existing field: the renames to offer first.
   const renameable = $derived(
     (preview?.report.new_study_local_field_columns ?? []).flatMap((c) => {
-      const names = offers(c.near_matches);
-      return names.length ? [{ column: c.column, names }] : [];
+      const fields = offers(c.near_matches, studyFields, globalFields);
+      return fields.length ? [{ column: c.column, fields }] : [];
     })
   );
   const lastRename = $derived(renames.at(-1));
@@ -302,14 +309,23 @@
       <Alert tone="warn" variant="banner">
         <div class="w-full space-y-1.5">
           {#if renameable.length}
-            <p class="font-medium">Use an existing field instead of a new one?</p>
-            <ul class="space-y-1">
+            <p class="font-medium">Existing fields with similar names. Similar names can be different fields.</p>
+            <ul class="space-y-1.5">
               {#each renameable as c (c.column)}
-                <li class="flex flex-wrap items-center gap-1.5">
-                  <code>{c.column}</code> →
-                  {#each c.names as name (name)}
-                    <Button size="xs" variant="outline" disabled={submitting} onclick={() => rename(c.column, name)}>Use <code>{name}</code></Button>
-                  {/each}
+                <li>
+                  <code>{c.column}</code>
+                  <ul class="mt-0.5 space-y-0.5 pl-4">
+                    {#each c.fields as f (f.name)}
+                      <li class="flex flex-wrap items-baseline gap-x-2">
+                        <Button size="xs" variant="outline" disabled={submitting} onclick={() => rename(c.column, f.name)}>Rename to <code>{f.name}</code></Button>
+                        <span class="text-xs text-gray-600"
+                          >{f.source} field{f.dataType ? `, ${f.dataType}` : ''}{f.controlled ? ', controlled terms' : ''}: {#if f.description}{f.description}{:else}<i
+                              >no description</i
+                            >{/if}</span
+                        >
+                      </li>
+                    {/each}
+                  </ul>
                 </li>
               {/each}
             </ul>

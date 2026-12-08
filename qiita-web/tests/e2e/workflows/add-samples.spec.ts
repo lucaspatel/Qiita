@@ -103,7 +103,7 @@ test('a report to approve is shown, and approving sends its code', async ({ page
   await load(page);
   await uploadButton(page).click();
   await expect(dialog.getByText('Nothing is created until you approve.', { exact: false })).toBeVisible();
-  await expect(dialog.getByRole('button', { name: 'Use note' })).toBeVisible();
+  await expect(dialog.getByRole('button', { name: 'Rename to note' })).toBeVisible();
   await expect(dialog.getByText('notes (1 of 2), matrix_tube_id (1 of 2)', { exact: false })).toBeVisible();
   await dialog.getByRole('button', { name: 'Approve and upload 2 samples' }).click();
   await expect(dialog.getByText('✓ Created 2 biosamples (QB10–QB11).')).toBeVisible();

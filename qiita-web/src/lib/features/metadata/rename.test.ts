@@ -63,15 +63,52 @@ describe('undo', () => {
 });
 
 describe('offers', () => {
+  const field = { data_type: 'text', terminology_idx: null };
+  const global = [
+    { ...field, biosample_global_field_idx: 4, display_name: 'sample type', description: 'What was sampled' },
+    { ...field, biosample_global_field_idx: 5, display_name: 'qiita sample type', description: 'EMPO term', terminology_idx: 9 }
+  ];
+  const study = [
+    { ...field, biosample_global_field_idx: null, display_name: 'sample_types', description: null },
+    { ...field, biosample_global_field_idx: 5, display_name: 'qiita_sample_type', description: null }
+  ];
+
   it("offers display names once each, not a global's internal name, which would name no field", () => {
-    expect(
-      offers([
+    const got = offers(
+      [
         { name: 'sample type', source: 'global', name_kind: 'display_name' },
         { name: 'sample_type', source: 'global', name_kind: 'internal_name' },
         { name: 'sample type', source: 'study', name_kind: 'display_name' },
         { name: 'sample_types', source: 'study', name_kind: 'display_name' }
-      ])
-    ).toEqual(['sample type', 'sample_types']);
-    expect(offers([])).toEqual([]);
+      ],
+      study,
+      global
+    );
+    expect(got.map((o) => o.name)).toEqual(['sample type', 'sample_types']);
+    expect(offers([], study, global)).toEqual([]);
+  });
+
+  it('describes each field from the lists, a linked study field by its global field', () => {
+    expect(
+      offers(
+        [
+          { name: 'sample type', source: 'global', name_kind: 'display_name' },
+          { name: 'qiita_sample_type', source: 'study', name_kind: 'display_name' },
+          { name: 'sample_types', source: 'study', name_kind: 'display_name' }
+        ],
+        study,
+        global
+      )
+    ).toEqual([
+      { name: 'sample type', source: 'global', description: 'What was sampled', dataType: 'text', controlled: false },
+      { name: 'qiita_sample_type', source: 'study', description: 'EMPO term', dataType: 'text', controlled: true },
+      { name: 'sample_types', source: 'study', description: null, dataType: 'text', controlled: false }
+    ]);
+  });
+
+  it('says nothing it cannot read: a field in neither list has no description or type', () => {
+    expect(offers([{ name: 'gone', source: 'global', name_kind: 'display_name' }], [], [])).toEqual([
+      { name: 'gone', source: 'global', description: null, dataType: null, controlled: false }
+    ]);
   });
 });

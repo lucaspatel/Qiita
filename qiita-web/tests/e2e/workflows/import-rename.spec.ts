@@ -64,8 +64,14 @@ function fakeImport(api: FakeApi, fail: Record<number, Fail> = {}) {
 async function open(page: Page, api: FakeApi, sheet = MESSY) {
   await page.context().route('**/cdn.jsdelivr.net/pyodide/**', (r) => r.abort());
   stubStudy(api);
-  api.reply('get', '/api/v1/study/{study_idx}/biosample-field', [biosampleField()]);
-  api.reply('get', '/api/v1/biosample-global-field', [globalField()]);
+  api.reply('get', '/api/v1/study/{study_idx}/biosample-field', [
+    biosampleField(),
+    biosampleField({ biosample_study_field_idx: 2, display_name: 'sex', unique_in_study: false, description: 'Biological sex' })
+  ]);
+  api.reply('get', '/api/v1/biosample-global-field', [
+    globalField({ biosample_global_field_idx: 4, internal_name: 'sample_type', display_name: 'sample type', description: 'What was sampled, in your words' }),
+    globalField({ biosample_global_field_idx: 5, internal_name: 'collection_date', display_name: 'collection date', description: null, terminology_idx: null })
+  ]);
   await page.goto('/studies/QS7');
   await page.getByRole('button', { name: 'Add samples' }).click();
   const dialog = page.getByRole('dialog', { name: 'Add samples' });
@@ -81,26 +87,29 @@ test('a column like no field is listed as new, with nothing to rename it to', as
   await upload(page).click();
   await expect(dialog.getByText('New text field Host')).toBeVisible();
   await expect(dialog.getByText('New text field Notes')).toBeVisible();
-  await expect(dialog.getByText('Use an existing field instead of a new one?')).toHaveCount(0);
-  await expect(dialog.getByRole('button', { name: /^Use / })).toHaveCount(0);
+  await expect(dialog.getByText('Similar names can be different fields.', { exact: false })).toHaveCount(0);
+  await expect(dialog.getByRole('button', { name: /^Rename to / })).toHaveCount(0);
 });
 
 test('a near match renames the column, refreshes the report, and is undone', async ({ page, api }) => {
   const sent = fakeImport(api);
   const dialog = await open(page, api);
   await upload(page).click();
-  await expect(dialog.getByText('Use an existing field instead of a new one?')).toBeVisible();
+  await expect(dialog.getByText('Similar names can be different fields.', { exact: false })).toBeVisible();
+  // Each suggestion says what the field is, or that nothing does.
+  await expect(dialog.getByText('global field, text: What was sampled, in your words')).toBeVisible();
+  await expect(dialog.getByText('global field, text: no description')).toBeVisible();
   // A global's internal name would still name no field, so only display names are offered.
-  await expect(dialog.getByRole('button', { name: 'Use sample type' })).toBeVisible();
-  await expect(dialog.getByRole('button', { name: 'Use sample_type' })).toHaveCount(0);
-  await expect(dialog.getByRole('button', { name: 'Use collection date' })).toBeVisible();
+  await expect(dialog.getByRole('button', { name: 'Rename to sample type' })).toBeVisible();
+  await expect(dialog.getByRole('button', { name: 'Rename to sample_type' })).toHaveCount(0);
+  await expect(dialog.getByRole('button', { name: 'Rename to collection date' })).toBeVisible();
   await expect(dialog.getByText('New text field Host')).toBeVisible();
   // Approving without the rename still creates it, so the report still names it.
   await expect(dialog.getByText('New text field Sample Type')).toBeVisible();
 
-  await dialog.getByRole('button', { name: 'Use sample type' }).click();
+  await dialog.getByRole('button', { name: 'Rename to sample type' }).click();
   await expect(dialog.getByText('Renamed Sample Type → sample type')).toBeVisible();
-  await expect(dialog.getByRole('button', { name: 'Use sample type' })).toHaveCount(0);
+  await expect(dialog.getByRole('button', { name: 'Rename to sample type' })).toHaveCount(0);
   await expect(dialog.getByRole('columnheader', { name: /sample type \(was Sample Type\)/ })).toBeVisible();
   expect(sent).toHaveLength(2);
   expect(sent[1].approval_code).toBeUndefined();
@@ -109,14 +118,14 @@ test('a near match renames the column, refreshes the report, and is undone', asy
   expect(sent[1].rows[0].metadata['sample type']).toBe('stool');
 
   await dialog.getByRole('button', { name: 'Undo' }).click();
-  await expect(dialog.getByRole('button', { name: 'Use sample type' })).toBeVisible();
+  await expect(dialog.getByRole('button', { name: 'Rename to sample type' })).toBeVisible();
   await expect(dialog.getByText(/^Renamed/)).toHaveCount(0);
   expect(sent[2].columns).toContain('Sample Type');
 
-  await dialog.getByRole('button', { name: 'Use sample type' }).click();
-  await dialog.getByRole('button', { name: 'Use collection date' }).click();
+  await dialog.getByRole('button', { name: 'Rename to sample type' }).click();
+  await dialog.getByRole('button', { name: 'Rename to collection date' }).click();
   await expect(dialog.getByText('Renamed Collection Date → collection date')).toBeVisible();
-  await expect(dialog.getByText('Use an existing field instead of a new one?')).toHaveCount(0);
+  await expect(dialog.getByText('Similar names can be different fields.', { exact: false })).toHaveCount(0);
   await upload(page).click();
   await expect(dialog.getByText('✓ Created 3 biosamples (QB10–QB12).')).toBeVisible();
   const approved = sent.at(-1)!;
@@ -129,7 +138,7 @@ test('a rename to a name another column has is refused, and nothing is sent', as
   // A lab sheet with both spellings: `Sex` is new and like the study's `sex`.
   const dialog = await open(page, api, MESSY.replace('\tGender\t', '\tSex\t'));
   await upload(page).click();
-  await dialog.getByRole('button', { name: 'Use sex' }).click();
+  await dialog.getByRole('button', { name: 'Rename to sex' }).click();
   await expect(dialog.getByText('Another column is already named sex')).toBeVisible();
   await expect(dialog.getByText(/^Renamed/)).toHaveCount(0);
   expect(sent).toHaveLength(1);
@@ -139,12 +148,12 @@ test('a refresh the server fails says so, and the rename can still be undone', a
   const sent = fakeImport(api, { 2: { status: 500, detail: 'Internal Server Error' } });
   const dialog = await open(page, api);
   await upload(page).click();
-  await dialog.getByRole('button', { name: 'Use sample type' }).click();
+  await dialog.getByRole('button', { name: 'Rename to sample type' }).click();
   await expect(dialog.getByText("Couldn't refresh the report: HTTP 500 — Internal Server Error")).toBeVisible();
   await expect(dialog.getByText('Check before uploading', { exact: false })).toHaveCount(0);
   await expect(upload(page)).toHaveText('Upload 3 samples');
   await dialog.getByRole('button', { name: 'Undo' }).click();
-  await expect(dialog.getByRole('button', { name: 'Use sample type' })).toBeVisible();
+  await expect(dialog.getByRole('button', { name: 'Rename to sample type' })).toBeVisible();
   await expect(dialog.getByText("Couldn't refresh the report", { exact: false })).toHaveCount(0);
   expect(sent).toHaveLength(3);
 });
