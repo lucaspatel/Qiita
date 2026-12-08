@@ -67,7 +67,7 @@ const stamp = (prep: AmpliconPrep) => prep.run.run_date.replaceAll('-', '') || '
 /** One sheet per study with samples, in study order. Built even mid-prep: facts not
  *  entered yet are left blank rather than dropping the study. */
 export function buildSheets(prep: AmpliconPrep, resolved: Resolved, wells: StudyWell[]): AmpliconSheet[] {
-  return resolved.studyKeys.map((key) => {
+  return resolved.studyKeys.map((key, i) => {
     const own = wells.filter((w) => w.study === key);
     const f = prep.studyFacts[key];
     const plateNos = [...new Set(own.map((w) => w.plate.sample_plate.replace(/^\D*/, '')))].join('-');
@@ -76,7 +76,8 @@ export function buildSheets(prep: AmpliconPrep, resolved: Resolved, wells: Study
       key,
       wells: own,
       built,
-      fileName: `${stamp(prep)}_IL515fBC_806_${f?.project_name || key}_Plates_${plateNos}.txt`,
+      // Named by the study's project name, never its key (an idx).
+      fileName: `${stamp(prep)}_IL515fBC_806_${f?.project_name || `study${i + 1}`}_Plates_${plateNos}.txt`,
       text: sheetText(built.map((b) => b.row))
     };
   });

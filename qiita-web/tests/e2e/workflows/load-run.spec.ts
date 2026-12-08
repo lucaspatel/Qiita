@@ -448,6 +448,19 @@ test('samples sharing a barcode, or with a blank or N barcode, are refused befor
   await expect(dialog.getByRole('button', { name: /^Load/ })).toBeDisabled();
 });
 
+test('a library-prep sheet naming its study by handle (no legacy id) has that study picked', async ({ page, api }) => {
+  stubIbd(api, IBD_SAMPLES);
+  api
+    .reply('get', '/api/v1/study', studyList([studySummary({ study_idx: 25083, export_entity_id: 'QS1083' })]))
+    .reply('get', '/api/v1/study/{study_idx}', studyRecord({ study_idx: 25083, export_entity_id: 'QS1083', extra_metadata: null }));
+  await page.goto('/workflows');
+  await page.getByRole('button', { name: 'Load', exact: true }).click();
+  const dialog = page.getByRole('dialog', { name: 'Load a run' });
+  const sheet = ampliconSheet(IBD_SAMPLES.map((b, i) => ({ name: b.name, barcode: ['AGCCTTCGTCGC', 'TCCATACCGGAA', 'AGCCCTGCTACA'][i], tube: b.tube.replace(/^0+/, '') }))).replaceAll('IBD_15663', 'Gut_QS1083');
+  await dialog.locator('input[type=file]').setInputFiles({ name: 'prep.txt', mimeType: 'text/plain', buffer: Buffer.from(sheet) });
+  await expect(dialog.getByLabel('Study for Gut_QS1083')).toHaveValue('25083', { timeout: 150_000 });
+});
+
 test('samples the study lacks are each named, by name and by tube, with the study picked', async ({ page, api }) => {
   stubIbd(api, IBD_SAMPLES);
   const dialog = await dropAmplicon(page, [

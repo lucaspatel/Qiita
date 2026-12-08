@@ -2,7 +2,7 @@
 // primer plate, and the facts each plate carries.
 
 import { PLATE_COLUMNS, type Plate, type RunFacts, type StudyFacts } from './sampleSheet';
-import { mixedRacks, type Resolved } from './resolve';
+import { blankStudies, mixedRacks, type Resolved } from './resolve';
 import type { AmpliconPrep } from './state';
 
 export const EMPTY_PLATE = Object.fromEntries(PLATE_COLUMNS.map(([k]) => [k, ''])) as Plate;
@@ -33,7 +33,7 @@ export function layoutProblems(prep: AmpliconPrep, resolved: Resolved): string[]
   const primers = at.map((x) => prep.primerAt[Number(x.position) - 1]);
   if (new Set(primers).size !== primers.length) p.push('A primer plate is used twice');
   for (const r of mixedRacks(prep, resolved))
-    if (!prep.blanksTo[prep.racks[r].rackId]) p.push(`Say which study ${prep.racks[r].rackId}'s blanks belong to`);
+    if (!blankStudies(prep, resolved, r).length) p.push(`Say which study ${prep.racks[r].rackId}'s blanks belong to`);
   return p;
 }
 

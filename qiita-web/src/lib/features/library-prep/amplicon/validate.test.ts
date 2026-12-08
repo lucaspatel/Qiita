@@ -36,6 +36,7 @@ describe('validateStudy / validateRun', () => {
   const study = { project_name: 'IBD_15663', project_abbreviation: 'IBD', center_project_name: 'x', experiment_design_description: 'x' };
   it('requires a project name ending in the Qiita study ID and a safe abbreviation', () => {
     expect(validateStudy('IBD', study, {})).toEqual([]);
+    expect(validateStudy('IBD', { ...study, project_name: 'Infant_gut_QS7' }, {})).toEqual([]); // a study's handle stands in for a legacy id
     expect(validateStudy('IBD', { ...study, project_name: 'IBD', project_abbreviation: 'I B' }, {})).toEqual([
       'IBD: project name must end in _<Qiita study ID>, like IBD_15663',
       'IBD: abbreviation may only use letters, digits, "." and "-"'

@@ -139,8 +139,9 @@
       const r = await api.studies({ limit: 200 });
       studies = r.ok ? r.data.studies.filter((x): x is Readable => 'study_idx' in x) : [];
     }
-    // A project's legacy Qiita id names its study: by idx in the reserved range,
-    // else by the id the study's record carries.
+    // A project's Qiita id names its study: a legacy id (its idx in the reserved
+    // range, else the id its record carries), or the study's handle, which library
+    // prep writes for a study with no legacy id.
     const records = await Promise.all(studies.map((s) => api.studyRecord(s.study_idx)));
     // eslint-disable-next-line svelte/prefer-svelte-reactivity -- local, built before it is read; never state
     const byLegacy = new Map<string, number>();
@@ -149,6 +150,7 @@
         const d = r.data as { study_idx: number; extra_metadata?: unknown };
         const id = legacyStudyId(d);
         if (id) byLegacy.set(id, d.study_idx);
+        byLegacy.set((r.data as { export_entity_id: string }).export_entity_id, d.study_idx);
       }
     for (const p of base?.projects ?? [])
       if (!p.export_entity_id) studyFor[p.name] = (p.external_project_id && byLegacy.get(p.external_project_id)) || undefined;

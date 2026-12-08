@@ -40,7 +40,8 @@ export function validatePlates(plates: { position: string; facts: Plate }[]): Me
   return out;
 }
 
-/** A study's facts: all filled, ASCII, a project name ending in its Qiita study ID,
+/** A study's facts: all filled, ASCII, a project name ending in its Qiita study ID
+ *  (a legacy one, or the study's handle),
  *  and an abbreviation that is safe inside a blank's sample name. */
 export function validateStudy(title: string, f: StudyFacts, labels: Record<string, string>): string[] {
   const out: string[] = [];
@@ -48,11 +49,22 @@ export function validateStudy(title: string, f: StudyFacts, labels: Record<strin
     if (!v.trim()) out.push(`${title}: ${labels[k] ?? k} is empty`);
     else if (NON_ASCII.test(v)) out.push(`${title}: ${labels[k] ?? k} has a non-ASCII character`);
   }
-  if (f.project_name.trim() && !/_\d+$/.test(f.project_name))
+  if (f.project_name.trim() && !/_[A-Za-z0-9]+$/.test(f.project_name))
     out.push(`${title}: project name must end in _<Qiita study ID>, like IBD_15663`);
   if (f.project_abbreviation.trim() && !/^[A-Za-z0-9.-]+$/.test(f.project_abbreviation))
     out.push(`${title}: abbreviation may only use letters, digits, "." and "-"`);
   return out;
+}
+
+/** Studies on one run need their own abbreviations: a blank is named by its study's,
+ *  so a blank sent to two studies sharing one would be one name in two projects. */
+export function sharedAbbreviations(studies: [title: string, facts: StudyFacts][]): string[] {
+  const by = new Map<string, string[]>();
+  for (const [title, f] of studies) {
+    const a = f.project_abbreviation.trim();
+    if (a) by.set(a, [...(by.get(a) ?? []), title]);
+  }
+  return [...by].filter(([, t]) => t.length > 1).map(([a, t]) => `${t.join(' and ')} share the abbreviation "${a}"; give each its own`);
 }
 
 /** The pre-flight's barcode check: every well has a 12-base Golay barcode, and no
