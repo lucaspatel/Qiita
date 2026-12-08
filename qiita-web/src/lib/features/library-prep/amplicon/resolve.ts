@@ -143,10 +143,11 @@ export function mixedRacks(prep: AmpliconPrep, resolved: Resolved): number[] {
 }
 
 /** The sheets rack `r`'s blanks go in: its one study's, or for a mixed rack the study
- *  the tech chose, every study's (EACH), or none until they choose. */
+ *  the tech chose, every study's (EACH), or none until they choose. A choice of a study
+ *  no longer on the rack is no choice. */
 export function blankStudies(prep: AmpliconPrep, resolved: Resolved, r: number): string[] {
   const studies = studiesOfRack(resolved, r);
   if (studies.length <= 1) return studies;
   const to = prep.blanksTo[prep.racks[r].rackId];
-  return to === EACH ? studies : to ? [to] : [];
+  return to === EACH ? studies : to && studies.includes(to) ? [to] : [];
 }

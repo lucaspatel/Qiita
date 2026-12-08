@@ -7,10 +7,10 @@ import { AMPLICON_GRID_COLUMNS } from './columns';
 import { factsAt, layoutProblems, placed, type Placed } from './layout';
 import { generalProblems, sheetProblems } from './problems';
 import { mixedRacks, resolve, type Registry, type Resolved } from './resolve';
-import { STUDY_COLUMNS } from './sampleSheet';
+import { STUDY_COLUMNS, type StudyFacts } from './sampleSheet';
 import { buildSheets, checkpointFiles, plateBarcodeProblems, sheetWells, type AmpliconSheet, type BarcodeOf, type StudyWell } from './sheets';
 import type { AmpliconPrep } from './state';
-import { validatePlates, validateRun, validateStudy } from './validate';
+import { sharedAbbreviations, validatePlates, validateRun, validateStudy } from './validate';
 
 const STUDY_LABELS = Object.fromEntries(STUDY_COLUMNS);
 
@@ -45,6 +45,7 @@ export function deriveAmplicon(prep: AmpliconPrep, registry: Registry, barcodeOf
   const plateWarnings = dedupe('warning');
   const detailErrors = [
     ...resolved.studyKeys.flatMap((k) => (prep.studyFacts[k] ? validateStudy(titleOf(k), prep.studyFacts[k], STUDY_LABELS) : [])),
+    ...sharedAbbreviations(resolved.studyKeys.flatMap((k) => (prep.studyFacts[k] ? [[titleOf(k), prep.studyFacts[k]] as [string, StudyFacts]] : []))),
     ...validateRun(prep.run)
   ];
   const wells = sheetWells(prep, resolved, barcodeOf);

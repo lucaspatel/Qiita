@@ -3,20 +3,24 @@
 // is retired: the lookup leaves those out) is absent from the answer.
 
 import type { ApiResult } from '$lib/api';
+import { legacyStudyId } from '$lib/registerRun';
 import type { Resolution } from './resolve';
+import type { StudyFacts } from './sampleSheet';
 
 /** The calls a lookup makes; `api` in the page, a fake in the tests. */
 export type TubeApi = {
   lookup: (tubes: string[], returnKey: 'idx' | 'export_entity_id') => Promise<ApiResult<{ resolved: Record<string, number | string>; missing: string[] }>>;
   studiesOf: (biosample_idx: number) => Promise<ApiResult<{ studies: { study_idx: number }[] }>>;
-  study: (study_idx: number) => Promise<ApiResult<{ title: string; export_entity_id: string }>>;
+  study: (study_idx: number) => Promise<ApiResult<{ title: string; export_entity_id: string; alias?: string | null; extra_metadata?: unknown }>>;
 };
 
-export type StudyInfo = { title: string; handle: string };
+/** A study as the prep names it. `id` is its public id: the legacy Qiita id when it has
+ *  one, else its handle (never its idx). */
+export type StudyInfo = { title: string; handle: string; id: string; alias: string };
 export type Lookup = { registry: Map<string, Resolution>; studies: Map<string, StudyInfo> };
 
 export class TubeLookupError extends Error {
-  constructor(what: string, status: number, detail: string) {
+  constructor(what: string, public readonly status: number, detail: string) {
     super(`${what}: ${detail || `HTTP ${status}`}`);
     this.name = 'TubeLookupError';
   }
@@ -64,6 +68,20 @@ export async function lookupTubes(api: TubeApi, tubes: string[], known: Readonly
   });
   const fresh = [...new Set(links.flat())].filter((s) => !known.has(String(s)));
   const infos = await each(fresh, async (s) => ok(await api.study(s), `study ${s}`));
-  fresh.forEach((s, i) => studies.set(String(s), { title: infos[i].title, handle: infos[i].export_entity_id }));
+  fresh.forEach((s, i) => {
+    const d = infos[i];
+    studies.set(String(s), { title: d.title, handle: d.export_entity_id, id: legacyStudyId({ study_idx: s, extra_metadata: d.extra_metadata }) ?? d.export_entity_id, alias: d.alias ?? '' });
+  });
   return { registry, studies };
+}
+
+/** A Qiita study's sheet facts, from its record: the project name the notebook writes
+ *  (<name>_<id>), the alias as the abbreviation blanks are named with, the title. */
+export function studyFacts(info: StudyInfo): StudyFacts {
+  const name = info.title.replace(/[^A-Za-z0-9]+/g, '_').replace(/^_+|_+$/g, '');
+  return {
+    project_name: `${name || 'study'}_${info.id}`,
+    project_abbreviation: info.alias.replace(/[^A-Za-z0-9.-]+/g, '-'),
+    center_project_name: info.title
+  };
 }

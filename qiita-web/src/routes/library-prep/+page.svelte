@@ -34,8 +34,8 @@
   import { RUN_FOLDERS, STUDIES, demoBox, empGolay, type Demo } from '$lib/features/library-prep/mock/mock';
   import { PLATE_COLUMNS, STUDY_COLUMNS } from '$lib/features/library-prep/amplicon/sampleSheet';
   import { EACH, OTHER, emptyAmplicon, removeRack, wellKey, type AmpliconPrep, type Decision } from '$lib/features/library-prep/amplicon/state';
-  import { problemOf, rememberStudies, studiesOfRack as studiesOf, type Resolution } from '$lib/features/library-prep/amplicon/resolve';
-  import { lookupTubes, type StudyInfo, type TubeApi } from '$lib/features/library-prep/amplicon/tubeLookup';
+  import { blankStudies, problemOf, rememberStudies, studiesOfRack as studiesOf, type Resolution } from '$lib/features/library-prep/amplicon/resolve';
+  import { lookupTubes, studyFacts, TubeLookupError, type StudyInfo, type TubeApi } from '$lib/features/library-prep/amplicon/tubeLookup';
   import { autoPlace, seedFacts, type LastPrep } from '$lib/features/library-prep/amplicon/layout';
   import { deriveAmplicon } from '$lib/features/library-prep/amplicon/model';
   import { AMPLICON_GRID_COLUMNS } from '$lib/features/library-prep/amplicon/columns';
@@ -178,7 +178,8 @@
       looked = new Map([...looked, ...r.registry]);
       studyInfo = new Map([...studyInfo, ...r.studies]);
     } catch (e) {
-      lookupError = e instanceof Error ? e.message : String(e);
+      // Looking up a tube's studies is wet-lab work (the server's own gate).
+      lookupError = e instanceof TubeLookupError && e.status === 403 ? 'Looking up tubes needs the wet-lab role. Ask a Qiita admin to grant it.' : e instanceof Error ? e.message : String(e);
       asked = new Set([...asked].filter((t) => !tubes.includes(t)));
     } finally {
       inFlight = new Set([...inFlight].filter((t) => !tubes.includes(t)));
@@ -225,7 +226,7 @@
   );
   const looseUnknown = $derived(unknown.filter((x) => !unknownRacks.some((u) => u.r === x.r)));
 
-  const PALETTE = ['#0d9488', '#b45309', '#7c3aed', '#2563eb'];
+  const PALETTE = ['#0d9488', '#b45309', '#7c3aed', '#2563eb', '#db2777', '#65a30d'];
   const colorOf = (key: string) => PALETTE[Math.max(0, studyKeys.indexOf(key)) % PALETTE.length];
   const titleOf = (key: string) => (key === OTHER ? `${nameOf(key)} (not in Qiita-miint)` : nameOf(key));
   /** A study's name without the sheet-only qualifier, for places that show it apart. */
@@ -298,7 +299,18 @@
     for (const x of looseUnknown) out.push({ kind: 'unknown', r: x.r, well: x.well, tube: x.tube, why: problemOf(x.cell) });
     for (const x of multi) out.push({ kind: 'multi', r: x.r, well: x.well, studies: (x.cell as { studies: number[] }).studies });
     for (const x of dupes) out.push({ kind: 'duplicate', r: x.r, well: x.well, other: (x.cell as { other: string }).other });
-    for (const { rack, r } of mixedRacks) if (!prep.blanksTo[rack.rackId]) out.push({ kind: 'mixed-blank', r, rackId: rack.rackId, studies: studiesOfRack(r) });
+    for (const { rack, r } of mixedRacks) if (!blankStudies(prep, model.resolved, r).length) out.push({ kind: 'mixed-blank', r, rackId: rack.rackId, studies: studiesOfRack(r) });
+    return out;
+  });
+  /** Study choices already made, kept on hand so a pick can be changed. */
+  const chosen = $derived.by<Attn[]>(() => {
+    const out: Attn[] = [];
+    for (const x of all) {
+      const res = registry.get(x.tube);
+      if (x.cell.state === 'sample' && res?.kind === 'multi' && prep.decisions[keyOf(x.r, x.well)]?.primary)
+        out.push({ kind: 'multi', r: x.r, well: x.well, studies: res.studies });
+    }
+    for (const { rack, r } of mixedRacks) if (blankStudies(prep, model.resolved, r).length) out.push({ kind: 'mixed-blank', r, rackId: rack.rackId, studies: studiesOfRack(r) });
     return out;
   });
   const ERR_PER_PAGE = 10;
@@ -369,9 +381,10 @@
   // for any other; keep what they've typed.
   $effect(() => {
     const d = demo;
+    const known = { ...Object.fromEntries([...studyInfo].map(([k, info]) => [k, studyFacts(info)])), ...d?.studyFacts };
     void prep.racks.length;
     untrack(() => {
-      if (seedFacts(prep, { plates: d?.plates, studyFacts: d?.studyFacts, run: d?.run }, last)) prefilled = true;
+      if (seedFacts(prep, { plates: d?.plates, studyFacts: known, run: d?.run }, last)) prefilled = true;
     });
   });
   const errors = $derived(model.plateErrors);
@@ -429,11 +442,19 @@
     building = true;
     buildError = '';
     try {
-      pf = await metameq.preflight({ op: 'build', texts: sheets.map((s) => s.text) });
+      const read = await metameq.preflight({ op: 'build', texts: sheets.map((s) => s.text) });
+      // Each Qiita study's handle, written in, so loading the run needs no study pick.
+      const projects = studyKeys.flatMap((k): [string, 'study_export_entity_id', string][] => {
+        const handle = studyInfo.get(k)?.handle;
+        return handle && prep.studyFacts[k]?.project_name ? [[prep.studyFacts[k].project_name, 'study_export_entity_id', handle]] : [];
+      });
+      pf = projects.length ? await metameq.preflight({ op: 'fill', data: read.blob, biosamples: [], projects, reason: 'the library prep\'s study' }) : read;
       built = true;
       saveLast();
     } catch (e) {
-      buildError = e instanceof Error ? e.message : String(e);
+      // kl-run-preflight's reason, without the Python traceback around it.
+      const msg = e instanceof Error ? e.message : String(e);
+      buildError = msg.match(/\n\w*(?:Error|Exception): ([\s\S]*)$/)?.[1] ?? msg;
     } finally {
       building = false;
     }
@@ -446,7 +467,7 @@
     URL.revokeObjectURL(a.href);
   }
   const preflightName = $derived(
-    `${prep.run.run_date.replaceAll('-', '') || 'YYYYMMDD'}_IL515fBC_806_${studyKeys.map((k) => prep.studyFacts[k]?.project_abbreviation ?? k).join('_')}.preflight.db`
+    `${prep.run.run_date.replaceAll('-', '') || 'YYYYMMDD'}_IL515fBC_806_${studyKeys.map((k, i) => prep.studyFacts[k]?.project_abbreviation || `study${i + 1}`).join('_')}.preflight.db`
   );
   const checkpointFiles = $derived(model.files);
 
@@ -776,6 +797,55 @@
     refreshDrafts();
   });
 </script>
+
+{#snippet attnRow(a: Attn)}
+  <li class="flex flex-wrap items-center gap-2 px-3 py-2">
+    {#if a.kind === 'unknown-rack'}
+      <span class="font-mono text-xs text-gray-700">{a.rackId}</span>
+      <span class="text-red-700">whole rack's study not in Qiita-miint · {a.n} tubes</span>
+      <span class="ml-auto"><Button size="xs" onclick={() => { prep.sheetOnly = { ...prep.sheetOnly, [a.rackId]: true }; prep.studyFacts[OTHER] ??= { ...(demo?.otherStudy ?? { project_name: '', project_abbreviation: '', center_project_name: '', experiment_design_description: '' }) }; }}>Sample sheet only</Button></span>
+    {:else if a.kind === 'unread'}
+      <span class="font-mono text-xs text-gray-700">{prep.racks[a.r].rackId} {a.well}</span>
+      <span class="text-red-700">no read</span>
+      <span class="ml-auto flex flex-wrap items-center gap-1">
+        <TextInput
+          size="xs"
+          mono
+          class="w-32"
+          inputmode="numeric"
+          placeholder="code on tube"
+          aria-label="Tube code at {prep.racks[a.r].rackId} {a.well}"
+          onkeydown={(e) => e.key === 'Enter' && typeTube(a.r, a.well, e.currentTarget.value)}
+          onchange={(e) => typeTube(a.r, a.well, e.currentTarget.value)}
+        />
+        <Button size="xs" onclick={() => decide(a.r, a.well, { exclude: true })}>Leave out</Button>
+      </span>
+    {:else if a.kind === 'unknown'}
+      <span class="font-mono text-xs text-gray-700">{prep.racks[a.r].rackId} {a.well}</span>
+      <span class="font-mono text-xs text-gray-500">{a.tube}</span>
+      <span class="text-red-700">{a.why}</span>
+      <span class="ml-auto flex gap-1"><Button size="xs" onclick={() => decide(a.r, a.well, { blank: true })}>Blank</Button><Button size="xs" onclick={() => decide(a.r, a.well, { exclude: true })}>Leave out</Button></span>
+    {:else if a.kind === 'multi'}
+      <span class="font-mono text-xs text-gray-700">{prep.racks[a.r].rackId} {a.well}</span>
+      {@const pick = prep.decisions[keyOf(a.r, a.well)]?.primary}
+      <span class={pick ? 'text-gray-600' : 'text-red-700'}>in {a.studies.length} studies</span>
+      <span class="ml-auto flex gap-1">{#each a.studies as sid (sid)}<Button size="xs" variant={pick === sid ? 'primary' : 'secondary'} aria-pressed={pick === sid} onclick={() => decide(a.r, a.well, { primary: sid })}><span class="size-2 rounded-full" style="background:{colorOf(String(sid))}"></span>{titleOf(String(sid))}</Button>{/each}</span>
+    {:else if a.kind === 'duplicate'}
+      <span class="font-mono text-xs text-gray-700">{prep.racks[a.r].rackId} {a.well}</span>
+      <span class="text-red-700">also at {a.other}</span>
+      <span class="ml-auto"><Button size="xs" onclick={() => decide(a.r, a.well, { exclude: true })}>Leave this one out</Button></span>
+    {:else if a.kind === 'mixed-blank'}
+      <span class="font-mono text-xs text-gray-700">{a.rackId}</span>
+      {@const set = blankStudies(prep, model.resolved, a.r).length > 0}
+      <span class={set ? 'text-gray-600' : 'text-red-700'}>mixes studies · blanks go to</span>
+      <Select class="ml-auto min-w-44" invalid={!set} aria-label="Blanks of {a.rackId} go to" bind:value={prep.blanksTo[a.rackId]}>
+        <option value={undefined} disabled>choose…</option>
+        {#each a.studies as k (k)}<option value={k}>{titleOf(k)}</option>{/each}
+        <option value={EACH}>each study's sheet</option>
+      </Select>
+    {/if}
+  </li>
+{/snippet}
 
 {#snippet legend(blanks = true)}
   <ul class="flex flex-wrap gap-x-4 gap-y-1 text-xs text-gray-600">
@@ -1140,57 +1210,20 @@
           <span class="font-medium text-red-800">{attention.length} to settle</span>
         </div>
         <ul role="list" class="divide-y divide-gray-100 text-sm">
-          {#each errView as a (a.kind + a.r + ('well' in a ? a.well : a.rackId))}
-            <li class="flex flex-wrap items-center gap-2 px-3 py-2">
-              {#if a.kind === 'unknown-rack'}
-                <span class="font-mono text-xs text-gray-700">{a.rackId}</span>
-                <span class="text-red-700">whole rack's study not in Qiita-miint · {a.n} tubes</span>
-                <span class="ml-auto"><Button size="xs" onclick={() => { prep.sheetOnly = { ...prep.sheetOnly, [a.rackId]: true }; prep.studyFacts[OTHER] ??= { ...(demo?.otherStudy ?? { project_name: '', project_abbreviation: '', center_project_name: '', experiment_design_description: '' }) }; }}>Sample sheet only</Button></span>
-              {:else if a.kind === 'unread'}
-                <span class="font-mono text-xs text-gray-700">{prep.racks[a.r].rackId} {a.well}</span>
-                <span class="text-red-700">no read</span>
-                <span class="ml-auto flex flex-wrap items-center gap-1">
-                  <TextInput
-                    size="xs"
-                    mono
-                    class="w-32"
-                    inputmode="numeric"
-                    placeholder="code on tube"
-                    aria-label="Tube code at {prep.racks[a.r].rackId} {a.well}"
-                    onkeydown={(e) => e.key === 'Enter' && typeTube(a.r, a.well, e.currentTarget.value)}
-                    onchange={(e) => typeTube(a.r, a.well, e.currentTarget.value)}
-                  />
-                  <Button size="xs" onclick={() => decide(a.r, a.well, { exclude: true })}>Leave out</Button>
-                </span>
-              {:else if a.kind === 'unknown'}
-                <span class="font-mono text-xs text-gray-700">{prep.racks[a.r].rackId} {a.well}</span>
-                <span class="font-mono text-xs text-gray-500">{a.tube}</span>
-                <span class="text-red-700">{a.why}</span>
-                <span class="ml-auto flex gap-1"><Button size="xs" onclick={() => decide(a.r, a.well, { blank: true })}>Blank</Button><Button size="xs" onclick={() => decide(a.r, a.well, { exclude: true })}>Leave out</Button></span>
-              {:else if a.kind === 'multi'}
-                <span class="font-mono text-xs text-gray-700">{prep.racks[a.r].rackId} {a.well}</span>
-                <span class="text-red-700">in {a.studies.length} studies</span>
-                <span class="ml-auto flex gap-1">{#each a.studies as sid (sid)}<Button size="xs" onclick={() => decide(a.r, a.well, { primary: sid })}>{titleOf(String(sid))}</Button>{/each}</span>
-              {:else if a.kind === 'duplicate'}
-                <span class="font-mono text-xs text-gray-700">{prep.racks[a.r].rackId} {a.well}</span>
-                <span class="text-red-700">also at {a.other}</span>
-                <span class="ml-auto"><Button size="xs" onclick={() => decide(a.r, a.well, { exclude: true })}>Leave this one out</Button></span>
-              {:else if a.kind === 'mixed-blank'}
-                <span class="font-mono text-xs text-gray-700">{a.rackId}</span>
-                <span class="text-red-700">mixes studies — blanks go to</span>
-                <Select class="ml-auto min-w-44" invalid aria-label="Blanks of {a.rackId} go to" bind:value={prep.blanksTo[a.rackId]}>
-                  <option value={undefined} disabled>choose…</option>
-                  {#each a.studies as k (k)}<option value={k}>{titleOf(k)}</option>{/each}
-                  <option value={EACH}>each study's sheet</option>
-                </Select>
-              {/if}
-            </li>
-          {/each}
+          {#each errView as a (a.kind + a.r + ('well' in a ? a.well : a.rackId))}{@render attnRow(a)}{/each}
         </ul>
         {#if errPages > 1}
           <Pager page={errPage} pages={errPages} summary="{errPage * ERR_PER_PAGE + 1}–{Math.min(attention.length, (errPage + 1) * ERR_PER_PAGE)} of {attention.length}" onpage={(p) => (errPage = p)} />
         {/if}
       </div>
+    {/if}
+    {#if chosen.length && !checking && !lookupError}
+      <details class="mt-3 rounded-md border border-gray-200" aria-label="Study choices">
+        <summary class="cursor-pointer bg-gray-50 px-3 py-2 text-sm text-gray-700">{chosen.length} study {chosen.length === 1 ? 'choice' : 'choices'} made · change</summary>
+        <ul role="list" class="divide-y divide-gray-100 border-t border-gray-200 text-sm">
+          {#each chosen as a (a.kind + a.r + ('well' in a ? a.well : a.rackId))}{@render attnRow(a)}{/each}
+        </ul>
+      </details>
     {/if}
 
     {@const structural = layoutProblems.filter((p) => !p.startsWith('Say which study'))}
@@ -1248,18 +1281,8 @@
     <div class="mt-2 grid grid-cols-1 gap-4 lg:grid-cols-2">
       {#each studyKeys as k (k)}
         <div class="rounded-lg border border-gray-200 p-3">
-          <p class="mb-2 text-sm font-medium text-gray-900"><span class="mr-2 inline-block size-3 rounded-full align-middle" style="background:{colorOf(k)}"></span>{titleOf(k)}</p>
-          {#if prep.studyFacts[k] && k !== OTHER}
-            <dl class="grid grid-cols-2 gap-x-3 gap-y-2 text-sm">
-              {#each STUDY_COLUMNS as [col, label] (col)}
-                <div>
-                  <dt class="text-xs text-gray-500">{label}</dt>
-                  <dd class="text-gray-900">{prep.studyFacts[k][col] || '—'}</dd>
-                </div>
-              {/each}
-            </dl>
-            <p class="mt-2 text-xs text-gray-400">From Qiita-miint; change it on the study.</p>
-          {:else if prep.studyFacts[k]}
+          <p class="mb-2 text-sm font-medium text-gray-900"><span class="mr-2 inline-block size-3 rounded-full align-middle" style="background:{colorOf(k)}"></span>{titleOf(k)}{#if studyInfo.get(k)}<span class="ml-2 font-mono text-xs font-normal text-gray-500">{studyInfo.get(k)?.handle}</span>{/if}</p>
+          {#if prep.studyFacts[k]}
             <div class="grid grid-cols-2 gap-2">
               {#each STUDY_COLUMNS as [col, label] (col)}
                 <label class="text-xs text-gray-600">{label}
@@ -1330,7 +1353,7 @@
           <DescItem label="Sheet type">{pf.sheet_type}</DescItem>
           <DescItem label="Samples">{pf.samples.length}</DescItem>
           <DescItem label="Wells">{Object.keys(plate384).length}, each with its own Golay barcode</DescItem>
-          <DescItem label="Projects">{pf.projects.map((p) => p.name).join(', ')}</DescItem>
+          <DescItem label="Projects">{pf.projects.map((p) => (p.export_entity_id ? `${p.name} (${p.export_entity_id})` : p.name)).join(', ')}</DescItem>
         </DescList>
         {#if pf.grain_problems?.length}
           <Alert tone="warn" title="Values that differ where they should agree" class="mt-3">
