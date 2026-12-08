@@ -11,6 +11,9 @@
 * Samples are named by tube barcode, plate and well. Plate and well need the control plane's `input_plate`, `input_well` and `prepped_well` on the pool's sample list.
 * Each pool on the run page shows its samples' and blanks' reads in a strip, with a line saying what needs a look.
 * An amplicon sample's GC is judged against the pool's own range rather than a genome-wide normal curve.
+* Added a sample page, opened from ⌘K, listing the studies a sample is in, with Add to study. A study link opens its Samples tab with the sample's row highlighted.
+* Added Link samples on a study's Samples tab: paste handles, accessions or tube IDs and link them in one go.
+* Library prep works across several studies on one run: looked-up studies get their project facts, study and blank choices can be changed, and file names use public IDs.
 
 ### Miscellaneous
 
