@@ -1,0 +1,148 @@
+// Add samples: renaming a column to a field the bulk import's report suggests. The
+// report and its near matches are the server's; here a fake import answers them from a
+// fixed catalog, and the page only applies the pick to the names it sends.
+
+import { expect, type Page } from '@playwright/test';
+import type { Fail, FakeApi } from '../api';
+import { stubStudy } from '../data/studies';
+import { biosampleField, bulkImported, globalField } from '../data/workflows';
+import { test } from '../fixtures';
+
+// The head of scripts/seed_messy_studies.py's messy-headers sheet, its id column named
+// sample_name so the uploader can key the rows.
+const MESSY = [
+  'sample_name\tSample Type\tHost\tCollection Date\tLat.\tLong.\tWeight (kg)\tTemp °C\tUnnamed: 8\tsex\tGender\tNotes',
+  'JUNK-01\tstool\thuman\t1/1/2024\t32.701\t-117.101\t53\t-70\t\tF\tfemale\tredo extraction',
+  'JUNK-02\tstool\tHomo sapiens\t1/2/2024\t32.702\t-117.102\t75\t-79\t\tF\tfemale\t',
+  'JUNK-03\tStool\thuman\t2024-01-03\t32.703\t-117.103\t160 lbs\t-77\t\tM\tfemale\t'
+].join('\n');
+
+type NearMatch = { name: string; source: 'global' | 'study'; name_kind: 'display_name' | 'internal_name' };
+type Body = { columns: string[]; approval_code?: string; rows: { metadata: Record<string, string> }[] };
+
+// The fields the fake study answers to, and the names it offers as near matches.
+const FIELDS = new Set(['sample type', 'collection date', 'sex']);
+const CATALOG: NearMatch[] = [
+  { name: 'sample type', source: 'global', name_kind: 'display_name' },
+  { name: 'sample_type', source: 'global', name_kind: 'internal_name' },
+  { name: 'collection date', source: 'global', name_kind: 'display_name' },
+  { name: 'sex', source: 'study', name_kind: 'display_name' }
+];
+const fold = (s: string) => s.replace(/_/g, ' ').toLowerCase().split(/\s+/).filter(Boolean).join(' ');
+
+/** The import's report on `body`, with a code naming it. */
+function preview(body: Body) {
+  const filled = body.columns.filter((c) => body.rows.some((r) => r.metadata[c]));
+  const report = {
+    global_field_columns: [],
+    study_field_columns: filled.filter((c) => FIELDS.has(c)).map((column) => ({ column, data_type: 'text', linked_global_internal_name: null })),
+    new_study_local_field_columns: filled
+      .filter((c) => !FIELDS.has(c) && c !== 'matrix_tube_id')
+      .map((column) => ({ column, near_matches: CATALOG.filter((m) => fold(m.name) === fold(column)) })),
+    blank_cells: [],
+    blank_attribute_cells: [],
+    empty_columns: body.columns.filter((c) => !filled.includes(c)),
+    new_owner_biosample_id_field: null
+  };
+  return { message: 'Review the report.', approval_code: JSON.stringify(report.study_field_columns.map((c) => c.column)), report };
+}
+
+/** A fake import: a report until its code comes back, then the samples. `fail` answers
+ *  the nth request instead. */
+function fakeImport(api: FakeApi, fail: Record<number, Fail> = {}) {
+  const sent: Body[] = [];
+  api.on('post', '/api/v1/study/{study_idx}/biosample/bulk', (ctx) => {
+    const body = ctx.body as Body;
+    sent.push(body);
+    if (fail[sent.length]) return fail[sent.length];
+    const p = preview(body);
+    return body.approval_code === p.approval_code ? bulkImported(10, body.rows.length) : { status: 409, detail: p };
+  });
+  return sent;
+}
+
+async function open(page: Page, api: FakeApi, sheet = MESSY) {
+  await page.context().route('**/cdn.jsdelivr.net/pyodide/**', (r) => r.abort());
+  stubStudy(api);
+  api.reply('get', '/api/v1/study/{study_idx}/biosample-field', [biosampleField()]);
+  api.reply('get', '/api/v1/biosample-global-field', [globalField()]);
+  await page.goto('/studies/QS7');
+  await page.getByRole('button', { name: 'Add samples' }).click();
+  const dialog = page.getByRole('dialog', { name: 'Add samples' });
+  await dialog.locator('input[type=file]').first().setInputFiles({ name: 'messy-headers.tsv', mimeType: 'text/tab-separated-values', buffer: Buffer.from(sheet) });
+  return dialog;
+}
+
+const upload = (page: Page) => page.getByRole('dialog').getByRole('button', { name: /^((Approve and )?[Uu]pload \d+ samples?|Uploading…|Checking…)$/ });
+
+test('a column like no field is listed as new, with nothing to rename it to', async ({ page, api }) => {
+  fakeImport(api);
+  const dialog = await open(page, api, 'sample_name\tHost\tNotes\nA.1\thuman\tok\nA.2\tmouse\t');
+  await upload(page).click();
+  await expect(dialog.getByText('New text field Host')).toBeVisible();
+  await expect(dialog.getByText('New text field Notes')).toBeVisible();
+  await expect(dialog.getByText('Use an existing field instead of a new one?')).toHaveCount(0);
+  await expect(dialog.getByRole('button', { name: /^Use / })).toHaveCount(0);
+});
+
+test('a near match renames the column, refreshes the report, and is undone', async ({ page, api }) => {
+  const sent = fakeImport(api);
+  const dialog = await open(page, api);
+  await upload(page).click();
+  await expect(dialog.getByText('Use an existing field instead of a new one?')).toBeVisible();
+  // A global's internal name would still name no field, so only display names are offered.
+  await expect(dialog.getByRole('button', { name: 'Use sample type' })).toBeVisible();
+  await expect(dialog.getByRole('button', { name: 'Use sample_type' })).toHaveCount(0);
+  await expect(dialog.getByRole('button', { name: 'Use collection date' })).toBeVisible();
+  await expect(dialog.getByText('New text field Host')).toBeVisible();
+
+  await dialog.getByRole('button', { name: 'Use sample type' }).click();
+  await expect(dialog.getByText('Renamed Sample Type → sample type')).toBeVisible();
+  await expect(dialog.getByRole('button', { name: 'Use sample type' })).toHaveCount(0);
+  await expect(dialog.getByRole('columnheader', { name: /sample type \(was Sample Type\)/ })).toBeVisible();
+  expect(sent).toHaveLength(2);
+  expect(sent[1].approval_code).toBeUndefined();
+  expect(sent[1].columns).toContain('sample type');
+  expect(sent[1].columns).not.toContain('Sample Type');
+  expect(sent[1].rows[0].metadata['sample type']).toBe('stool');
+
+  await dialog.getByRole('button', { name: 'Undo' }).click();
+  await expect(dialog.getByRole('button', { name: 'Use sample type' })).toBeVisible();
+  await expect(dialog.getByText(/^Renamed/)).toHaveCount(0);
+  expect(sent[2].columns).toContain('Sample Type');
+
+  await dialog.getByRole('button', { name: 'Use sample type' }).click();
+  await dialog.getByRole('button', { name: 'Use collection date' }).click();
+  await expect(dialog.getByText('Renamed Collection Date → collection date')).toBeVisible();
+  await expect(dialog.getByText('Use an existing field instead of a new one?')).toHaveCount(0);
+  await upload(page).click();
+  await expect(dialog.getByText('✓ Created 3 biosamples (QB10–QB12).')).toBeVisible();
+  const approved = sent.at(-1)!;
+  expect(approved.approval_code).toBe(JSON.stringify(['sample type', 'collection date', 'sex']));
+  expect(Object.keys(approved.rows[0].metadata)).toEqual(expect.arrayContaining(['sample type', 'collection date']));
+});
+
+test('a rename to a name another column has is refused, and nothing is sent', async ({ page, api }) => {
+  const sent = fakeImport(api);
+  // A lab sheet with both spellings: `Sex` is new and like the study's `sex`.
+  const dialog = await open(page, api, MESSY.replace('\tGender\t', '\tSex\t'));
+  await upload(page).click();
+  await dialog.getByRole('button', { name: 'Use sex' }).click();
+  await expect(dialog.getByText('Another column is already sex')).toBeVisible();
+  await expect(dialog.getByText(/^Renamed/)).toHaveCount(0);
+  expect(sent).toHaveLength(1);
+});
+
+test('a refresh the server fails says so, and the rename can still be undone', async ({ page, api }) => {
+  const sent = fakeImport(api, { 2: { status: 500, detail: 'Internal Server Error' } });
+  const dialog = await open(page, api);
+  await upload(page).click();
+  await dialog.getByRole('button', { name: 'Use sample type' }).click();
+  await expect(dialog.getByText("Couldn't refresh the report: HTTP 500 — Internal Server Error")).toBeVisible();
+  await expect(dialog.getByText('Check before uploading', { exact: false })).toHaveCount(0);
+  await expect(upload(page)).toHaveText('Upload 3 samples');
+  await dialog.getByRole('button', { name: 'Undo' }).click();
+  await expect(dialog.getByRole('button', { name: 'Use sample type' })).toBeVisible();
+  await expect(dialog.getByText("Couldn't refresh the report", { exact: false })).toHaveCount(0);
+  expect(sent).toHaveLength(3);
+});

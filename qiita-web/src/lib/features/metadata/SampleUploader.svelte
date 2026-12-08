@@ -14,6 +14,7 @@
   import MetadataSheet from './MetadataSheet.svelte';
   import type { Column } from './samples';
   import { repeatedNames } from './sheetChecks';
+  import { offers, sentAs, withRename, type Rename } from './rename';
   import { alreadyStored, readSheet } from './upload';
   import { studyMetadata } from '$lib/studyMetadata.svelte';
   import { cellOf, columnsOf, SAMPLE_NAME, type Changes, type Sheet } from './validate';
@@ -42,6 +43,9 @@
   let parseMsg = $state('');
   let picker = $state<HTMLInputElement>();
   let changes = $state<Changes>(new Map());
+  // Columns sent under another name, picked from the report's suggestions; undone last first.
+  let renames = $state<Rename[]>([]);
+  let renameMsg = $state('');
 
   // Rows are identified by `sample_name`: the column metameq keys every row by.
   const idCol = $derived(headers.indexOf(SAMPLE_NAME));
@@ -55,7 +59,10 @@
     rows: cells.map((row) => Object.fromEntries(headers.map((h, i) => [h, row[i] ?? ''])))
   });
   const columns = $derived<Column[]>(
-    sheet.columns.map((key) => ({ key, label: key === tubeColumn ? `${key} · tube` : key, scope: 'local' }))
+    sheet.columns.map((key) => {
+      const name = sentAs(renames, key);
+      return { key, label: key === tubeColumn ? `${key} · tube` : name === key ? key : `${name} (was ${key})`, scope: 'local' };
+    })
   );
 
   // The study field the owner's sample ids are stored in. The importer counts an
@@ -84,6 +91,8 @@
     loaded = true;
     cells = read.cells;
     changes = new Map();
+    renames = [];
+    renameMsg = '';
     parseMsg = '';
   }
 
@@ -95,12 +104,17 @@
     parse(await f.text());
   }
 
-  // Every column as the sheet now reads it, fixes and edits applied, with those metameq added.
+  // Every column as the sheet now reads it, fixes and edits applied, with those metameq
+  // added: `key` in the sheet, `name` as sent.
   const effective = $derived(
-    columnsOf(sheet, changes).map((name) => ({ name, values: sheet.names.map((_, r) => cellOf(sheet, changes, r, name)) }))
+    columnsOf(sheet, changes).map((key) => ({
+      key,
+      name: sentAs(renames, key),
+      values: sheet.names.map((_, r) => cellOf(sheet, changes, r, key))
+    }))
   );
   // A column that names no field becomes a study text field once the report is approved.
-  const metadataColumns = $derived(effective.filter((c) => c.name !== tubeColumn));
+  const metadataColumns = $derived(effective.filter((c) => c.key !== tubeColumn));
 
   // --- submit ---
   let submitting = $state(false);
@@ -131,7 +145,7 @@
   const sentColumns = $derived([...metadataColumns.map((c) => c.name), ...(tubeColumn ? ['matrix_tube_id'] : [])]);
 
   function samples(): BiosampleRow[] {
-    const tube = effective.find((c) => c.name === tubeColumn);
+    const tube = effective.find((c) => c.key === tubeColumn);
     return toSend.map((r) => ({
       owner_idx: ownerIdx ?? 0,
       owner_biosample_id_field_name: idFieldName.trim(),
@@ -153,18 +167,27 @@
     preview = null;
   });
 
-  async function upload() {
+  // `approve` sends the report's code; without it the import only reports. A refresh
+  // follows a rename of a filled column, which the report always lists, so the import
+  // answers with a report and creates nothing.
+  let refreshing = $state(false);
+  let refreshFailed = $state(false);
+  async function upload(approve = true) {
     submitting = true;
+    refreshing = !approve;
     result = null;
     submitErr = '';
-    const r = await api.bulkImportBiosamples(studyIdx, samples(), sentColumns, preview?.approval_code);
+    refreshFailed = false;
+    const r = await api.bulkImportBiosamples(studyIdx, samples(), sentColumns, approve ? preview?.approval_code : undefined);
     submitting = false;
+    refreshing = false;
     if ('preview' in r) {
       // A stale code is answered with the current report and a new code.
       preview = r.preview;
       return;
     }
     preview = null;
+    refreshFailed = !approve && !r.ok;
     submitConflict = !r.ok && r.status === 409;
     if (r.ok) {
       result = r.data;
@@ -173,12 +196,34 @@
       headers = [];
       cells = [];
       changes = new Map();
+      renames = [];
       loaded = false;
       fileName = '';
     } else {
       submitErr = errorText(r);
     }
   }
+
+  function rename(from: string, to: string) {
+    const next = withRename(renames, [SAMPLE_NAME, ...sentColumns], from, to);
+    renameMsg = 'refused' in next ? next.refused : '';
+    if ('refused' in next) return;
+    renames = next;
+    upload(false);
+  }
+  function undoRename() {
+    renames = renames.slice(0, -1);
+    renameMsg = '';
+    upload(false);
+  }
+  // New columns the report says resemble an existing field: the renames to offer first.
+  const renameable = $derived(
+    (preview?.report.new_study_local_field_columns ?? []).flatMap((c) => {
+      const names = offers(c.near_matches);
+      return names.length ? [{ column: c.column, names }] : [];
+    })
+  );
+  const lastRename = $derived(renames.at(-1));
 </script>
 
 <div class="flex h-full flex-col">
@@ -229,23 +274,52 @@
       <Button
         variant="primary"
         class="ml-auto"
-        onclick={upload}
+        onclick={() => upload()}
         disabled={!ready}
         title={repeated ? 'Each sample needs its own name: see the rows listed below' : undefined}
-        >{submitting ? 'Uploading…' : `${preview ? 'Approve and upload' : 'Upload'} ${toSend.length} sample${toSend.length === 1 ? '' : 's'}`}</Button
+        >{refreshing
+          ? 'Checking…'
+          : submitting
+            ? 'Uploading…'
+            : `${preview ? 'Approve and upload' : 'Upload'} ${toSend.length} sample${toSend.length === 1 ? '' : 's'}`}</Button
       >
     </div>
+    {#if renameable.length || lastRename || renameMsg}
+      <Alert tone="warn" variant="banner">
+        <div class="w-full space-y-1.5">
+          {#if renameable.length}
+            <p class="font-medium">Use an existing field instead of a new one?</p>
+            <ul class="space-y-1">
+              {#each renameable as c (c.column)}
+                <li class="flex flex-wrap items-center gap-1.5">
+                  <code>{c.column}</code> →
+                  {#each c.names as name (name)}
+                    <Button size="xs" variant="outline" disabled={submitting} onclick={() => rename(c.column, name)}>Use <code>{name}</code></Button>
+                  {/each}
+                </li>
+              {/each}
+            </ul>
+          {/if}
+          {#if renameMsg}<p class="text-red-700">{renameMsg}</p>{/if}
+          {#if lastRename}
+            <p class="text-xs">
+              Renamed <code>{lastRename.from}</code> → <code>{lastRename.to}</code>
+              <TextLink onclick={undoRename} disabled={submitting}>Undo</TextLink>
+            </p>
+          {/if}
+        </div>
+      </Alert>
+    {/if}
     {#if preview}
       {@const r = preview.report}
       {@const blanks = [...r.blank_cells, ...r.blank_attribute_cells]}
+      {@const offered = new Set(renameable.map((c) => c.column))}
       <Alert tone="info" variant="banner">
         <span class="font-medium">Check before uploading. Nothing is created until you approve.</span>
         <ul class="mt-1 list-disc space-y-0.5 pl-5 text-xs">
           {#if r.new_owner_biosample_id_field}<li>New sample id field: <code>{r.new_owner_biosample_id_field.column}</code></li>{/if}
-          {#each r.new_study_local_field_columns as f (f.column)}
-            <li>
-              New text field <code>{f.column}</code>{#if f.near_matches.length}, like {f.near_matches.map((m) => m.name).join(', ')}{/if}
-            </li>
+          {#each r.new_study_local_field_columns.filter((f) => !offered.has(f.column)) as f (f.column)}
+            <li>New text field <code>{f.column}</code></li>
           {/each}
           {#if r.empty_columns.length}<li>Blank in every row, skipped: {r.empty_columns.join(', ')}</li>{/if}
           {#if blanks.length}
@@ -255,7 +329,9 @@
         </ul>
       </Alert>
     {/if}
-    {#if submitErr}
+    {#if submitErr && refreshFailed}
+      <Alert tone="error" variant="banner">Couldn't refresh the report: {submitErr}</Alert>
+    {:else if submitErr}
       <Alert tone="error" variant="banner">
         {submitErr}
         <span class="text-xs text-red-600/80"
