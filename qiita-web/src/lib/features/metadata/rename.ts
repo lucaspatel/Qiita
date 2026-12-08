@@ -3,7 +3,7 @@
 
 import type { BulkImportPreview } from '$lib/api';
 
-/** One rename, from the name a column is sent under to the name it is sent under next. */
+/** One rename: a column's sent name before and after it. */
 export type Rename = { from: string; to: string };
 type NearMatch = BulkImportPreview['report']['new_study_local_field_columns'][number]['near_matches'][number];
 
@@ -13,12 +13,12 @@ export function sentAs(renames: Rename[], column: string): string {
 }
 
 /** Why `from` can't be sent as `to`, or null when it can. `names` is every name the
- *  upload sends now; the server reads two of one name as one column, so names are
- *  compared exactly, and a case-only rename does not collide with itself. */
+ *  upload sends now. The import keys columns by exact name, so names are compared
+ *  exactly, and a case-only rename does not collide with itself. */
 export function refusal(names: string[], from: string, to: string): string | null {
   if (!names.includes(from)) return `No column ${from}`;
-  if (to === from) return `${from} already has that name`;
-  if (names.includes(to)) return `Another column is already ${to}`;
+  if (to === from) return `${from} is already named ${to}`;
+  if (names.includes(to)) return `Another column is already named ${to}`;
   return null;
 }
 

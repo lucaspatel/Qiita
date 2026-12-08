@@ -95,6 +95,8 @@ test('a near match renames the column, refreshes the report, and is undone', asy
   await expect(dialog.getByRole('button', { name: 'Use sample_type' })).toHaveCount(0);
   await expect(dialog.getByRole('button', { name: 'Use collection date' })).toBeVisible();
   await expect(dialog.getByText('New text field Host')).toBeVisible();
+  // Approving without the rename still creates it, so the report still names it.
+  await expect(dialog.getByText('New text field Sample Type')).toBeVisible();
 
   await dialog.getByRole('button', { name: 'Use sample type' }).click();
   await expect(dialog.getByText('Renamed Sample Type → sample type')).toBeVisible();
@@ -128,7 +130,7 @@ test('a rename to a name another column has is refused, and nothing is sent', as
   const dialog = await open(page, api, MESSY.replace('\tGender\t', '\tSex\t'));
   await upload(page).click();
   await dialog.getByRole('button', { name: 'Use sex' }).click();
-  await expect(dialog.getByText('Another column is already sex')).toBeVisible();
+  await expect(dialog.getByText('Another column is already named sex')).toBeVisible();
   await expect(dialog.getByText(/^Renamed/)).toHaveCount(0);
   expect(sent).toHaveLength(1);
 });

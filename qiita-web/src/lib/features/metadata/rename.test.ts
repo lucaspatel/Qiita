@@ -12,13 +12,13 @@ describe('withRename', () => {
   });
 
   it('refuses a name another column already has, exactly', () => {
-    expect(withRename([], NAMES, 'Sex', 'sex')).toEqual({ refused: 'Another column is already sex' });
-    expect(withRename([], NAMES, 'Host', 'sample_name')).toEqual({ refused: 'Another column is already sample_name' });
+    expect(withRename([], NAMES, 'Sex', 'sex')).toEqual({ refused: 'Another column is already named sex' });
+    expect(withRename([], NAMES, 'Host', 'sample_name')).toEqual({ refused: 'Another column is already named sample_name' });
   });
 
   it('allows a case-only rename: a column does not collide with itself', () => {
     expect(withRename([], ['sample_name', 'PH'], 'PH', 'ph')).toEqual([{ from: 'PH', to: 'ph' }]);
-    expect(refusal(['PH'], 'PH', 'PH')).toBe('PH already has that name');
+    expect(refusal(['PH'], 'PH', 'PH')).toBe('PH is already named PH');
   });
 
   it('reads two names that differ only in case as two columns, as the import does', () => {

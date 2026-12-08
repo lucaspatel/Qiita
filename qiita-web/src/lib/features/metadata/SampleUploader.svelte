@@ -113,7 +113,6 @@
       values: sheet.names.map((_, r) => cellOf(sheet, changes, r, key))
     }))
   );
-  // A column that names no field becomes a study text field once the report is approved.
   const metadataColumns = $derived(effective.filter((c) => c.key !== tubeColumn));
 
   // --- submit ---
@@ -143,6 +142,9 @@
   // Every column the rows may carry, in sheet order: the server reads a listed column
   // that no row carries as blank in every row.
   const sentColumns = $derived([...metadataColumns.map((c) => c.name), ...(tubeColumn ? ['matrix_tube_id'] : [])]);
+  // A rename is checked when made; a column a later fix adds can still take its name, and
+  // two columns of one name would be sent as one.
+  const clash = $derived(sentColumns.find((n, i) => sentColumns.indexOf(n) !== i) ?? null);
 
   function samples(): BiosampleRow[] {
     const tube = effective.find((c) => c.key === tubeColumn);
@@ -157,10 +159,11 @@
 
   // Two rows of one name would be one sample twice: the sheet's findings name them.
   const repeated = $derived(repeatedNames(sheet.names, SAMPLE_NAME).length > 0);
-  const ready = $derived(!!ownerIdx && idCol >= 0 && storedRead && toSend.length > 0 && !repeated && !submitting);
+  const ready = $derived(!!ownerIdx && idCol >= 0 && storedRead && toSend.length > 0 && !repeated && !clash && !submitting);
 
   // The server's report on how the upload would use each column, until it is approved
-  // (the upload sent again with its code). Any change to what would be sent drops it.
+  // (the upload sent again with its code). An edit drops it; a rename replaces it by
+  // asking again.
   let preview = $state<BulkImportPreview | null>(null);
   $effect(() => {
     void [sheet, changes, idFieldName];
@@ -172,8 +175,16 @@
   // answers with a report and creates nothing.
   let refreshing = $state(false);
   let refreshFailed = $state(false);
+  // Each request's number: an answer to one the sheet has since moved past is dropped.
+  let sent = 0;
+  $effect(() => {
+    void [sheet, changes, idFieldName];
+    sent++;
+  });
   async function upload(approve = true) {
+    const mine = ++sent;
     submitting = true;
+    renameMsg = '';
     refreshing = !approve;
     result = null;
     submitErr = '';
@@ -181,6 +192,7 @@
     const r = await api.bulkImportBiosamples(studyIdx, samples(), sentColumns, approve ? preview?.approval_code : undefined);
     submitting = false;
     refreshing = false;
+    if (mine !== sent) return;
     if ('preview' in r) {
       // A stale code is answered with the current report and a new code.
       preview = r.preview;
@@ -205,9 +217,11 @@
   }
 
   function rename(from: string, to: string) {
-    const next = withRename(renames, [SAMPLE_NAME, ...sentColumns], from, to);
-    renameMsg = 'refused' in next ? next.refused : '';
-    if ('refused' in next) return;
+    const next = withRename(renames, [SAMPLE_NAME, idFieldName.trim(), ...sentColumns], from, to);
+    if ('refused' in next) {
+      renameMsg = next.refused;
+      return;
+    }
     renames = next;
     upload(false);
   }
@@ -284,7 +298,7 @@
             : `${preview ? 'Approve and upload' : 'Upload'} ${toSend.length} sample${toSend.length === 1 ? '' : 's'}`}</Button
       >
     </div>
-    {#if renameable.length || lastRename || renameMsg}
+    {#if renameable.length || lastRename || renameMsg || clash}
       <Alert tone="warn" variant="banner">
         <div class="w-full space-y-1.5">
           {#if renameable.length}
@@ -301,6 +315,7 @@
             </ul>
           {/if}
           {#if renameMsg}<p class="text-red-700">{renameMsg}</p>{/if}
+          {#if clash}<p class="text-red-700">Two columns are named {clash}: undo a rename.</p>{/if}
           {#if lastRename}
             <p class="text-xs">
               Renamed <code>{lastRename.from}</code> → <code>{lastRename.to}</code>
@@ -313,12 +328,11 @@
     {#if preview}
       {@const r = preview.report}
       {@const blanks = [...r.blank_cells, ...r.blank_attribute_cells]}
-      {@const offered = new Set(renameable.map((c) => c.column))}
       <Alert tone="info" variant="banner">
         <span class="font-medium">Check before uploading. Nothing is created until you approve.</span>
         <ul class="mt-1 list-disc space-y-0.5 pl-5 text-xs">
           {#if r.new_owner_biosample_id_field}<li>New sample id field: <code>{r.new_owner_biosample_id_field.column}</code></li>{/if}
-          {#each r.new_study_local_field_columns.filter((f) => !offered.has(f.column)) as f (f.column)}
+          {#each r.new_study_local_field_columns as f (f.column)}
             <li>New text field <code>{f.column}</code></li>
           {/each}
           {#if r.empty_columns.length}<li>Blank in every row, skipped: {r.empty_columns.join(', ')}</li>{/if}
