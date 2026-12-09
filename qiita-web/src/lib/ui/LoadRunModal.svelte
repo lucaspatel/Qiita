@@ -771,7 +771,7 @@
                 {/if}
               {:else}
                 <li class="text-amber-800">
-                  Registration stopped before the reads were loaded. Drop the prepared pre-flight below and Load to finish.
+                  Registration stopped before the reads were loaded. Drop the pre-flight from “Download prepared pre-flight” below and Load to finish; the original sheet would make its controls’ biosamples again.
                 </li>
               {/each}
             </ul>
@@ -877,9 +877,11 @@
             </div>
           {:else if prep.state === 'busy'}<Spinner label="Preparing the samples…" />
           {:else if prep.state === 'error'}
-            <Alert tone="error">{prep.message}
-              {#snippet actions()}{#if prep.state === 'error' && prep.retry}<Button size="xs" onclick={prepare}>Try again</Button>{/if}{/snippet}
-            </Alert>
+            {#if prep.retry}
+              <Alert tone="error">{prep.message}
+                {#snippet actions()}<Button size="xs" onclick={prepare}>Try again</Button>{/snippet}
+              </Alert>
+            {:else}<Alert tone="error">{prep.message}</Alert>{/if}
           {:else if prep.state === 'refused'}
             <Alert tone="error">{plural(prep.problems.length, 'problem')}; nothing was changed. Fix the sheet and drop it again.</Alert>
             <div class="-mx-4 border-y border-gray-200">

@@ -60,10 +60,12 @@ describe('presubmitFailure', () => {
     expect(presubmitFailure({ status: 409, detail: 'tube 0363 is taken.' }).message).toBe('Qiita refused: tube 0363 is taken.');
     expect(presubmitFailure({ status: 500, detail: 'boom' })).toEqual({ message: 'Qiita failed: boom.', retry: false });
   });
-  it('says a timed-out request may have been written, and offers no retry', () => {
-    const f = presubmitFailure({ status: 0, detail: 'request timed out after 120s — backend unreachable?' });
-    expect(f.retry).toBe(false);
-    expect(f.message).toMatch(/may have prepared the sheet anyway/);
+  it('says a request whose answer never arrived may have been written, and offers no retry', () => {
+    for (const detail of ['request timed out after 120s — backend unreachable?', 'network error: TypeError: Failed to fetch']) {
+      const f = presubmitFailure({ status: 0, detail });
+      expect(f.retry).toBe(false);
+      expect(f.message).toBe(`Qiita’s answer didn’t arrive (${detail}), so it may have prepared the sheet anyway. Preparing it again could make its controls’ biosamples twice: ask a Qiita admin first.`);
+    }
   });
 });
 

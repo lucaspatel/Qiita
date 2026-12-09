@@ -57,12 +57,13 @@ export function presubmitItems(
 /** What to say when presubmit fails other than by listing problems, and whether trying
  *  again is safe: presubmit makes an unnamed control's biosample anew each time it
  *  runs, so only an answer that says nothing was written (a 503 deadlock or lock
- *  timeout) may be retried. A request that timed out may have been written. */
+ *  timeout) may be retried. A request whose answer never arrived (status 0: a timeout or
+ *  a dropped connection) may have been written. */
 export function presubmitFailure(res: { status: number; detail: string }): { message: string; retry: boolean } {
   const d = /[.!?]$/.test(res.detail) ? res.detail : `${res.detail}.`;
   if (res.status === 0)
     return {
-      message: 'Qiita didn’t answer in time, so it may have prepared the sheet anyway. Preparing it again could make its controls’ biosamples twice: ask a Qiita admin first.',
+      message: `Qiita’s answer didn’t arrive (${res.detail}), so it may have prepared the sheet anyway. Preparing it again could make its controls’ biosamples twice: ask a Qiita admin first.`,
       retry: false
     };
   if (res.status === 503) return { message: `Qiita was busy and changed nothing (${res.detail}). Try again.`, retry: true };
