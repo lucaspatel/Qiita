@@ -501,7 +501,7 @@ test('an extraction blank named by nothing gets a biosample, a retired one is wa
   await expect(dialog.getByLabel('Study for IBD_15663')).toHaveValue(String(IBD), { timeout: 150_000 });
   await dialog.getByRole('button', { name: 'Prepare samples' }).click();
   await expect(dialog.getByText('✓ Prepared: biosamples made for BLANK.IBD.5.A3.')).toBeVisible({ timeout: 60_000 });
-  await expect(dialog.getByText('BLANK.IBD.5.A1: biosample 364353076 is retired, so it is not linked to the study')).toBeVisible();
+  await expect(dialog.getByText("BLANK.IBD.5.A1: the biosample with matrix_tube_id '364353076' is retired, so it is not linked to the study with export_entity_id 'QS'")).toBeVisible();
   expect(sent).toHaveLength(1);
   // The roster is read from the file presubmit returned: the new blank by its new QB.
   await expect(dialog.getByText('✓ 3 samples found in')).toBeVisible();
@@ -649,7 +649,7 @@ test('a sheet presubmit refuses lists every problem, writes nothing, and nothing
   await dialog.getByRole('button', { name: 'Prepare samples' }).click();
   await expect(dialog.getByText('2 problems; nothing was changed. Fix the sheet and drop it again.')).toBeVisible({ timeout: 60_000 });
   for (const name of ['sample.1', 'sample.2'])
-    await expect(dialog.getByRole('row').filter({ hasText: name })).toContainText('no biosample in the study has that sample_name');
+    await expect(dialog.getByRole('row').filter({ hasText: name })).toContainText(`no biosample in the study with export_entity_id 'QS' has sample_name '${name}'`);
   await dialog.getByLabel('Run ID').fill(RUN_ID);
   await expect(dialog.getByText(/To load: fix the samples\./)).toBeVisible();
   await expect(dialog.getByRole('button', { name: /^Load/ })).toBeDisabled();
@@ -667,9 +667,23 @@ for (const [why, status, detail, said] of [
     const dialog = await dropped(page);
     await dialog.getByRole('button', { name: 'Prepare samples' }).click();
     await expect(dialog.getByText(said, { exact: true })).toBeVisible({ timeout: 60_000 });
+    await expect(dialog.getByRole('button', { name: 'Try again' })).toHaveCount(0); // retrying can't fix it
     await dialog.getByLabel('Run ID').fill(RUN_ID);
     await expect(dialog.getByRole('button', { name: /^Load/ })).toBeDisabled();
   });
+
+test('a busy Qiita changed nothing: Try again prepares the sheet', async ({ page, api }) => {
+  stubStudy(api);
+  let busy = true;
+  api.on('post', '/api/v1/biosample/presubmit-preflight', async ({ body }) =>
+    busy ? ((busy = false), { status: 503, detail: 'deadlock detected' }) : presubmit(body, { byName: { 'sample.1': 'QB1', 'sample.2': 'QB2' } })
+  );
+  const dialog = await dropped(page);
+  await dialog.getByRole('button', { name: 'Prepare samples' }).click();
+  await expect(dialog.getByText('Qiita was busy and changed nothing (deadlock detected). Try again.')).toBeVisible({ timeout: 60_000 });
+  await dialog.getByRole('button', { name: 'Try again' }).click();
+  await expect(dialog.getByText('✓ Prepared: 2 samples found by name.')).toBeVisible({ timeout: 60_000 });
+});
 
 test('the same sheet dropped again is not presubmitted twice', async ({ page, api }) => {
   const { dialog } = await prepared(page, api);

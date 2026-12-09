@@ -313,6 +313,11 @@ export async function rowsOf(bytes: Buffer, sql: string): Promise<Record<string,
 
 // --- presubmit ---
 
+/** How the server names the study a project resolved to, and a biosample by an identifier
+ *  (`roster_resolution.py`'s `the <noun> with <key> '<value>'`). */
+const STUDY_DESCRIPTION = "the study with export_entity_id 'QS'";
+const idKind = (id: string) => `${/^QB/.test(id) ? 'export_entity_id' : /^SAM/.test(id) ? 'biosample_accession' : 'matrix_tube_id'} '${id}'`;
+
 export type PresubmitOpts = {
   /** The legacy sample_name lookup's answers: sample name -> its biosample's QB. */
   byName?: Record<string, string>;
@@ -349,13 +354,13 @@ export async function presubmit(
       const named = name === null ? '' : `sample_name '${name}': `;
       if (dnu) warnings.push({ item_id, message: `${named}is flagged do-not-use, so presubmit leaves it out` });
       else if (type !== 'standard' && id && name && retired.includes(name))
-        warnings.push({ item_id, message: `${named}biosample ${id} is retired, so it is not linked to the study` });
+        warnings.push({ item_id, message: `${named}the biosample with ${idKind(id)} is retired, so it is not linked to ${STUDY_DESCRIPTION}` });
       else if (type !== 'standard' && !id) writes.push([`QBnew${++made}`, idx]);
       else if (!id && check_legacy_sample_name && name && byName[name]) writes.push([byName[name], idx]);
       else if (!id)
         problems.push({
           item_id,
-          message: `${named}${check_legacy_sample_name ? 'no biosample in the study has that sample_name' : 'has no biosample identifier, and the legacy sample_name lookup is off'}`
+          message: `${named}${check_legacy_sample_name ? `no biosample in ${STUDY_DESCRIPTION} has sample_name '${name}'` : 'has no biosample identifier, and the legacy sample_name lookup is off'}`
         });
     }
     if (problems.length) return { status: 422, detail: { message: `${problems.length} items have problems`, problems } };

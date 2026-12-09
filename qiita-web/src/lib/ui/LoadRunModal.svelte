@@ -44,6 +44,7 @@
     poolLabel,
     poolOutcomes,
     poolVerdict,
+    presubmitFailure,
     presubmitItems,
     presubmitted,
     runFolderErrorText,
@@ -167,7 +168,7 @@
     | { state: 'idle' | 'busy' }
     | { state: 'ok'; created: string[]; named: number; warnings: Named[] }
     | { state: 'refused'; problems: Named[] }
-    | { state: 'error'; message: string };
+    | { state: 'error'; message: string; retry: boolean };
   let prep = $state.raw<Prep>({ state: 'idle' });
 
   /** Write each picked study into the sheet (the browser's `convert-legacy`), presubmit
@@ -188,11 +189,10 @@
       const key = `${fileSha} ${JSON.stringify(picks)}`;
       const res = presubmits.get(key) ?? (await api.presubmitPreflight(base64(sent.blob), b.converted));
       if (!res.ok) {
-        const said = 'refused' in res ? '' : /[.!?]$/.test(res.detail) ? res.detail : `${res.detail}.`;
         prep =
           'refused' in res
             ? { state: 'refused', problems: presubmitItems(res.refused.problems, sent.inputs, sent.projects) }
-            : { state: 'error', message: res.status >= 400 ? `Qiita refused: ${said}` : `The samples can’t be prepared: ${said} Try again.` };
+            : { state: 'error', ...presubmitFailure(res) };
         return;
       }
       presubmits.set(key, res);
@@ -200,7 +200,8 @@
       read = back;
       prep = { state: 'ok', ...presubmitted(sent.inputs, back.inputs), warnings: presubmitItems(res.data.warnings, sent.inputs, sent.projects) };
     } catch (e) {
-      prep = { state: 'error', message: `The sheet can’t be prepared: ${e instanceof Error ? e.message : String(e)}` };
+      // Before presubmit answered, nothing was written; after, its answer is kept above.
+      prep = { state: 'error', message: `The sheet can’t be prepared: ${e instanceof Error ? e.message : String(e)}`, retry: true };
     }
   }
 
@@ -770,7 +771,7 @@
                 {/if}
               {:else}
                 <li class="text-amber-800">
-                  Registration stopped before the reads were loaded. Drop the sheet below again and Load to finish; nothing is duplicated.
+                  Registration stopped before the reads were loaded. Drop the prepared pre-flight below and Load to finish.
                 </li>
               {/each}
             </ul>
@@ -805,7 +806,7 @@
             {read.run.platform} · {read.sheet_type ?? read.kind} · {read.samples.length} samples{read.projects.length
               ? ` · ${read.projects.map((p) => p.name).join(', ')}`
               : ''} · {protocol}
-            <TextLink class="ml-2 text-xs" onclick={download}>Download pre-flight</TextLink>
+            <TextLink class="ml-2 text-xs" onclick={download}>{prep.state === 'ok' ? 'Download prepared pre-flight' : 'Download pre-flight'}</TextLink>
           </p>
           {#if typeof protocols === 'string'}<Alert tone="error">The prep protocols can’t be read: {protocols}</Alert>
           {:else if protocols && protocolIdx == null}<Alert tone="error">The {protocol} prep protocol isn’t set up (ask a Qiita admin).</Alert>{/if}
@@ -877,7 +878,7 @@
           {:else if prep.state === 'busy'}<Spinner label="Preparing the samples…" />
           {:else if prep.state === 'error'}
             <Alert tone="error">{prep.message}
-              {#snippet actions()}<Button size="xs" onclick={prepare}>Try again</Button>{/snippet}
+              {#snippet actions()}{#if prep.state === 'error' && prep.retry}<Button size="xs" onclick={prepare}>Try again</Button>{/if}{/snippet}
             </Alert>
           {:else if prep.state === 'refused'}
             <Alert tone="error">{plural(prep.problems.length, 'problem')}; nothing was changed. Fix the sheet and drop it again.</Alert>

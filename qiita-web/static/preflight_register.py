@@ -36,6 +36,7 @@ from run_preflight import (
 )
 from run_preflight.amplicon_spec import COLUMNS as AMPLICON_COLUMNS
 from run_preflight.amplicon_spec import GROUP_KEYS as AMPLICON_GROUP_KEYS
+from run_preflight.constants import SAMPLE_TYPE_STANDARD
 from run_preflight.db import get_run_legacy_format, get_run_projects, get_single_run_idx
 from run_preflight.file_io import dump_db_bytes
 from run_preflight.protocol_spec import grain_violations
@@ -164,9 +165,8 @@ def _describe(conn, blob: bytes, converted: bool) -> dict:
                 "locator": i.locator,
                 "input_sample_idx": i.input_sample_idx,
                 "sample_name": i.sample_name,
-                "sample_type": i.sample_type,
+                "is_control": i.sample_type != SAMPLE_TYPE_STANDARD,
                 "export_entity_id": i.biosample.biosample_export_entity_id,
-                "do_not_use": i.effective_do_not_use,
             }
             for i in identities
         ],

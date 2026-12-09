@@ -9,6 +9,7 @@ import {
   pairBams,
   poolOutcomes,
   poolVerdict,
+  presubmitFailure,
   presubmitItems,
   presubmitted,
   runFolderErrorText,
@@ -28,11 +29,11 @@ describe('legacyStudyId', () => {
 });
 
 describe('presubmitted', () => {
-  const at = (idx: number, sample_type: string, export_entity_id: string | null, sample_name: string | null = `s${idx}`) => ({
+  const at = (idx: number, sample_type: 'standard' | 'extraction_blank', export_entity_id: string | null, sample_name: string | null = `s${idx}`) => ({
     locator: `input_sample_idx=${idx};run=R;plate=P`,
     input_sample_idx: idx,
     sample_name,
-    sample_type,
+    is_control: sample_type !== 'standard',
     export_entity_id
   });
   it('names the controls presubmit made a biosample for, and counts the samples it found by name', () => {
@@ -46,10 +47,30 @@ describe('presubmitted', () => {
   });
 });
 
+describe('presubmitFailure', () => {
+  it('offers a retry only where Qiita says it changed nothing', () => {
+    expect(presubmitFailure({ status: 503, detail: 'lock wait timed out' })).toEqual({
+      message: 'Qiita was busy and changed nothing (lock wait timed out). Try again.',
+      retry: true
+    });
+    expect(presubmitFailure({ status: 403, detail: "missing required scope 'study:write'" })).toEqual({
+      message: "Qiita refused: missing required scope 'study:write'.",
+      retry: false
+    });
+    expect(presubmitFailure({ status: 409, detail: 'tube 0363 is taken.' }).message).toBe('Qiita refused: tube 0363 is taken.');
+    expect(presubmitFailure({ status: 500, detail: 'boom' })).toEqual({ message: 'Qiita failed: boom.', retry: false });
+  });
+  it('says a timed-out request may have been written, and offers no retry', () => {
+    const f = presubmitFailure({ status: 0, detail: 'request timed out after 120s — backend unreachable?' });
+    expect(f.retry).toBe(false);
+    expect(f.message).toMatch(/may have prepared the sheet anyway/);
+  });
+});
+
 describe('presubmitItems', () => {
   const inputs = [
-    { locator: 'input_sample_idx=1;run=R;plate=P', input_sample_idx: 1, sample_name: 'mouse.2', sample_type: 'standard', export_entity_id: null },
-    { locator: 'input_sample_idx=2;run=R;plate=P', input_sample_idx: 2, sample_name: null, sample_type: 'standard', export_entity_id: 'QB2' }
+    { locator: 'input_sample_idx=1;run=R;plate=P', input_sample_idx: 1, sample_name: 'mouse.2', is_control: false, export_entity_id: null },
+    { locator: 'input_sample_idx=2;run=R;plate=P', input_sample_idx: 2, sample_name: null, is_control: false, export_entity_id: 'QB2' }
   ];
   it('names a sample by its name, without the name the message repeats, and a project as one', () => {
     expect(

@@ -22,7 +22,6 @@
 * A principal with no known name reads "unknown user", with its ID on hover.
 * Removed the run summary, failure triage, sample QC, plate and re-prep mockups from /demo.
 * Load a run no longer matches a legacy sheet's samples to biosamples in the browser, and no longer checks the role and token scopes before Qiita does.
-* Add samples names the sheet's columns, which the bulk import now requires.
 
 ## Version 0.1.0
 

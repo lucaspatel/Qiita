@@ -21,7 +21,7 @@ export type InputSample = {
   locator: string;
   input_sample_idx: number;
   sample_name: string | null;
-  sample_type: string;
+  is_control: boolean;
   export_entity_id: string | null;
 };
 
@@ -32,8 +32,8 @@ export function presubmitted(sent: InputSample[], back: InputSample[]): { create
   const before = new Map(sent.map((s) => [s.input_sample_idx, s.export_entity_id]));
   const filled = back.filter((s) => s.export_entity_id && !before.get(s.input_sample_idx));
   return {
-    created: filled.filter((s) => s.sample_type !== 'standard').map((s) => s.sample_name ?? s.locator),
-    named: filled.filter((s) => s.sample_type === 'standard').length
+    created: filled.filter((s) => s.is_control).map((s) => s.sample_name ?? s.locator),
+    named: filled.filter((s) => !s.is_control).length
   };
 }
 
@@ -52,6 +52,21 @@ export function presubmitItems(
     if (s) return { name: s.sample_name ?? item_id, message: message.replace(/^sample_name (['"]).*?\1: /, '') };
     return { name: isProject.has(item_id) ? `project ${item_id}` : item_id, message };
   });
+}
+
+/** What to say when presubmit fails other than by listing problems, and whether trying
+ *  again is safe: presubmit makes an unnamed control's biosample anew each time it
+ *  runs, so only an answer that says nothing was written (a 503 deadlock or lock
+ *  timeout) may be retried. A request that timed out may have been written. */
+export function presubmitFailure(res: { status: number; detail: string }): { message: string; retry: boolean } {
+  const d = /[.!?]$/.test(res.detail) ? res.detail : `${res.detail}.`;
+  if (res.status === 0)
+    return {
+      message: 'Qiita didn’t answer in time, so it may have prepared the sheet anyway. Preparing it again could make its controls’ biosamples twice: ask a Qiita admin first.',
+      retry: false
+    };
+  if (res.status === 503) return { message: `Qiita was busy and changed nothing (${res.detail}). Try again.`, retry: true };
+  return { message: res.status >= 500 ? `Qiita failed: ${d}` : `Qiita refused: ${d}`, retry: false };
 }
 
 /** One existing pool of the run, with its samples' biosamples by pool item id. */

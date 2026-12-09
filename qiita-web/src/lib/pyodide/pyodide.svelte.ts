@@ -76,9 +76,9 @@ export type PreflightRead = {
     locator: string;
     input_sample_idx: number;
     sample_name: string | null;
-    sample_type: string;
+    /** Any sample_type but kl-run-preflight's standard one. */
+    is_control: boolean;
     export_entity_id: string | null;
-    do_not_use: boolean;
   }[];
   samples: {
     /** The sample's id on the sheet: its pool item id. */
