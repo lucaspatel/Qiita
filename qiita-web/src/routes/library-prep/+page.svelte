@@ -444,9 +444,13 @@
     try {
       const read = await metameq.preflight({ op: 'build', texts: sheets.map((s) => s.text) });
       // Each Qiita study's handle, written in, so loading the run needs no study pick.
-      const projects = studyKeys.flatMap((k): [string, 'study_export_entity_id', string][] => {
+      const projects = studyKeys.flatMap((k): [number, 'study_export_entity_id', string][] => {
         const handle = studyInfo.get(k)?.handle;
-        return handle && prep.studyFacts[k]?.project_name ? [[prep.studyFacts[k].project_name, 'study_export_entity_id', handle]] : [];
+        const name = prep.studyFacts[k]?.project_name;
+        if (!handle || !name) return [];
+        const p = read.projects.find((x) => x.name === name);
+        if (!p) throw new Error(`The pre-flight has no project ${name}.`);
+        return [[p.project_idx, 'study_export_entity_id', handle]];
       });
       pf = projects.length ? await metameq.preflight({ op: 'fill', data: read.blob, biosamples: [], projects, reason: 'the library prep\'s study' }) : read;
       built = true;

@@ -130,9 +130,10 @@
   // --- each project's study (a legacy sheet names none) ---
   type Readable = StudySummary & { study_idx: number };
   let studies = $state.raw<Readable[]>([]);
-  let studyFor = $state<Record<string, number | undefined>>({});
-  /** Per project: the sheet samples not found in its study, each with why. */
-  let named = $state<Record<string, string[]>>({});
+  /** Each project's study, by project_idx. */
+  let studyFor = $state<Record<number, number | undefined>>({});
+  /** Per project_idx: the sheet samples not found in its study, each with why. */
+  let named = $state<Record<number, string[]>>({});
 
   async function suggestStudies() {
     if (!studies.length) {
@@ -153,7 +154,7 @@
         byLegacy.set((r.data as { export_entity_id: string }).export_entity_id, d.study_idx);
       }
     for (const p of base?.projects ?? [])
-      if (!p.export_entity_id) studyFor[p.name] = (p.external_project_id && byLegacy.get(p.external_project_id)) || undefined;
+      if (!p.export_entity_id) studyFor[p.project_idx] = (p.external_project_id && byLegacy.get(p.external_project_id)) || undefined;
     await applyStudies();
   }
 
@@ -163,7 +164,9 @@
   async function applyStudies() {
     const b = base;
     if (!b) return;
-    const picks = Object.entries(studyFor).filter((e): e is [string, number] => e[1] != null);
+    const picks = Object.entries(studyFor)
+      .map(([p, s]) => [Number(p), s] as const)
+      .filter((e): e is readonly [number, number] => e[1] != null);
     named = {};
     if (!picks.length) {
       read = b;
@@ -172,13 +175,13 @@
     busy = 'Matching the sheet to the study…';
     err = '';
     try {
-      const projects: [string, 'study_export_entity_id', string][] = [];
-      const biosamples: [string, 'biosample_export_entity_id', string][] = [];
+      const projects: [number, 'study_export_entity_id', string][] = [];
+      const biosamples: [number, 'biosample_export_entity_id', string][] = [];
       for (const [project, s] of picks) {
         const rec = await api.studyRecord(s);
         if (!rec.ok) throw new Error(`The study can’t be read (${rec.detail}).`);
         projects.push([project, 'study_export_entity_id', rec.data.export_entity_id]);
-        const mine = b.samples.filter((x) => x.project === project);
+        const mine = b.samples.filter((x) => x.project_idx === project);
         // Only samples the sheet names by nothing but a name need the study's biosamples.
         if (!mine.some((x) => !x.biosample_accession && !x.export_entity_id && !x.matrix_tube_id)) continue;
         const m = matchBiosamples(mine, await biosamplesOf(s), legacyStudyId(rec.data as { study_idx: number; extra_metadata?: unknown }));
@@ -190,7 +193,7 @@
           ...m.ambiguous.flatMap((n) => rows(n, 'more than one sample by that name')),
           ...m.tubes.map(([n, t]) => `${n}: no sample with tube ${t}`)
         ];
-        for (const [name, qb] of m.fills) biosamples.push([name, 'biosample_export_entity_id', qb]);
+        for (const [idx, qb] of m.fills) biosamples.push([idx, 'biosample_export_entity_id', qb]);
       }
       read = await pyworker.preflight({ op: 'fill', data: b.blob, biosamples, projects, reason: 'matched to the Qiita study' });
     } catch (e) {
@@ -284,7 +287,7 @@
     for (const x of roster.value.rows) n.set(x.primary_study_idx, (n.get(x.primary_study_idx) ?? 0) + 1);
     return [...n].map(([s, k]) => ({ label: roster.state === 'ok' ? (roster.value.studies.get(s) ?? '') : '', n: k }));
   });
-  const pickedStudy = (p: string) => studies.find((s) => s.study_idx === studyFor[p]);
+  const pickedStudy = (p: number) => studies.find((s) => s.study_idx === studyFor[p]);
 
   // The run: its folder on the ingest roots, and whether the registry holds it.
   type RunFound = {
@@ -433,7 +436,7 @@
   });
   const plural = (n: number, what: string) => `${n} ${what}${n === 1 ? '' : 's'}`;
   /** The projects still without a study. */
-  const unpicked = $derived((base?.projects ?? []).filter((p) => !p.export_entity_id && studyFor[p.name] == null));
+  const unpicked = $derived((base?.projects ?? []).filter((p) => !p.export_entity_id && studyFor[p.project_idx] == null));
   /** The sheet samples not found in their picked study. */
   const notFound = $derived(Object.values(named).flat());
   const asvs = $derived(read?.kind === 'amplicon');
@@ -846,10 +849,10 @@
         {#if base?.projects.some((p) => !p.export_entity_id)}
           <section class="space-y-2">
             {@render heading('Study')}
-            {#each base.projects.filter((p) => !p.export_entity_id) as p (p.name)}
+            {#each base.projects.filter((p) => !p.export_entity_id) as p (p.project_idx)}
               <div class="flex flex-wrap items-center gap-2">
                 <span class="w-40 truncate text-gray-700" title={p.name}>{p.name}</span>
-                <Select class="w-96 max-w-full" bind:value={studyFor[p.name]} onchange={applyStudies} disabled={!!busy} aria-label="Study for {p.name}">
+                <Select class="w-96 max-w-full" bind:value={studyFor[p.project_idx]} onchange={applyStudies} disabled={!!busy} aria-label="Study for {p.name}">
                   <option value={undefined}>Pick the study…</option>
                   {#each studies as s (s.study_idx)}<option value={s.study_idx}>{s.export_entity_id} · {s.title}</option>{/each}
                 </Select>
@@ -882,7 +885,7 @@
             <p class="text-gray-500">Pick the study to check the samples.</p>
           {:else if read.problem && !busy && notFound.length}
             <Alert tone="error">
-              {plural(notFound.length, 'sample')} {notFound.length === 1 ? 'isn’t' : 'aren’t'} in {Object.keys(named).map((p) => pickedStudy(p)?.export_entity_id).join(', ')}. Fix the sheet, or ask the study’s owner to add them:
+              {plural(notFound.length, 'sample')} {notFound.length === 1 ? 'isn’t' : 'aren’t'} in {Object.keys(named).map((p) => pickedStudy(Number(p))?.export_entity_id).join(', ')}. Fix the sheet, or ask the study’s owner to add them:
               <ul class="mt-1 list-disc pl-5 text-xs">
                 {#each notFound as x (x)}<li>{x}</li>{/each}
               </ul>

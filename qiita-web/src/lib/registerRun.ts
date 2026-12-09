@@ -9,11 +9,11 @@ import type { WorkTicketCreateRequest } from './api';
 /** A sheet sample, as registration reads it (`PreflightRead['samples']`). */
 export type SheetSample = {
   item_id: string;
+  input_sample_idx: number;
   sample_name: string | null;
   biosample_accession: string | null;
   matrix_tube_id: string | null;
   export_entity_id: string | null;
-  project: string;
 };
 
 /** A Qiita biosample, reduced to what a sheet can be matched on. */
@@ -25,8 +25,8 @@ export type KnownBiosample = {
 };
 
 export type BiosampleMatch = {
-  /** [sheet sample name, the biosample's QB], for `fill_identifiers`. */
-  fills: [string, string][];
+  /** [input_sample_idx, the biosample's QB], for `fill_identifiers`. */
+  fills: [number, string][];
   /** Sheet samples with no biosample matching, by name. */
   unmatched: string[];
   /** Sheet samples more than one biosample matches, by name. */
@@ -52,9 +52,10 @@ export const unprefixed = (name: string, legacyId: string | null) =>
 
 /** Match the sheet samples the pre-flight names by no identifier (an accession, a
  *  tube or a QB, which the server resolves itself) to `known` biosamples by sample
- *  name, the sheet's with its legacy `<id>.` prefix dropped. Replicates share a
- *  name, so a name is filled once. A tube is checked against `known` too: until every
- *  name matches the server cannot check it, so it would otherwise go unnamed. */
+ *  name, the sheet's with its legacy `<id>.` prefix dropped. Replicates share an
+ *  input sample, so each input sample is filled once. A tube is checked against
+ *  `known` too: until every name matches the server cannot check it, so it would
+ *  otherwise go unnamed. */
 export function matchBiosamples(
   samples: SheetSample[],
   known: KnownBiosample[],
@@ -63,19 +64,22 @@ export function matchBiosamples(
   const byName = new Map<string, KnownBiosample[]>();
   for (const b of known) if (b.sample_name) byName.set(b.sample_name, [...(byName.get(b.sample_name) ?? []), b]);
   const out: BiosampleMatch = { fills: [], unmatched: [], ambiguous: [], tubes: [] };
-  const seen = new Set<string>();
+  const seen = new Set<number>();
+  const said = new Set<string>();
   const tube = (t: string) => t.replace(/^0+/, '');
   const tubes = new Set(known.flatMap((b) => (b.matrix_tube_id ? [tube(b.matrix_tube_id)] : [])));
   for (const s of samples) {
     if (s.matrix_tube_id && !s.biosample_accession && !s.export_entity_id && !tubes.has(tube(s.matrix_tube_id)))
       out.tubes.push([s.sample_name ?? s.item_id, s.matrix_tube_id]);
-    if (s.biosample_accession || s.export_entity_id || s.matrix_tube_id || !s.sample_name || seen.has(s.sample_name))
+    if (s.biosample_accession || s.export_entity_id || s.matrix_tube_id || !s.sample_name || seen.has(s.input_sample_idx))
       continue;
-    seen.add(s.sample_name);
+    seen.add(s.input_sample_idx);
     const hits = byName.get(unprefixed(s.sample_name, legacyId)) ?? byName.get(s.sample_name) ?? [];
-    if (hits.length === 0) out.unmatched.push(s.sample_name);
-    else if (hits.length > 1) out.ambiguous.push(s.sample_name);
-    else out.fills.push([s.sample_name, hits[0].export_entity_id]);
+    if (hits.length === 1) out.fills.push([s.input_sample_idx, hits[0].export_entity_id]);
+    else if (!said.has(s.sample_name)) {
+      said.add(s.sample_name);
+      (hits.length ? out.ambiguous : out.unmatched).push(s.sample_name);
+    }
   }
   return out;
 }

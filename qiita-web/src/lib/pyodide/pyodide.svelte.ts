@@ -65,6 +65,7 @@ export type PreflightRead = {
     assay: string;
   };
   projects: {
+    project_idx: number;
     name: string;
     external_project_id: string | null;
     bioproject_accession: string | null;
@@ -73,11 +74,14 @@ export type PreflightRead = {
   samples: {
     /** The sample's id on the sheet: its pool item id. */
     item_id: string;
+    /** Its input sample, which replicates share; `fill` keys a biosample by it. */
+    input_sample_idx: number;
     sample_name: string | null;
     biosample_accession: string | null;
     matrix_tube_id: string | null;
     sample_type: string;
-    project: string;
+    /** Its project: its own, or the plate's for a control. */
+    project_idx: number;
     export_entity_id: string | null;
     /** Its biosample and studies as POST /biosample/resolve-roster takes them;
      *  null while `problem` stands. */
@@ -262,7 +266,7 @@ class MetameqValidator {
 
   /** A run pre-flight read for registration (static/preflight_register.py): `read`
    *  converts a legacy sheet or reads a SQLite one; `fill` writes identifiers into
-   *  `data` (a pre-flight's bytes): [sample or project name, identifier kind, value];
+   *  `data` (a pre-flight's bytes): [input_sample_idx or project_idx, identifier kind, value];
    *  `build` makes the run's pre-flight from the library-prep flow's amplicon sheets,
    *  with `grain_problems` naming any value that breaks its column's grain. */
   async preflight(
@@ -271,8 +275,8 @@ class MetameqValidator {
       | {
           op: 'fill';
           data: Uint8Array;
-          biosamples: [string, 'biosample_export_entity_id', string][];
-          projects: [string, 'study_export_entity_id', string][];
+          biosamples: [number, 'biosample_export_entity_id', string][];
+          projects: [number, 'study_export_entity_id', string][];
           reason: string;
         }
       | { op: 'build'; texts: string[] }

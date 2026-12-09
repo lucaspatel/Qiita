@@ -28,13 +28,14 @@ describe('legacyStudyId', () => {
 });
 
 describe('matchBiosamples', () => {
-  const s = (name: string, ids: { acc?: string; tube?: string; qb?: string } = {}) => ({
+  let next = 0;
+  const s = (name: string, ids: { acc?: string; tube?: string; qb?: string; idx?: number } = {}) => ({
     item_id: name,
+    input_sample_idx: ids.idx ?? ++next,
     sample_name: name,
     biosample_accession: ids.acc ?? null,
     matrix_tube_id: ids.tube ?? null,
-    export_entity_id: ids.qb ?? null,
-    project: 'P'
+    export_entity_id: ids.qb ?? null
   });
   const known = [
     { export_entity_id: 'QB1', sample_name: 'BLANK.1.E12' },
@@ -43,10 +44,14 @@ describe('matchBiosamples', () => {
     { export_entity_id: 'QB5', sample_name: 'dup' }
   ];
   it('matches by name without the legacy prefix', () => {
-    const m = matchBiosamples([s('16541.BLANK.1.E12'), s('mouse.2'), s('dup'), s('nope')], known, '16541');
+    const m = matchBiosamples(
+      [s('16541.BLANK.1.E12', { idx: 1 }), s('mouse.2', { idx: 2 }), s('dup', { idx: 3 }), s('nope', { idx: 4 })],
+      known,
+      '16541'
+    );
     expect(m.fills).toEqual([
-      ['16541.BLANK.1.E12', 'QB1'],
-      ['mouse.2', 'QB2']
+      [1, 'QB1'],
+      [2, 'QB2']
     ]);
     expect(m.ambiguous).toEqual(['dup']);
     expect(m.unmatched).toEqual(['nope']);
@@ -56,8 +61,16 @@ describe('matchBiosamples', () => {
       []
     );
   });
-  it('fills a replicated name once', () => {
-    expect(matchBiosamples([s('mouse.2'), s('mouse.2')], known, null).fills).toHaveLength(1);
+  it('fills a replicated input sample once', () => {
+    expect(matchBiosamples([s('mouse.2', { idx: 7 }), s('mouse.2', { idx: 7 })], known, null).fills).toEqual([[7, 'QB2']]);
+  });
+  it('fills each input sample a name stands for, and names a miss once', () => {
+    const m = matchBiosamples([s('mouse.2', { idx: 1 }), s('mouse.2', { idx: 2 }), s('nope', { idx: 3 }), s('nope', { idx: 4 })], known, null);
+    expect(m.fills).toEqual([
+      [1, 'QB2'],
+      [2, 'QB2']
+    ]);
+    expect(m.unmatched).toEqual(['nope']);
   });
   it('names each tube the study holds no biosample for, zero-padded or not', () => {
     const k = [
