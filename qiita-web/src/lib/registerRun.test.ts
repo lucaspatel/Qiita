@@ -71,6 +71,7 @@ describe('matchBiosamples', () => {
       [2, 'QB2']
     ]);
     expect(m.unmatched).toEqual(['nope']);
+    expect(matchBiosamples([s('dup', { idx: 1 }), s('dup', { idx: 2 })], known, null).ambiguous).toEqual(['dup']);
   });
   it('names each tube the study holds no biosample for, zero-padded or not', () => {
     const k = [

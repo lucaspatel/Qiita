@@ -20,7 +20,7 @@
 * The run page's pool rows no longer show ENA counts or a processing state.
 * A principal with no known name reads "unknown user", with its ID on hover.
 * Removed the run summary, failure triage, sample QC, plate and re-prep mockups from /demo.
-* Loading a run reads the sheet's samples and projects with kl-run-preflight's identity readers and writes matched studies and biosamples by their pre-flight idx, not their name: a replicate is named and matched by its sample's name rather than its well alias.
+* Loading a run matches each sample on the sheet to its biosample by the sample, not by its name, so a replicate is named and matched by its sample's name rather than its replicate name.
 
 ## Version 0.1.0
 

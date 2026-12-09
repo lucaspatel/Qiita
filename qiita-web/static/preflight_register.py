@@ -95,7 +95,8 @@ def _describe(conn, blob: bytes, converted: bool) -> dict:
         " WHERE r.run_idx = ?",
         (run_idx,),
     ).fetchone()
-    # Each pool item's input sample: no accessor pairs them without the strict read.
+    # Only the strict read, which refuses a legacy sheet, pairs a pool item with its
+    # input sample, so the run view does.
     items = conn.execute(
         f"SELECT {idx_col}, input_sample_idx FROM {view}"
         f" WHERE run_idx = ? AND do_not_use = 0 ORDER BY {idx_col}",
