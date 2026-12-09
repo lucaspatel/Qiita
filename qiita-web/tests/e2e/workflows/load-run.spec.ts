@@ -1,13 +1,13 @@
 // Load a run (Workflows → Load): a legacy sample sheet is read and converted in the
-// browser (kl-run-preflight in Pyodide), its samples matched to the study its legacy id
-// names, and then the run, pool and samples are registered and the load ticket
-// submitted — each POST checked here. The overlapping-pool guard must refuse before
-// anything is written. Pyodide loads from its CDN, so these need the network and take
-// a while.
+// browser (kl-run-preflight in Pyodide), its project's study picked from the legacy id
+// it names and written in, the sheet presubmitted, and then the run, pool and samples
+// are registered from the file presubmit returned and the load ticket submitted — each
+// POST checked here. The overlapping-pool guard must refuse before anything is written.
+// Pyodide loads from its CDN, so these need the network and take a while.
 
 import { expect, type Page } from '@playwright/test';
 import type { FakeApi } from '../api';
-import { prepProtocol, sequenceRange, studyBiosample, studyList, studyRecord, studySummary, idxs } from '../data/studies';
+import { prepProtocol, sequenceRange, studyBiosample, studyList, studyRecord, studySummary } from '../data/studies';
 import { completion, poolSummary, run } from '../data/sequencing';
 import { reference } from '../data';
 import { featureTableAnswer } from '../../../src/lib/featureTable.fixture';
@@ -19,7 +19,9 @@ import {
   naturalKeys,
   poolSampleItem,
   poolSamples,
+  presubmit,
   rosterRow,
+  rowsOf,
   runFolder,
   ticketAccepted,
   type AmpliconRow
@@ -35,8 +37,11 @@ const RUN_ID = '250716_A01535_0099_BHMULTI';
 const STUDY = 25007;
 const QS = `QS${STUDY}`;
 
-/** The study the sheet's project (legacy Qiita 99999) is, with its two biosamples
- *  named as the sheet names them. */
+/** What presubmit was sent and answered, on the last `stubStudy` page. */
+let lastPresubmits: { sent: { preflight: string; check_legacy_sample_name: boolean }; answer: unknown }[] = [];
+
+/** The study the sheet's project (legacy Qiita 99999) is; presubmit finds its two
+ *  biosamples by the names the sheet gives them. */
 function stubStudy(api: FakeApi) {
   api.reply('get', '/api/v1/auth/whoami', {
     kind: 'human',
@@ -46,14 +51,16 @@ function stubStudy(api: FakeApi) {
     scopes: ['study:read', 'biosample:read', 'prep_sample:read', 'prep_sample:write', 'reference:read'],
     profile_complete: true
   });
-  const named = (n: number) => ({ ...studyBiosample(n), local_metadata: { sample_name: { display_name: 'sample_name', description: null, data_type: 'text' as const, value: `sample.${n}` } } });
+  const presubmits: typeof lastPresubmits = (lastPresubmits = []);
   api
     .reply('get', '/api/v1/prep-protocol', [prepProtocol({ prep_protocol_idx: 4, name: 'short_read_metagenomics' })])
     .reply('get', '/api/v1/study', studyList([studySummary({ study_idx: STUDY, export_entity_id: QS })]))
     .reply('get', '/api/v1/study/{study_idx}', studyRecord({ study_idx: STUDY, export_entity_id: QS, extra_metadata: { old_qiita_study_id: '99999' } }))
-    // Newest handler wins, so list-idxs goes after the {biosample_idx} route it would match.
-    .on('get', '/api/v1/study/{study_idx}/biosample/{biosample_idx}', ({ params }) => named(Number(params.biosample_idx)))
-    .reply('get', '/api/v1/study/{study_idx}/biosample/list-idxs', idxs([1, 2]))
+    .on('post', '/api/v1/biosample/presubmit-preflight', async ({ body }) => {
+      const answer = await presubmit(body, { byName: { 'sample.1': 'QB1', 'sample.2': 'QB2' } });
+      presubmits.push({ sent: body as (typeof presubmits)[number]['sent'], answer });
+      return answer;
+    })
     .reply('post', '/api/v1/run-folder/inspect', runFolder());
 }
 
@@ -75,8 +82,9 @@ async function dropped(page: Page) {
   return dialog;
 }
 
-/** Open the dialog and load the sheet; its samples are matched to the study its legacy
- *  id names, the run is found. Returns the dialog and the roster requests. */
+/** Open the dialog, load the sheet and prepare it (presubmit finds its samples by name
+ *  in the study its legacy id names); the run is found. Returns the dialog and the
+ *  roster requests. */
 async function prepared(page: Page, api: FakeApi, { runKnownAs, protocols }: { runKnownAs?: number; protocols?: ReturnType<typeof prepProtocol>[] } = {}) {
   stubStudy(api);
   if (protocols) api.reply('get', '/api/v1/prep-protocol', protocols);
@@ -91,6 +99,8 @@ async function prepared(page: Page, api: FakeApi, { runKnownAs, protocols }: { r
   api.reply('get', '/api/v1/sequencing-run/{sequencing_run_idx}/sequenced-pool/{sequenced_pool_idx}/completion', completion({ sample_count: 2 }));
 
   const dialog = await dropped(page);
+  await dialog.getByRole('button', { name: 'Prepare samples' }).click();
+  await expect(dialog.getByText('✓ Prepared: 2 samples found by name.')).toBeVisible({ timeout: 60_000 });
   await expect(dialog.getByText(`✓ 2 samples found in ${QS}`)).toBeVisible({ timeout: 60_000 });
   await dialog.getByLabel('Run ID').fill(RUN_ID);
   await expect(dialog.getByText(runKnownAs ? '✓ Found: NovaSeq 6000 · already registered in Qiita' : '✓ Found: NovaSeq 6000')).toBeVisible();
@@ -103,6 +113,13 @@ test('the sheet is registered as a new run, pool and samples, and one bcl-conver
   const posts: { what: string; params?: Record<string, string>; body: unknown }[] = [];
   const { dialog, rosters } = await prepared(page, api);
   await expect(dialog.getByText(/ · 2 samples · MyProject_99999 · short_read_metagenomics/)).toBeVisible();
+  // The converted sheet, its study written in, is presubmitted with the legacy name lookup on.
+  expect(lastPresubmits.map((p) => p.sent)).toEqual([{ preflight: expect.stringMatching(/^U1FMaXRl/), check_legacy_sample_name: true }]);
+  expect(
+    await rowsOf(Buffer.from(lastPresubmits[0].sent.preflight, 'base64'), 'SELECT study_export_entity_id AS qs FROM project')
+  ).toEqual([{ qs: QS }]);
+  // The study picker is fixed once presubmit has written to Qiita.
+  await expect(dialog.getByLabel('Study for MyProject_99999')).toBeDisabled();
   expect(rosters).toEqual([
     {
       rows: [
@@ -137,7 +154,10 @@ test('the sheet is registered as a new run, pool and samples, and one bcl-conver
   expect(posts.map((p) => p.what)).toEqual(['run', 'pool', 'sample', 'sample', 'ticket']);
   expect(posts[0].body).toEqual({ instrument_run_id: RUN_ID, platform: 'illumina', instrument_model: 'NovaSeq 6000' });
   expect(posts[1].params).toEqual({ sequencing_run_idx: '3' });
-  expect(posts[1].body).toEqual({ run_preflight_blob: expect.stringMatching(/^U1FMaXRl/), run_preflight_filename: 'run1.preflight.db' });
+  // The pool is the file presubmit returned, not the one sent.
+  const returned = (lastPresubmits[0].answer as { presubmitted_preflight: string }).presubmitted_preflight;
+  expect(returned).not.toBe(lastPresubmits[0].sent.preflight);
+  expect(posts[1].body).toEqual({ run_preflight_blob: returned, run_preflight_filename: 'run1.preflight.db' });
   expect(posts.slice(2, 4).map((p) => [p.params, p.body])).toEqual(
     items.map((item_id, i) => [
       { sequencing_run_idx: '3', sequenced_pool_idx: '11' },
@@ -303,6 +323,7 @@ test('samples Qiita doesn’t know are listed by name, and nothing can load', as
     }
   );
   const dialog = await dropped(page);
+  await dialog.getByRole('button', { name: 'Prepare samples' }).click();
   await expect(dialog.getByText('1 of 2 samples aren’t registered in Qiita')).toBeVisible({ timeout: 60_000 });
   await expect(dialog.getByText('sample.2: no biosample QB2')).toBeVisible();
   await dialog.getByLabel('Run ID').fill(RUN_ID);
@@ -386,7 +407,8 @@ test('on a phone the filled dialog fits the screen and scrolls only up and down'
 // --- amplicon (legacy EMP 16S prep templates) ---
 
 /** The IBD study (legacy Qiita 15663, held at its legacy idx), its biosamples named
- *  and tubed as given; a wet-lab admin; the ASV reference loaded. */
+ *  and tubed as given; a wet-lab admin; the ASV reference loaded; presubmit as the
+ *  server answers it. */
 const IBD = 15663;
 function stubIbd(api: FakeApi, biosamples: { n: number; name: string; tube: string | null }[]) {
   api.reply('get', '/api/v1/auth/whoami', {
@@ -408,7 +430,7 @@ function stubIbd(api: FakeApi, biosamples: { n: number; name: string; tube: stri
       const b = by.get(Number(params.biosample_idx))!;
       return { ...studyBiosample(b.n, {}, { sample_name: b.name }), matrix_tube_id: b.tube };
     })
-    .reply('get', '/api/v1/study/{study_idx}/biosample/list-idxs', idxs(biosamples.map((b) => b.n)))
+    .on('post', '/api/v1/biosample/presubmit-preflight', ({ body }) => presubmit(body))
     .reply('post', '/api/v1/run-folder/inspect', runFolder({ illumina: { instrument_run_id: 'AMP_RUN', instrument_model: 'MiSeq i100' } }))
     .reply('post', '/api/v1/sequencing-run/lookup-by-instrument-run-id', naturalKeys({}, ['AMP_RUN']))
     .on('post', '/api/v1/biosample/resolve-roster', (ctx) => ({
@@ -461,30 +483,29 @@ test('a library-prep sheet naming its study by handle (no legacy id) has that st
   await expect(dialog.getByLabel('Study for Gut_QS1083')).toHaveValue('25083', { timeout: 150_000 });
 });
 
-test('samples the study lacks are each named, by name and by tube, with the study picked', async ({ page, api }) => {
+test('an extraction blank named by nothing gets a biosample, a retired one is warned of, and the run registers them', async ({ page, api }) => {
   stubIbd(api, IBD_SAMPLES);
+  const sent: { preflight: string }[] = [];
+  const rosters: Roster[] = [];
+  api
+    .on('post', '/api/v1/biosample/presubmit-preflight', ({ body }) => (sent.push(body as { preflight: string }), presubmit(body, { retired: ['BLANK.IBD.5.A1'] })))
+    .on('post', '/api/v1/biosample/resolve-roster', (ctx) => {
+      rosters.push(ctx.body as Roster);
+      return { rows: (ctx.body as Roster).rows.map((r, i) => rosterRow({ item_id: r.item_id, biosample_idx: i + 1, primary_study_idx: IBD })) };
+    });
   const dialog = await dropAmplicon(page, [
     { name: 'BLANK.IBD.5.A1', barcode: 'AGCCTTCGTCGC', tube: '364353076' },
-    { name: '363888888', barcode: 'ACTTGGTGTAAG', tube: '' },
-    { name: '363777777', barcode: 'TCCATACCGGAA', tube: '' },
-    { name: '363999999', barcode: 'GTTGATACGATG', tube: '363999999' },
-    // The same name on another plate: a second row.
-    { name: '363888888', barcode: 'CCTCGCATGACC', tube: '', plate: 'Plate_6', well: 'B1' }
+    { name: 'BLANK.IBD.5.A3', barcode: 'ACTTGGTGTAAG', tube: '' },
+    { name: '363157924', barcode: 'TCCATACCGGAA', tube: '363157924' }
   ]);
   await expect(dialog.getByLabel('Study for IBD_15663')).toHaveValue(String(IBD), { timeout: 150_000 });
-  const alert = dialog.getByText(/^4 samples aren’t in QS1083/);
-  await expect(alert).toBeVisible({ timeout: 30_000 });
-  for (const line of [
-    '363888888 (row 2): no sample by that name',
-    '363888888 (row 5): no sample by that name',
-    '363777777: no sample by that name',
-    '363999999: no sample with tube 363999999'
-  ])
-    await expect(dialog.getByRole('listitem').filter({ hasText: line })).toBeVisible();
-  await expect(dialog.getByText('Pick the study to check the samples.')).toHaveCount(0);
-  await dialog.getByLabel('Run ID').fill('AMP_RUN');
-  await expect(dialog.getByText(/To load: fix the samples/)).toBeVisible();
-  await expect(dialog.getByText(/pick the study/)).toHaveCount(0);
+  await dialog.getByRole('button', { name: 'Prepare samples' }).click();
+  await expect(dialog.getByText('✓ Prepared: biosamples made for BLANK.IBD.5.A3.')).toBeVisible({ timeout: 60_000 });
+  await expect(dialog.getByText('BLANK.IBD.5.A1: biosample 364353076 is retired, so it is not linked to the study')).toBeVisible();
+  expect(sent).toHaveLength(1);
+  // The roster is read from the file presubmit returned: the new blank by its new QB.
+  await expect(dialog.getByText('✓ 3 samples found in')).toBeVisible();
+  expect(rosters[0].rows.map((r) => r.biosample)).toEqual([{ matrix_tube_id: '364353076' }, { export_entity_id: 'QBnew1' }, { matrix_tube_id: '363157924' }]);
 });
 
 test('a sheet without a required column names it; a blank without control_description says so', async ({ page, api }) => {
@@ -599,7 +620,7 @@ test('a link whose pool isn’t on its run says so, and Close leaves', async ({ 
   await expect(page).toHaveURL(/\/workflows$/);
 });
 
-test('the dialog opens at its size while access is checked; only Load waits for it', async ({ page, api }) => {
+test('the dialog opens at its size while who is loading is read; only Load waits for it', async ({ page, api }) => {
   stubStudy(api);
   const { gate, release } = held();
   api.on('get', '/api/v1/auth/whoami', async () => {
@@ -610,6 +631,72 @@ test('the dialog opens at its size while access is checked; only Load waits for 
   const dialog = page.getByRole('dialog', { name: 'Load a run' });
   await expect(dialog.getByText('Drop the pre-prep sheet')).toBeVisible();
   release();
-  // The token lacks the scopes: said once the check answers, in place of the form.
-  await expect(dialog.getByText(/^Your sign-in token is missing/)).toBeVisible();
+  // Role and scopes are the server's to refuse: the form stays.
+  await expect(dialog.getByText('Drop the pre-prep sheet')).toBeVisible();
+  await expect(dialog.getByRole('alert')).toHaveCount(0);
+});
+
+// --- presubmit ---
+
+test('a sheet presubmit refuses lists every problem, writes nothing, and nothing can load', async ({ page, api }) => {
+  stubStudy(api);
+  let rosters = 0;
+  api
+    .on('post', '/api/v1/biosample/presubmit-preflight', async ({ body }) => presubmit(body)) // no name is found
+    .on('post', '/api/v1/biosample/resolve-roster', () => (rosters++, { rows: [] }))
+    .reply('post', '/api/v1/sequencing-run/lookup-by-instrument-run-id', naturalKeys({}, [RUN_ID]));
+  const dialog = await dropped(page);
+  await dialog.getByRole('button', { name: 'Prepare samples' }).click();
+  await expect(dialog.getByText('2 problems; nothing was changed. Fix the sheet and drop it again.')).toBeVisible({ timeout: 60_000 });
+  for (const name of ['sample.1', 'sample.2'])
+    await expect(dialog.getByRole('row').filter({ hasText: name })).toContainText('no biosample in the study has that sample_name');
+  await dialog.getByLabel('Run ID').fill(RUN_ID);
+  await expect(dialog.getByText(/To load: fix the samples\./)).toBeVisible();
+  await expect(dialog.getByRole('button', { name: /^Load/ })).toBeDisabled();
+  expect(rosters).toBe(0);
+});
+
+for (const [why, status, detail, said] of [
+  ['the role', 403, "requires system_role at least 'wet_lab_admin'", "Qiita refused: requires system_role at least 'wet_lab_admin'."],
+  ['a scope', 403, "missing required scope 'study:write'", "Qiita refused: missing required scope 'study:write'."],
+  ['a complete profile', 422, { detail: 'profile incomplete', reason: 'profile_incomplete' }, 'Qiita refused: profile incomplete.']
+] as const)
+  test(`a caller without ${why} is refused in Qiita’s words, and nothing can load`, async ({ page, api }) => {
+    stubStudy(api);
+    api.on('post', '/api/v1/biosample/presubmit-preflight', () => ({ status, detail }));
+    const dialog = await dropped(page);
+    await dialog.getByRole('button', { name: 'Prepare samples' }).click();
+    await expect(dialog.getByText(said, { exact: true })).toBeVisible({ timeout: 60_000 });
+    await dialog.getByLabel('Run ID').fill(RUN_ID);
+    await expect(dialog.getByRole('button', { name: /^Load/ })).toBeDisabled();
+  });
+
+test('the same sheet dropped again is not presubmitted twice', async ({ page, api }) => {
+  const { dialog } = await prepared(page, api);
+  await dialog.locator('input[type=file]').setInputFiles({ name: 'run1.csv', mimeType: 'text/csv', buffer: Buffer.from(legacySheet()) });
+  await expect(dialog.getByLabel('Study for MyProject_99999')).toHaveValue(String(STUDY), { timeout: 60_000 });
+  await dialog.getByRole('button', { name: 'Prepare samples' }).click();
+  await expect(dialog.getByText('✓ Prepared: 2 samples found by name.')).toBeVisible({ timeout: 60_000 });
+  expect(lastPresubmits).toHaveLength(1);
+});
+
+test('a do-not-use sample is left out with a warning, and the rest load from a pre-flight that names them', async ({ page, api }) => {
+  const { dialog } = await prepared(page, api);
+  // The pre-flight as sent, with sample.1 named by its QB and sample.2 flagged do-not-use.
+  const sent = Buffer.from(lastPresubmits[0].sent.preflight, 'base64');
+  const SQL = await (await import('sql.js')).default();
+  const db = new SQL.Database(sent);
+  db.run("UPDATE input_sample SET biosample_export_entity_id = 'QB1' WHERE sample_name = 'sample.1'");
+  db.run("UPDATE input_sample SET do_not_use = 1 WHERE sample_name = 'sample.2'");
+  const edited = Buffer.from(db.export());
+  db.close();
+  await dialog.locator('input[type=file]').setInputFiles({ name: 'run1.preflight.db', mimeType: 'application/vnd.sqlite3', buffer: edited });
+  await expect(dialog.getByText(/ · 1 samples · /)).toBeVisible({ timeout: 60_000 });
+  await expect(dialog.getByLabel('Study for MyProject_99999')).toHaveCount(0); // the file names its study
+  await dialog.getByRole('button', { name: 'Prepare samples' }).click();
+  await expect(dialog.getByText('✓ Prepared.')).toBeVisible({ timeout: 60_000 });
+  await expect(dialog.getByText('sample.2: is flagged do-not-use, so presubmit leaves it out')).toBeVisible();
+  expect(lastPresubmits[1].sent.check_legacy_sample_name).toBe(false); // not a converted sheet
+  await expect(dialog.getByText(`✓ 1 samples found in ${QS}`)).toBeVisible();
+  await expect(dialog.getByRole('button', { name: 'Load 1 sample' })).toBeEnabled();
 });

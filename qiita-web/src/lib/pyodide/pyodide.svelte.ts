@@ -71,10 +71,19 @@ export type PreflightRead = {
     bioproject_accession: string | null;
     export_entity_id: string | null;
   }[];
+  /** Every input sample, do-not-use ones too, as presubmit names them: by `locator`. */
+  inputs: {
+    locator: string;
+    input_sample_idx: number;
+    sample_name: string | null;
+    sample_type: string;
+    export_entity_id: string | null;
+    do_not_use: boolean;
+  }[];
   samples: {
     /** The sample's id on the sheet: its pool item id. */
     item_id: string;
-    /** Its input sample, which replicates share; `fill` keys a biosample by it. */
+    /** Its input sample, which replicates share. */
     input_sample_idx: number;
     sample_name: string | null;
     biosample_accession: string | null;
@@ -265,20 +274,14 @@ class MetameqValidator {
   }
 
   /** A run pre-flight read for registration (static/preflight_register.py): `read`
-   *  converts a legacy sheet or reads a SQLite one; `fill` writes identifiers into
-   *  `data` (a pre-flight's bytes): [input_sample_idx or project_idx, identifier kind, value];
+   *  converts a legacy sheet or reads a SQLite one; `studies` writes each project's
+   *  study into `data` (a pre-flight's bytes) as [project_idx, study export id];
    *  `build` makes the run's pre-flight from the library-prep flow's amplicon sheets,
    *  with `grain_problems` naming any value that breaks its column's grain. */
   async preflight(
     req:
       | { op: 'read'; data: Uint8Array; name: string }
-      | {
-          op: 'fill';
-          data: Uint8Array;
-          biosamples: [number, 'biosample_export_entity_id', string][];
-          projects: [number, 'study_export_entity_id', string][];
-          reason: string;
-        }
+      | { op: 'studies'; data: Uint8Array; projects: [number, string][]; reason: string }
       | { op: 'build'; texts: string[] }
   ): Promise<PreflightRead> {
     await this.#ready('preflight');

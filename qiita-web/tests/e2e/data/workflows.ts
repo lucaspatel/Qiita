@@ -310,3 +310,58 @@ export async function rowsOf(bytes: Buffer, sql: string): Promise<Record<string,
     db.close();
   }
 }
+
+// --- presubmit ---
+
+export type PresubmitOpts = {
+  /** The legacy sample_name lookup's answers: sample name -> its biosample's QB. */
+  byName?: Record<string, string>;
+  /** Control names whose biosample is retired: each is warned of, not linked. */
+  retired?: string[];
+};
+
+/** POST /biosample/presubmit-preflight, answered as the server answers it from the
+ *  pre-flight sent: a do-not-use input sample is warned of and left out; a control named
+ *  by nothing gets a new biosample, its QB written in; a standard one named by nothing is
+ *  found by name (with `check_legacy_sample_name`) or is a problem. Any problem refuses
+ *  the whole sheet (422) with nothing written. */
+export async function presubmit(
+  body: unknown,
+  { byName = {}, retired = [] }: PresubmitOpts = {}
+): Promise<S['PreflightPresubmitResponse'] | { status: 422; detail: { message: string; problems: { item_id: string; message: string }[] } }> {
+  const { preflight, check_legacy_sample_name } = body as S['PreflightPresubmitRequest'];
+  const SQL = await initSqlJs();
+  const db = new SQL.Database(Buffer.from(preflight, 'base64'));
+  try {
+    const [run] = db.exec('SELECT experiment_name FROM processing_run')[0].values[0] as string[];
+    const [res] = db.exec(
+      `SELECT i.input_sample_idx, i.sample_name, t.name, i.do_not_use, p.plate_name,
+              coalesce(i.biosample_accession, i.matrix_tube_id, i.biosample_export_entity_id)
+       FROM input_sample i JOIN sample_type t USING (sample_type_idx) JOIN input_plate p USING (input_plate_idx)
+       ORDER BY i.input_sample_idx`
+    );
+    const warnings: S['RequestItemWarning'][] = [];
+    const problems: { item_id: string; message: string }[] = [];
+    const writes: [string, number][] = [];
+    let made = 0;
+    for (const [idx, name, type, dnu, plate, id] of res.values as [number, string | null, string, number, string, string | null][]) {
+      const item_id = `input_sample_idx=${idx};run=${run};plate=${plate}`;
+      const named = name === null ? '' : `sample_name '${name}': `;
+      if (dnu) warnings.push({ item_id, message: `${named}is flagged do-not-use, so presubmit leaves it out` });
+      else if (type !== 'standard' && id && name && retired.includes(name))
+        warnings.push({ item_id, message: `${named}biosample ${id} is retired, so it is not linked to the study` });
+      else if (type !== 'standard' && !id) writes.push([`QBnew${++made}`, idx]);
+      else if (!id && check_legacy_sample_name && name && byName[name]) writes.push([byName[name], idx]);
+      else if (!id)
+        problems.push({
+          item_id,
+          message: `${named}${check_legacy_sample_name ? 'no biosample in the study has that sample_name' : 'has no biosample identifier, and the legacy sample_name lookup is off'}`
+        });
+    }
+    if (problems.length) return { status: 422, detail: { message: `${problems.length} items have problems`, problems } };
+    for (const [qb, idx] of writes) db.run('UPDATE input_sample SET biosample_export_entity_id = ? WHERE input_sample_idx = ?', [qb, idx]);
+    return { presubmitted_preflight: Buffer.from(db.export()).toString('base64'), warnings };
+  } finally {
+    db.close();
+  }
+}

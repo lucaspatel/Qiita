@@ -76,9 +76,12 @@ export function errorDetail(body: unknown, fallback: string): string {
   };
   if (Array.isArray(detail)) return detail.map(item).join('; ');
   if (typeof detail !== 'object') return scalar(detail);
-  const { reason, errors, ...context } = detail as Record<string, unknown>;
+  const { reason, errors, detail: said, ...context } = detail as Record<string, unknown>;
   const parts: string[] = [];
-  if (reason !== undefined) parts.push(scalar(reason));
+  // A refusal that words itself ({detail, reason}, e.g. an incomplete profile) is said in
+  // its own words; its reason is the code for them.
+  if (typeof said === 'string') parts.push(said);
+  else if (reason !== undefined) parts.push(scalar(reason));
   if (Array.isArray(errors) && errors.length) parts.push(errors.map(item).join('; '));
   const rest = Object.entries(context).map(([k, v]) => `${k}: ${scalar(v)}`);
   if (rest.length) parts.push(rest.join(', '));
@@ -373,6 +376,17 @@ export const api = {
    *  roster's verdict: every row that does not resolve, with why. */
   resolveRoster: (rows: Schemas['RosterResolveRow'][]) =>
     allOrNothing(client.POST('/api/v1/biosample/resolve-roster', { body: { rows }, ...T(60_000) }), 60_000),
+  /** Ready a pre-flight for registration, all or nothing: link its controls' biosamples
+   *  to their studies, create one for each extraction blank named by nothing, and check
+   *  every sample names a biosample (with `check_legacy_sample_name`, by its name in its
+   *  study). The answer is the pre-flight with the export ids it found or made written
+   *  in, to register from; a 422 is every problem, with nothing written.
+   *  wet_lab_admin with a complete profile, `biosample:write`, `study:read`, `study:write`. */
+  presubmitPreflight: (preflight: string, check_legacy_sample_name: boolean) =>
+    allOrNothing(
+      client.POST('/api/v1/biosample/presubmit-preflight', { body: { preflight, check_legacy_sample_name }, ...T(120_000) }),
+      120_000
+    ),
   /** Runs by instrument run id; `missing` lists the ids with none. */
   lookupRuns: (instrument_run_ids: string[]) =>
     call(client.POST('/api/v1/sequencing-run/lookup-by-instrument-run-id', { body: { instrument_run_ids }, ...T() })),

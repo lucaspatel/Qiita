@@ -1,9 +1,20 @@
+<script module lang="ts">
+  import type { Ok, Schemas as S } from '$lib/api';
+  /** Presubmits answered in this tab, by the dropped file and the studies written in.
+   *  Presubmit makes a new biosample for an unnamed blank each time it runs, so a sheet
+   *  dropped again reuses its answer instead of making them twice. */
+  // eslint-disable-next-line svelte/prefer-svelte-reactivity -- a cache, never state
+  const presubmits = new Map<string, Ok<S['PreflightPresubmitResponse']>>();
+</script>
+
 <script lang="ts">
   // Load a sequenced run from its pre-flight or legacy pre-prep sheet: what
   // `submit-bcl-convert`, `submit-golay-demux` and `submit-pacbio-ingest` do, with
-  // the sheet's type choosing which. Everything before Load only reads, so the
-  // plan is checked live against the server as the form fills in. A load's state
-  // lives on the server, so `?load=run&run=&pool=` follows it across a reload.
+  // the sheet's type choosing which. Prepare presubmits the sheet (links its controls,
+  // makes its extraction blanks' biosamples) and registration uses the file it returns;
+  // past that, everything before Load only reads, so the plan is checked live against
+  // the server as the form fills in. A load's state lives on the server, so
+  // `?load=run&run=&pool=` follows it across a reload.
   import { onDestroy } from 'svelte';
   import { page } from '$app/state';
   import { goto, beforeNavigate } from '$app/navigation';
@@ -28,24 +39,23 @@
     LOAD_WORDS,
     loadTickets,
     LOADER,
-    matchBiosamples,
-    missingScopes,
     pairBams,
     platformOf,
     poolLabel,
     poolOutcomes,
     poolVerdict,
+    presubmitItems,
+    presubmitted,
     runFolderErrorText,
     sampleLabels,
     sharedTubes,
     sheetErrorText,
     type BamPairing,
     type ExistingPool,
-    type KnownBiosample,
     type Outcome,
-    type PoolVerdict
+    type PoolVerdict,
+    unbase64
   } from '$lib/registerRun';
-  import { isAdminRole } from '$lib/roles';
   import { STATE_TONE } from '$lib/tickets';
   import { loadFeatureTable, richness } from '$lib/featureTable';
   import Modal from './Modal.svelte';
@@ -71,22 +81,17 @@
     if (!auth.isSet) return;
     api.whoami().then((r) => (me = r.ok ? (r.data as Me) : 'unreachable'));
   });
-  // The form shows while access is checked (the page opening it already knows the
-  // role), so the dialog opens at its size; only Load waits for the check.
-  const gate = $derived.by(() => {
-    if (me === null) return '';
-    if (me === 'unreachable') return 'Qiita can’t be reached. Try again in a minute.';
-    if (!isAdminRole(me.system_role)) return 'Loading runs needs the wet-lab role. Ask a Qiita admin to grant it.';
-    const missing = missingScopes(me.scopes);
-    if (missing.length) return `Your sign-in token is missing ${missing.join(', ')}. Make a new token with these, or ask a Qiita admin.`;
-    return '';
-  });
+  // The form shows while who is loading is read, so the dialog opens at its size; only
+  // Load waits for it. Role, scopes and profile are the server's to refuse, in its words.
+  const gate = $derived(me === 'unreachable' ? 'Qiita can’t be reached. Try again in a minute.' : '');
 
   // --- the sheet ---
   let fileName = $state('');
+  /** The dropped file's SHA-256, which keys `presubmits`. */
+  let fileSha = '';
   /** The sheet as read (converted, before any study was written into it). */
   let base = $state.raw<PreflightRead | null>(null);
-  /** The sheet with its projects' studies (and name-matched samples) written in. */
+  /** The sheet registration uses: as read, then as presubmit returned it. */
   let read = $state.raw<PreflightRead | null>(null);
   let busy = $state('');
   let sheetErr = $state('');
@@ -98,17 +103,18 @@
     base = read = null;
     sheetErr = err = '';
     studyFor = {};
-    named = {};
+    prep = idle;
     roster = idle;
     rosterFor = null;
     fileName = f.name;
     busy = 'Reading the sheet…';
     const data = new Uint8Array(await f.arrayBuffer());
+    fileSha = [...new Uint8Array(await crypto.subtle.digest('SHA-256', data))].map((b) => b.toString(16).padStart(2, '0')).join('');
     try {
       base = read = await pyworker.preflight({ op: 'read', data, name: f.name });
       if (!runId) runId = read.run.external_run_id ?? '';
       model = read.kind === 'pacbio' ? read.run.instrument_type.replace(/^pacbio_/i, '') : '';
-      if (read.problem) await suggestStudies();
+      if (read.projects.some((p) => !p.export_entity_id)) await suggestStudies();
     } catch (e) {
       const head = new TextDecoder().decode(data.subarray(0, 4096)).split('\n')[0];
       sheetErr = sheetErrorText(e instanceof Error ? e.message : String(e), head.includes('\t'));
@@ -123,8 +129,8 @@
     sampleLabels((read?.samples ?? []).map((s) => ({ key: s.item_id, name: s.sample_name ?? s.item_id, tube: s.matrix_tube_id })))
   );
   const tubesTwice = $derived(read ? sharedTubes(read.samples) : []);
-  // Amplicon: barcodes demultiplexing can't tell apart. Read once the sheet passes.
-  const barcodes = $derived(read?.kind === 'amplicon' && !read.problem ? barcodeProblems(read.samples) : null);
+  // Amplicon: barcodes demultiplexing can't tell apart.
+  const barcodes = $derived(read?.kind === 'amplicon' ? barcodeProblems(read.samples) : null);
   const badBarcodes = $derived(!!barcodes && (barcodes.shared.length > 0 || barcodes.bad.length > 0));
 
   // --- each project's study (a legacy sheet names none) ---
@@ -132,8 +138,6 @@
   let studies = $state.raw<Readable[]>([]);
   /** Each project's study, by project_idx. */
   let studyFor = $state<Record<number, number | undefined>>({});
-  /** Per project_idx: the sheet samples not found in its study, each with why. */
-  let named = $state<Record<number, string[]>>({});
 
   async function suggestStudies() {
     if (!studies.length) {
@@ -155,71 +159,49 @@
       }
     for (const p of base?.projects ?? [])
       if (!p.export_entity_id) studyFor[p.project_idx] = (p.external_project_id && byLegacy.get(p.external_project_id)) || undefined;
-    await applyStudies();
   }
 
-  /** Write each picked study into the sheet, and match the samples it names only by
-   *  name to that study's biosamples. Always from the sheet as read, so picking
-   *  another study undoes the last pick. */
-  async function applyStudies() {
+  // --- presubmit: the sheet, with its studies written in, as Qiita readies it ---
+  type Named = { name: string; message: string };
+  type Prep =
+    | { state: 'idle' | 'busy' }
+    | { state: 'ok'; created: string[]; named: number; warnings: Named[] }
+    | { state: 'refused'; problems: Named[] }
+    | { state: 'error'; message: string };
+  let prep = $state.raw<Prep>({ state: 'idle' });
+
+  /** Write each picked study into the sheet (the browser's `convert-legacy`), presubmit
+   *  it, and read the file it returns, which registration then uses. */
+  async function prepare() {
     const b = base;
-    if (!b) return;
-    const picks = Object.entries(studyFor)
-      .map(([p, s]) => [Number(p), s] as const)
-      .filter((e): e is readonly [number, number] => e[1] != null);
-    named = {};
-    if (!picks.length) {
-      read = b;
-      return;
-    }
-    busy = 'Matching the sheet to the study…';
+    if (!b || unpicked.length) return;
+    const picks = b.projects.flatMap((p): [number, string][] => {
+      const s = p.export_entity_id ? null : studies.find((x) => x.study_idx === studyFor[p.project_idx]);
+      return s ? [[p.project_idx, s.export_entity_id]] : [];
+    });
+    prep = { state: 'busy' };
     err = '';
     try {
-      const projects: [number, 'study_export_entity_id', string][] = [];
-      const biosamples: [number, 'biosample_export_entity_id', string][] = [];
-      for (const [project, s] of picks) {
-        const rec = await api.studyRecord(s);
-        if (!rec.ok) throw new Error(`The study can’t be read (${rec.detail}).`);
-        projects.push([project, 'study_export_entity_id', rec.data.export_entity_id]);
-        const mine = b.samples.filter((x) => x.project_idx === project);
-        // Only samples the sheet names by nothing but a name need the study's biosamples.
-        if (!mine.some((x) => !x.biosample_accession && !x.export_entity_id && !x.matrix_tube_id)) continue;
-        const m = matchBiosamples(mine, await biosamplesOf(s), legacyStudyId(rec.data as { study_idx: number; extra_metadata?: unknown }));
-        // Every row a name stands for: same-named blanks on two plates are two rows.
-        const rows = (n: string, why: string) =>
-          mine.filter((x) => x.sample_name === n && !x.matrix_tube_id).map((x) => `${nameOf.get(x.item_id) ?? n}: ${why}`);
-        named[project] = [
-          ...m.unmatched.flatMap((n) => rows(n, 'no sample by that name')),
-          ...m.ambiguous.flatMap((n) => rows(n, 'more than one sample by that name')),
-          ...m.tubes.map(([n, t]) => `${n}: no sample with tube ${t}`)
-        ];
-        for (const [idx, qb] of m.fills) biosamples.push([idx, 'biosample_export_entity_id', qb]);
+      const sent = picks.length
+        ? await pyworker.preflight({ op: 'studies', data: b.blob, projects: picks, reason: 'the Qiita study picked to load the run' })
+        : b;
+      const key = `${fileSha} ${JSON.stringify(picks)}`;
+      const res = presubmits.get(key) ?? (await api.presubmitPreflight(base64(sent.blob), b.converted));
+      if (!res.ok) {
+        const said = 'refused' in res ? '' : /[.!?]$/.test(res.detail) ? res.detail : `${res.detail}.`;
+        prep =
+          'refused' in res
+            ? { state: 'refused', problems: presubmitItems(res.refused.problems, sent.inputs, sent.projects) }
+            : { state: 'error', message: res.status >= 400 ? `Qiita refused: ${said}` : `The samples can’t be prepared: ${said} Try again.` };
+        return;
       }
-      read = await pyworker.preflight({ op: 'fill', data: b.blob, biosamples, projects, reason: 'matched to the Qiita study' });
+      presubmits.set(key, res);
+      const back = await pyworker.preflight({ op: 'read', data: unbase64(res.data.presubmitted_preflight), name: poolFileName });
+      read = back;
+      prep = { state: 'ok', ...presubmitted(sent.inputs, back.inputs), warnings: presubmitItems(res.data.warnings, sent.inputs, sent.projects) };
     } catch (e) {
-      err = e instanceof Error ? e.message : String(e);
-    } finally {
-      busy = '';
+      prep = { state: 'error', message: `The sheet can’t be prepared: ${e instanceof Error ? e.message : String(e)}` };
     }
-  }
-
-  async function biosamplesOf(s: number): Promise<KnownBiosample[]> {
-    const idxs = await api.biosampleIdxs(s);
-    if (!idxs.ok) throw new Error(`The study’s samples can’t be read (${idxs.detail}).`);
-    const known: KnownBiosample[] = [];
-    for (let k = 0; k < idxs.data.idxs.length; k += 12) {
-      const got = await Promise.all(idxs.data.idxs.slice(k, k + 12).map((b) => api.studyBiosample(s, b)));
-      for (const g of got)
-        if (g.ok) {
-          const name = (g.data.local_metadata as Record<string, { value?: unknown }> | undefined)?.sample_name?.value;
-          known.push({
-            export_entity_id: g.data.export_entity_id,
-            sample_name: typeof name === 'string' ? name : null,
-            matrix_tube_id: g.data.matrix_tube_id ?? null
-          });
-        }
-    }
-    return known;
   }
 
   function download() {
@@ -264,7 +246,7 @@
   let rosterFor: Uint8Array | null = null;
   $effect(() => {
     const r = read;
-    if (!r || r.problem || !r.samples.length || rosterFor === r.blob) return;
+    if (prep.state !== 'ok' || !r || r.problem || !r.samples.length || rosterFor === r.blob) return;
     rosterFor = r.blob;
     roster = { state: 'busy' };
     api.resolveRoster(r.samples.map((s) => ({ item_id: s.item_id, ...s.refs! }))).then(async (res) => {
@@ -287,7 +269,6 @@
     for (const x of roster.value.rows) n.set(x.primary_study_idx, (n.get(x.primary_study_idx) ?? 0) + 1);
     return [...n].map(([s, k]) => ({ label: roster.state === 'ok' ? (roster.value.studies.get(s) ?? '') : '', n: k }));
   });
-  const pickedStudy = (p: number) => studies.find((s) => s.study_idx === studyFor[p]);
 
   // The run: its folder on the ingest roots, and whether the registry holds it.
   type RunFound = {
@@ -437,15 +418,15 @@
   const plural = (n: number, what: string) => `${n} ${what}${n === 1 ? '' : 's'}`;
   /** The projects still without a study. */
   const unpicked = $derived((base?.projects ?? []).filter((p) => !p.export_entity_id && studyFor[p.project_idx] == null));
-  /** The sheet samples not found in their picked study. */
-  const notFound = $derived(Object.values(named).flat());
   const asvs = $derived(read?.kind === 'amplicon');
   const blockers = $derived.by(() => {
     const out: string[] = [];
     if (!read) return out;
-    if (read.problem) out.push(unpicked.length ? 'pick the study' : 'fix the samples');
+    if (unpicked.length) out.push('pick the study');
+    else if (prep.state === 'refused' || prep.state === 'error') out.push('fix the samples');
+    else if (prep.state !== 'ok') out.push('prepare the samples');
     if (!read.samples.length) out.push('the sheet has no samples');
-    if (roster.state === 'refused' || roster.state === 'error') out.push('fix the samples');
+    if (prep.state === 'ok' && (read.problem || roster.state === 'refused' || roster.state === 'error')) out.push('fix the samples');
     if (badBarcodes) out.push('fix the barcodes');
     if (!runId.trim()) out.push('enter the run ID');
     else if (run.state === 'error') out.push('fix the run ID');
@@ -454,7 +435,7 @@
     if (bams && (bams.missing.length || bams.ambiguous.length)) out.push('samples without a BAM');
     return out;
   });
-  const checking = $derived(roster.state === 'busy' || run.state === 'busy' || pool.state === 'busy' || !!busy);
+  const checking = $derived(prep.state === 'busy' || roster.state === 'busy' || run.state === 'busy' || pool.state === 'busy' || !!busy);
   const ready = $derived(
     !!me &&
       me !== 'unreachable' &&
@@ -713,6 +694,11 @@
     { name: 'asvs', label: 'ASVs', align: 'right', sortable: true }
   ];
 
+  const PROBLEM_COLS: Col<{ name: string; message: string }>[] = [
+    { name: 'name', label: 'Sample', mono: true },
+    { name: 'message', label: 'Problem' }
+  ];
+
   const ACTION_WORDS: Record<string, string> = {
     'bcl-convert': 'Convert and demultiplex',
     'golay-demux': 'Demultiplex',
@@ -852,13 +838,13 @@
             {#each base.projects.filter((p) => !p.export_entity_id) as p (p.project_idx)}
               <div class="flex flex-wrap items-center gap-2">
                 <span class="w-40 truncate text-gray-700" title={p.name}>{p.name}</span>
-                <Select class="w-96 max-w-full" bind:value={studyFor[p.project_idx]} onchange={applyStudies} disabled={!!busy} aria-label="Study for {p.name}">
+                <Select class="w-96 max-w-full" bind:value={studyFor[p.project_idx]} onchange={() => (prep = { state: 'idle' })} disabled={!!busy || prep.state === 'busy' || prep.state === 'ok'} aria-label="Study for {p.name}">
                   <option value={undefined}>Pick the study…</option>
                   {#each studies as s (s.study_idx)}<option value={s.study_idx}>{s.export_entity_id} · {s.title}</option>{/each}
                 </Select>
               </div>
             {/each}
-            {#if read.problem && !busy && Object.values(studyFor).every((s) => s == null)}
+            {#if unpicked.length && !busy}
               <p class="text-xs text-gray-500">The sheet doesn’t name its Qiita study. Pick the one its samples are in.</p>
             {/if}
           </section>
@@ -881,35 +867,53 @@
 
         <section class="space-y-2">
           {@render heading('Check')}
-          {#if read.problem && unpicked.length}
+          {#if unpicked.length}
             <p class="text-gray-500">Pick the study to check the samples.</p>
-          {:else if read.problem && !busy && notFound.length}
-            <Alert tone="error">
-              {plural(notFound.length, 'sample')} {notFound.length === 1 ? 'isn’t' : 'aren’t'} in {Object.keys(named).map((p) => pickedStudy(Number(p))?.export_entity_id).join(', ')}. Fix the sheet, or ask the study’s owner to add them:
-              <ul class="mt-1 list-disc pl-5 text-xs">
-                {#each notFound as x (x)}<li>{x}</li>{/each}
-              </ul>
+          {:else if prep.state === 'idle'}
+            <div class="flex flex-wrap items-center gap-2">
+              <Button onclick={prepare} disabled={!!busy}>Prepare samples</Button>
+              <span class="text-xs text-gray-500">Checks them in Qiita, links the controls and makes the blanks’ biosamples.</span>
+            </div>
+          {:else if prep.state === 'busy'}<Spinner label="Preparing the samples…" />
+          {:else if prep.state === 'error'}
+            <Alert tone="error">{prep.message}
+              {#snippet actions()}<Button size="xs" onclick={prepare}>Try again</Button>{/snippet}
             </Alert>
-          {:else if read.problem && !busy}
-            <Alert tone="error">The samples can’t be checked: {read.problem}</Alert>
-          {:else if roster.state === 'busy'}<Spinner label="Checking the samples…" />
-          {:else if roster.state === 'ok'}
-            <p>✓ {roster.value.rows.length} samples found in {byStudy.map((s) => (byStudy.length > 1 ? `${s.label} (${s.n})` : s.label)).join(', ')}</p>
-          {:else if roster.state === 'refused'}
-            {@const ps = roster.failure.problems}
-            {@const wrongStudy = ps.length === read.samples.length && ps.every((x) => x.message.includes('is not in the study'))}
-            <Alert tone="error">
-              {#if wrongStudy}
-                None of the sheet’s samples are in {Object.values(studyFor).map((i) => studies.find((x) => x.study_idx === i)?.export_entity_id).filter(Boolean).join(', ') || 'this study'}. Pick the study they were registered in.
-              {:else}
+          {:else if prep.state === 'refused'}
+            <Alert tone="error">{plural(prep.problems.length, 'problem')}; nothing was changed. Fix the sheet and drop it again.</Alert>
+            <div class="-mx-4 border-y border-gray-200">
+              <Grid columns={PROBLEM_COLS} rows={prep.problems} pageSize={25} compact search={prep.problems.length > 10} count={false} columnMenu={false} />
+            </div>
+          {:else if prep.state === 'ok'}
+            <p>
+              ✓ Prepared{prep.created.length
+                ? `: biosamples made for ${prep.created.slice(0, 4).join(', ')}${prep.created.length > 4 ? ` and ${prep.created.length - 4} more` : ''}`
+                : ''}{prep.named ? `${prep.created.length ? ';' : ':'} ${plural(prep.named, 'sample')} found by name` : ''}.
+            </p>
+            {#if prep.warnings.length}
+              <Alert tone="warn">
+                <ul class="list-disc pl-5 text-xs">
+                  {#each prep.warnings.slice(0, 8) as w, i (i)}<li>{w.name}: {w.message}</li>{/each}
+                  {#if prep.warnings.length > 8}<li>and {prep.warnings.length - 8} more</li>{/if}
+                </ul>
+              </Alert>
+            {/if}
+            {#if read.problem}
+              <Alert tone="error">The samples can’t be checked: {read.problem}</Alert>
+            {:else if roster.state === 'busy'}<Spinner label="Checking the samples…" />
+            {:else if roster.state === 'ok'}
+              <p>✓ {roster.value.rows.length} samples found in {byStudy.map((s) => (byStudy.length > 1 ? `${s.label} (${s.n})` : s.label)).join(', ')}</p>
+            {:else if roster.state === 'refused'}
+              {@const ps = roster.failure.problems}
+              <Alert tone="error">
                 {ps.length} of {read.samples.length} samples aren’t registered in Qiita, so nothing can be loaded yet. Ask the study’s owner to add them, or remove those rows from the sheet:
                 <ul class="mt-1 list-disc pl-5 text-xs">
                   {#each ps.slice(0, 8) as x (x.item_id)}<li>{nameOf.get(x.item_id)}: {x.message}</li>{/each}
                   {#if ps.length > 8}<li>and {ps.length - 8} more</li>{/if}
                 </ul>
-              {/if}
-            </Alert>
-          {:else if roster.state === 'error'}<Alert tone="error">{roster.message}</Alert>{/if}
+              </Alert>
+            {:else if roster.state === 'error'}<Alert tone="error">{roster.message}</Alert>{/if}
+          {/if}
 
           {#if pool.state === 'busy'}<Spinner label="Checking what the run already holds…" />
           {:else if pool.state === 'error'}<Alert tone="error">{pool.message}</Alert>

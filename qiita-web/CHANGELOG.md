@@ -14,13 +14,14 @@
 * Added a sample page, opened from ⌘K, listing the studies a sample is in, with Add to study. A study link opens its Samples tab with the sample's row highlighted.
 * Added Link samples on a study's Samples tab: paste handles, accessions or tube IDs and link them in one go.
 * Library prep works across several studies on one run: looked-up studies get their project facts, study and blank choices can be changed, and file names use public IDs.
+* Load a run prepares the sheet in Qiita before it registers anything: Prepare samples links the controls to their studies, makes biosamples for extraction blanks, and finds a legacy sheet's samples by name. The run is registered from the file Qiita returns. A refused sheet lists every problem, and a refused user sees Qiita's reason.
 
 ### Miscellaneous
 
 * The run page's pool rows no longer show ENA counts or a processing state.
 * A principal with no known name reads "unknown user", with its ID on hover.
 * Removed the run summary, failure triage, sample QC, plate and re-prep mockups from /demo.
-* Loading a run writes each matched biosample and study to the sheet's own sample and project, not to whichever one shares its name, and a replicate is matched by its sample's name, not its replicate name.
+* Load a run no longer matches a legacy sheet's samples to biosamples in the browser, and no longer checks the role and token scopes before Qiita does.
 * Add samples names the sheet's columns, which the bulk import now requires.
 
 ## Version 0.1.0
