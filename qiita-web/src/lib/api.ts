@@ -307,11 +307,11 @@ export const api = {
       })
     ),
   /** Bulk-import a plate's biosamples in one all-or-nothing call. Admin on the study. */
-  bulkImportBiosamples: (study_idx: number, rows: BiosampleRow[]) =>
+  bulkImportBiosamples: (study_idx: number, rows: BiosampleRow[], columns: string[]) =>
     call(
       client.POST('/api/v1/study/{study_idx}/biosample/bulk', {
         params: { path: { study_idx } },
-        body: { rows },
+        body: { rows, columns },
         ...T()
       })
     ),

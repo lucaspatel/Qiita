@@ -159,7 +159,9 @@
     if (!planned.ok) return planned;
     const created = await createFields(studyIdx, planned.data);
     if (!created.ok) return created;
-    return api.bulkImportBiosamples(studyIdx, samples());
+    // Every column in sheet order; the tube column is sent as the matrix_tube_id attribute.
+    const columns = effective.map((c) => (c.name === tubeColumn ? 'matrix_tube_id' : c.name));
+    return api.bulkImportBiosamples(studyIdx, samples(), columns);
   }
 
   async function upload() {

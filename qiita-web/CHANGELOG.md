@@ -21,6 +21,7 @@
 * A principal with no known name reads "unknown user", with its ID on hover.
 * Removed the run summary, failure triage, sample QC, plate and re-prep mockups from /demo.
 * Loading a run writes each matched biosample and study to the sheet's own sample and project, not to whichever one shares its name, and a replicate is matched by its sample's name, not its replicate name.
+* Add samples names the sheet's columns, which the bulk import now requires.
 
 ## Version 0.1.0
 
