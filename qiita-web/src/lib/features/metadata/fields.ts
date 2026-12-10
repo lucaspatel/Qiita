@@ -1,6 +1,6 @@
 // The study fields a set of metadata columns needs before it can be written. A metadata
 // write names each field by display name and never creates one, so a column the study
-// lacks is a 422 for the whole write. Used by Add samples and by saving the Samples tab.
+// lacks is a 422 for the whole write. Used by saving the Samples tab.
 
 import { api, type ApiResult, type BiosampleStudyField, type Schemas } from '$lib/api';
 

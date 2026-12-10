@@ -352,38 +352,6 @@ test('the tube column is recognised and sent apart from the metadata', async ({ 
   expect(sent[0].rows[0].metadata).not.toHaveProperty('matrix_tube_id');
 });
 
-test("a column named for a global field links to it; any other becomes the study's own field", async ({ page, api }) => {
-  const created: unknown[] = [];
-  api.on('post', '/api/v1/study/{study_idx}/biosample-field', (ctx) => {
-    created.push(ctx.body);
-    return biosampleField({ display_name: (ctx.body as { display_name: string }).display_name });
-  });
-  const { dialog } = await openUploader(page, api, { fields: [biosampleField()] });
-  await load(page, tsv(humans(2).map((r) => ({ sample_name: r.sample_name, host_common_name: r.host_common_name, sample_type: r.sample_type, diet: 'vegan', bmi: '22.5' }))));
-  await expect(dialog.getByText('4 new fields')).toBeVisible();
-  await uploadButton(page).click();
-  await expect(dialog.getByText(/✓ Created 2 biosamples/)).toBeVisible();
-  expect(created).toEqual([
-    { display_name: 'host_common_name', biosample_global_field_idx: 4 },
-    { display_name: 'sample_type', data_type: 'text' },
-    { display_name: 'diet', data_type: 'text' },
-    { display_name: 'bmi', data_type: 'numeric' }
-  ]);
-});
-
-test('a numeric column with "NA" for a missing value is still created as a number', async ({ page, api }) => {
-  const created: unknown[] = [];
-  api.on('post', '/api/v1/study/{study_idx}/biosample-field', (ctx) => {
-    created.push(ctx.body);
-    return biosampleField({ display_name: (ctx.body as { display_name: string }).display_name });
-  });
-  const { dialog } = await openUploader(page, api);
-  await load(page, tsv(humans(3).map((r, i) => ({ ...r, bmi: i === 1 ? 'NA' : '22.5' }))));
-  await uploadButton(page).click();
-  await expect(dialog.getByText(/✓ Created 3 biosamples/)).toBeVisible();
-  expect(created).toContainEqual({ display_name: 'bmi', data_type: 'numeric' });
-});
-
 test('re-uploading a sheet the study already has says there is nothing to add', async ({ page, api }) => {
   const { dialog, sent } = await openUploader(page, api, { stored: humans(2) });
   await load(page, tsv(humans(2)));

@@ -14,12 +14,14 @@
 * Added a sample page, opened from ⌘K, listing the studies a sample is in, with Add to study. A study link opens its Samples tab with the sample's row highlighted.
 * Added Link samples on a study's Samples tab: paste handles, accessions or tube IDs and link them in one go.
 * Library prep works across several studies on one run: looked-up studies get their project facts, study and blank choices can be changed, and file names use public IDs.
+* Add samples shows the import's report of how each column will be used before anything is created, and uploads once it is approved. A column that would become a new field can be renamed to an existing field the report suggests, shown with that field's type and description; Undo takes the rename back.
 
 ### Miscellaneous
 
 * The run page's pool rows no longer show ENA counts or a processing state.
 * A principal with no known name reads "unknown user", with its ID on hover.
 * Removed the run summary, failure triage, sample QC, plate and re-prep mockups from /demo.
+* Add samples no longer creates fields itself: the import creates each new column's field, as text, once its report is approved. A column of numbers is no longer created as a numeric field, and a column named by a global field's internal name is no longer linked to that field.
 
 ## Version 0.1.0
 

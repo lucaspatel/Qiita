@@ -29,8 +29,9 @@ export type Ok<P extends keyof paths, M extends Method> =
     : never;
 
 export type Ctx = { params: Record<string, string>; query: URLSearchParams; body: unknown; request: Request };
-/** A non-success answer: the API's `{detail}` error shape. */
-export type Fail = { status: number; detail: string };
+/** A non-success answer: the API's `{detail}` error shape. A structured detail (a bulk
+ *  import's report to approve) is an object. */
+export type Fail = { status: number; detail: string | object };
 type Handler<P extends keyof paths, M extends Method> = (ctx: Ctx) => Ok<P, M> | Fail | Promise<Ok<P, M> | Fail>;
 
 type Entry = { method: string; template: string; re: RegExp; keys: string[]; fn: (ctx: Ctx) => unknown };

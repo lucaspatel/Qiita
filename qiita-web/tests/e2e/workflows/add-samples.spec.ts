@@ -30,7 +30,7 @@ async function load(page: Page, text = SHEET, name = 'plate1.tsv') {
   await page.getByRole('dialog').locator('input[type=file]').first().setInputFiles({ name, mimeType: 'text/tab-separated-values', buffer: Buffer.from(text) });
 }
 
-const uploadButton = (page: Page) => page.getByRole('dialog').getByRole('button', { name: /^(Upload \d+ samples?|Uploading…)$/ });
+const uploadButton = (page: Page) => page.getByRole('dialog').getByRole('button', { name: /^((Approve and )?[Uu]pload \d+ samples?|Uploading…)$/ });
 
 test('the picker offers the sheet types it reads', async ({ page, api }) => {
   const dialog = await openUploader(page, api);
@@ -70,9 +70,44 @@ test('each row is sent by its sample_name, its tube apart, and only non-empty fi
           metadata: { host_common_name: 'mouse', ph: '6.8', notes: 'low volume' },
           matrix_tube_id: null
         }
-      ]
+      ],
+      columns: ['host_common_name', 'ph', 'notes', 'matrix_tube_id']
     }
   ]);
+});
+
+test('a report to approve is shown, and approving sends its code', async ({ page, api }) => {
+  const codes: unknown[] = [];
+  api.on('post', '/api/v1/study/{study_idx}/biosample/bulk', (ctx) => {
+    const code = (ctx.body as { approval_code?: string }).approval_code;
+    codes.push(code);
+    if (code === '0123456789ab') return bulkImported(10, 2);
+    return {
+      status: 409,
+      detail: {
+        message: 'Review the report, then send it again with its approval code.',
+        approval_code: '0123456789ab',
+        report: {
+          global_field_columns: [],
+          study_field_columns: [],
+          new_study_local_field_columns: [{ column: 'notes', near_matches: [{ name: 'note', source: 'study', name_kind: 'display_name' }] }],
+          blank_cells: [{ column: 'notes', blank_count: 1, row_count: 2 }],
+          blank_attribute_cells: [{ column: 'matrix_tube_id', blank_count: 1, row_count: 2 }],
+          empty_columns: [],
+          new_owner_biosample_id_field: null
+        }
+      }
+    };
+  });
+  const dialog = await openUploader(page, api);
+  await load(page);
+  await uploadButton(page).click();
+  await expect(dialog.getByText('Nothing is created until you approve.', { exact: false })).toBeVisible();
+  await expect(dialog.getByRole('button', { name: 'Rename to note' })).toBeVisible();
+  await expect(dialog.getByText('notes (1 of 2), matrix_tube_id (1 of 2)', { exact: false })).toBeVisible();
+  await dialog.getByRole('button', { name: 'Approve and upload 2 samples' }).click();
+  await expect(dialog.getByText('✓ Created 2 biosamples (QB10–QB11).')).toBeVisible();
+  expect(codes).toEqual([undefined, '0123456789ab']);
 });
 
 test('a study with no sample id field yet stores the ids under a new one', async ({ page, api }) => {
@@ -81,7 +116,6 @@ test('a study with no sample id field yet stores the ids under a new one', async
     names.push(...(ctx.body as { rows: { owner_biosample_id_field_name: string }[] }).rows.map((r) => r.owner_biosample_id_field_name));
     return bulkImported(10, 2);
   });
-  api.on('post', '/api/v1/study/{study_idx}/biosample-field', (ctx) => biosampleField({ display_name: (ctx.body as { display_name: string }).display_name }));
   const dialog = await openUploader(page, api, []);
   await load(page);
   await expect(dialog.getByText('(new)')).toBeVisible();
@@ -151,36 +185,13 @@ test('the upload button is disabled while the upload is in flight', async ({ pag
   expect(sent).toBe(1);
 });
 
-test('the columns the study lacks become its fields before the samples are sent', async ({ page, api }) => {
-  const calls: unknown[] = [];
-  api.on('post', '/api/v1/study/{study_idx}/biosample-field', (ctx) => {
-    calls.push(ctx.body);
-    return biosampleField({ display_name: (ctx.body as { display_name: string }).display_name });
-  });
-  api.on('post', '/api/v1/study/{study_idx}/biosample/bulk', () => {
-    calls.push('bulk');
-    return bulkImported(10, 2);
-  });
-  const dialog = await openUploader(page, api, [biosampleField()]);
-  await load(page);
-  await expect(dialog.getByText('3 new fields')).toBeVisible();
-  await uploadButton(page).click();
-  await expect(dialog.getByText(/✓ Created 2 biosamples/)).toBeVisible();
-  expect(calls).toEqual([
-    { display_name: 'host_common_name', biosample_global_field_idx: 4 },
-    { display_name: 'ph', data_type: 'numeric' },
-    { display_name: 'notes', data_type: 'text' },
-    'bulk'
-  ]);
-});
-
-test('a refused field stops the upload before any sample is sent', async ({ page, api }) => {
+test('no field is created before the report is approved: the import creates them', async ({ page, api }) => {
   let bulk = 0;
-  api.on('post', '/api/v1/study/{study_idx}/biosample-field', () => ({ status: 403, detail: 'member access required' }));
   api.on('post', '/api/v1/study/{study_idx}/biosample/bulk', () => (bulk++, bulkImported(10, 2)));
   const dialog = await openUploader(page, api, [biosampleField()]);
   await load(page);
   await uploadButton(page).click();
-  await expect(dialog.getByText('HTTP 403 — creating field host_common_name: member access required')).toBeVisible();
-  expect(bulk).toBe(0);
+  await expect(dialog.getByText(/✓ Created 2 biosamples/)).toBeVisible();
+  expect(bulk).toBe(1);
+  expect(api.calls.filter((c) => c.startsWith('POST') && c.endsWith('/biosample-field'))).toEqual([]);
 });
