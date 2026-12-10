@@ -1,6 +1,5 @@
 import { expect, type Page } from '@playwright/test';
 import type { FakeApi } from '../api';
-import { LOAD_RUN_SCOPES } from '../../../src/lib/registerRun';
 import { expectAccessible, expectFitsViewport, expectTapTargets } from '../checks';
 import { test } from '../fixtures';
 import { smokePage } from '../smoke';
@@ -29,7 +28,7 @@ async function openDialog(page: Page, button: string, title: string) {
 }
 
 const wetLabAdmin = (api: FakeApi) =>
-  api.reply('get', '/api/v1/auth/whoami', { kind: 'human', principal_idx: 1, email: 'tech@example.org', system_role: 'wet_lab_admin', scopes: [...LOAD_RUN_SCOPES], profile_complete: true });
+  api.reply('get', '/api/v1/auth/whoami', { kind: 'human', principal_idx: 1, email: 'tech@example.org', system_role: 'wet_lab_admin', scopes: ['study:read', 'biosample:read', 'prep_sample:read', 'prep_sample:write', 'reference:read'], profile_complete: true });
 
 const DIALOGS: { button: string; title: string; shows: string; as?: (api: FakeApi) => void }[] = [
   { button: 'Import', title: 'Import from ENA', shows: 'Study accessions' },

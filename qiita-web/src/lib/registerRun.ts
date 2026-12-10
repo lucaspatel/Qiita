@@ -1,39 +1,9 @@
 import type { WorkTicketCreateRequest } from './api';
 
-// Registering a run from its pre-flight: the pure parts. Naming a legacy sheet's
-// samples (which carry only names) by a Qiita study's biosamples, and refusing a pool that
-// would register a sample the run already holds in another pool (the server keys
-// a pool on its pre-flight's bytes, so a changed pre-flight under a new name would
-// otherwise become a second pool of the same samples).
-
-/** A sheet sample, as registration reads it (`PreflightRead['samples']`). */
-export type SheetSample = {
-  item_id: string;
-  sample_name: string | null;
-  biosample_accession: string | null;
-  matrix_tube_id: string | null;
-  export_entity_id: string | null;
-  project: string;
-};
-
-/** A Qiita biosample, reduced to what a sheet can be matched on. */
-export type KnownBiosample = {
-  /** Its QB: every biosample has one. */
-  export_entity_id: string;
-  sample_name: string | null;
-  matrix_tube_id?: string | null;
-};
-
-export type BiosampleMatch = {
-  /** [sheet sample name, the biosample's QB], for `fill_identifiers`. */
-  fills: [string, string][];
-  /** Sheet samples with no biosample matching, by name. */
-  unmatched: string[];
-  /** Sheet samples more than one biosample matches, by name. */
-  ambiguous: string[];
-  /** [sheet sample name, its tube] for each tube no biosample of the study holds. */
-  tubes: [string, string][];
-};
+// Registering a run from its pre-flight: the pure parts. Saying what presubmit did to
+// the sheet, and refusing a pool that would register a sample the run already holds in
+// another pool (the server keys a pool on its pre-flight's bytes, so a changed
+// pre-flight under a new name would otherwise become a second pool of the same samples).
 
 /** The legacy Qiita id a study holds: its idx when created in the reserved legacy
  *  range, else the `old_qiita_study_id` its record carries. */
@@ -46,38 +16,58 @@ export function legacyStudyId(study: { study_idx: number; extra_metadata?: unkno
 /** Studies created below this idx hold their legacy Qiita id there. */
 export const LEGACY_RANGE_END = 25000;
 
-/** A legacy sample name without its `<qiita id>.` prefix. */
-export const unprefixed = (name: string, legacyId: string | null) =>
-  legacyId && name.startsWith(`${legacyId}.`) ? name.slice(legacyId.length + 1) : name;
+/** An input sample as presubmit names it (`PreflightRead['inputs']`). */
+export type InputSample = {
+  locator: string;
+  input_sample_idx: number;
+  sample_name: string | null;
+  is_control: boolean;
+  export_entity_id: string | null;
+};
 
-/** Match the sheet samples the pre-flight names by no identifier (an accession, a
- *  tube or a QB, which the server resolves itself) to `known` biosamples by sample
- *  name, the sheet's with its legacy `<id>.` prefix dropped. Replicates share a
- *  name, so a name is filled once. A tube is checked against `known` too: until every
- *  name matches the server cannot check it, so it would otherwise go unnamed. */
-export function matchBiosamples(
-  samples: SheetSample[],
-  known: KnownBiosample[],
-  legacyId: string | null
-): BiosampleMatch {
-  const byName = new Map<string, KnownBiosample[]>();
-  for (const b of known) if (b.sample_name) byName.set(b.sample_name, [...(byName.get(b.sample_name) ?? []), b]);
-  const out: BiosampleMatch = { fills: [], unmatched: [], ambiguous: [], tubes: [] };
-  const seen = new Set<string>();
-  const tube = (t: string) => t.replace(/^0+/, '');
-  const tubes = new Set(known.flatMap((b) => (b.matrix_tube_id ? [tube(b.matrix_tube_id)] : [])));
-  for (const s of samples) {
-    if (s.matrix_tube_id && !s.biosample_accession && !s.export_entity_id && !tubes.has(tube(s.matrix_tube_id)))
-      out.tubes.push([s.sample_name ?? s.item_id, s.matrix_tube_id]);
-    if (s.biosample_accession || s.export_entity_id || s.matrix_tube_id || !s.sample_name || seen.has(s.sample_name))
-      continue;
-    seen.add(s.sample_name);
-    const hits = byName.get(unprefixed(s.sample_name, legacyId)) ?? byName.get(s.sample_name) ?? [];
-    if (hits.length === 0) out.unmatched.push(s.sample_name);
-    else if (hits.length > 1) out.ambiguous.push(s.sample_name);
-    else out.fills.push([s.sample_name, hits[0].export_entity_id]);
-  }
-  return out;
+/** What presubmit wrote into the pre-flight, read by comparing the file sent with the
+ *  file returned: the controls it made biosamples for, by name, and how many samples
+ *  it found by name in their study. */
+export function presubmitted(sent: InputSample[], back: InputSample[]): { created: string[]; named: number } {
+  const before = new Map(sent.map((s) => [s.input_sample_idx, s.export_entity_id]));
+  const filled = back.filter((s) => s.export_entity_id && !before.get(s.input_sample_idx));
+  return {
+    created: filled.filter((s) => s.is_control).map((s) => s.sample_name ?? s.locator),
+    named: filled.filter((s) => !s.is_control).length
+  };
+}
+
+/** Presubmit's problems or warnings, each named as the sheet names it: an input sample
+ *  by its name (presubmit gives its locator, and puts the name in the message too), a
+ *  project by its name. */
+export function presubmitItems(
+  items: { item_id: string; message: string }[],
+  inputs: InputSample[],
+  projects: { name: string }[]
+): { name: string; message: string }[] {
+  const byLocator = new Map(inputs.map((s) => [s.locator, s]));
+  const isProject = new Set(projects.map((p) => p.name));
+  return items.map(({ item_id, message }) => {
+    const s = byLocator.get(item_id);
+    if (s) return { name: s.sample_name ?? item_id, message: message.replace(/^sample_name (['"]).*?\1: /, '') };
+    return { name: isProject.has(item_id) ? `project ${item_id}` : item_id, message };
+  });
+}
+
+/** What to say when presubmit fails other than by listing problems, and whether trying
+ *  again is safe: presubmit makes an unnamed control's biosample anew each time it
+ *  runs, so only an answer that says nothing was written (a 503 deadlock or lock
+ *  timeout) may be retried. A request whose answer never arrived (status 0: a timeout or
+ *  a dropped connection) may have been written. */
+export function presubmitFailure(res: { status: number; detail: string }): { message: string; retry: boolean } {
+  const d = /[.!?]$/.test(res.detail) ? res.detail : `${res.detail}.`;
+  if (res.status === 0)
+    return {
+      message: `Qiita’s answer didn’t arrive (${res.detail}), so it may have prepared the sheet anyway. Preparing it again could make its controls’ biosamples twice: ask a Qiita admin first.`,
+      retry: false
+    };
+  if (res.status === 503) return { message: `Qiita was busy and changed nothing (${res.detail}). Try again.`, retry: true };
+  return { message: res.status >= 500 ? `Qiita failed: ${d}` : `Qiita refused: ${d}`, retry: false };
 }
 
 /** One existing pool of the run, with its samples' biosamples by pool item id. */
@@ -124,21 +114,6 @@ export function poolLabel(p: Pick<ExistingPool, 'filename' | 'created_at'>): str
   const when = p.created_at ? ` on ${p.created_at.slice(0, 10)}` : '';
   return `${p.filename ?? 'an earlier sheet'}${when}`;
 }
-
-/** The scopes the load-run flow calls with: reading studies, biosamples and runs,
- *  registering runs, pools and samples, and picking a reference for processing.
- *  Its routes also need the wet_lab_admin role (naming a run folder, listing a
- *  pool's samples, submitting the load). */
-export const LOAD_RUN_SCOPES = [
-  'study:read',
-  'biosample:read',
-  'prep_sample:read',
-  'prep_sample:write',
-  'reference:read'
-] as const;
-
-/** `LOAD_RUN_SCOPES` the caller's token lacks. */
-export const missingScopes = (have: readonly string[]) => LOAD_RUN_SCOPES.filter((s) => !have.includes(s));
 
 /** The last line of a Pyodide error (a Python traceback), its exception's message. */
 function pythonMessage(raw: string): string {
@@ -322,6 +297,9 @@ export function base64(bytes: Uint8Array): string {
   for (let i = 0; i < bytes.length; i += 0x8000) s += String.fromCharCode(...bytes.subarray(i, i + 0x8000));
   return btoa(s);
 }
+
+/** Base64 as bytes: the pre-flight presubmit returns. */
+export const unbase64 = (b64: string) => Uint8Array.from(atob(b64), (c) => c.charCodeAt(0));
 
 // --- loading the reads: what the CLI ingest gestures submit after registering ---
 

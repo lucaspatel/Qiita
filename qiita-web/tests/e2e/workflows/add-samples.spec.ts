@@ -38,7 +38,7 @@ test('the picker offers the sheet types it reads', async ({ page, api }) => {
   expect(accept).toEqual(expect.arrayContaining(['.tsv', '.csv']));
 });
 
-test('each row is sent by its sample_name, its tube apart, and only non-empty fields', async ({ page, api }) => {
+test('each row is sent by its sample_name, its tube apart, and only non-empty fields, with every column named', async ({ page, api }) => {
   const bodies: unknown[] = [];
   const studies: string[] = [];
   api.on('post', '/api/v1/study/{study_idx}/biosample/bulk', (ctx) => {

@@ -196,10 +196,10 @@ const runPermanova = async (groups, key) => {
 
 // A run pre-flight read for registration (static/preflight_register.py). The
 // pre-flight's bytes cross as a Uint8Array and come back as one.
-const runPreflight = async ({ op, data, name, biosamples, projects, reason, texts }) => {
+const runPreflight = async ({ op, data, name, projects, reason, texts }) => {
   await ensure('preflight');
   pyodide.globals.set('_pf_data', data ?? null);
-  pyodide.globals.set('_pf_args', JSON.stringify({ name, biosamples, projects, reason, texts }));
+  pyodide.globals.set('_pf_args', JSON.stringify({ name, projects, reason, texts }));
   try {
     return toJs(
       await pyodide.runPythonAsync(
@@ -209,7 +209,7 @@ const runPreflight = async ({ op, data, name, biosamples, projects, reason, text
             ? "read_preflight(_pf_data.to_bytes(), _a['name'])"
             : op === 'build'
               ? "build_amplicon(_a['texts'])"
-              : "fill_identifiers(_pf_data.to_bytes(), _a['biosamples'], _a['projects'], _a['reason'])")
+              : "set_studies(_pf_data.to_bytes(), _a['projects'], _a['reason'])")
       )
     );
   } finally {

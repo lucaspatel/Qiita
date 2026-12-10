@@ -6,16 +6,17 @@ import {
   firstSentence,
   legacyStudyId,
   loadTickets,
-  matchBiosamples,
-  missingScopes,
   pairBams,
   poolOutcomes,
   poolVerdict,
+  presubmitFailure,
+  presubmitItems,
+  presubmitted,
   runFolderErrorText,
   sampleLabels,
   sharedTubes,
   sheetErrorText,
-  unprefixed,
+  unbase64,
   type ExistingPool
 } from './registerRun';
 
@@ -27,49 +28,70 @@ describe('legacyStudyId', () => {
   });
 });
 
-describe('matchBiosamples', () => {
-  const s = (name: string, ids: { acc?: string; tube?: string; qb?: string } = {}) => ({
-    item_id: name,
-    sample_name: name,
-    biosample_accession: ids.acc ?? null,
-    matrix_tube_id: ids.tube ?? null,
-    export_entity_id: ids.qb ?? null,
-    project: 'P'
+describe('presubmitted', () => {
+  const at = (idx: number, sample_type: 'standard' | 'extraction_blank', export_entity_id: string | null, sample_name: string | null = `s${idx}`) => ({
+    locator: `input_sample_idx=${idx};run=R;plate=P`,
+    input_sample_idx: idx,
+    sample_name,
+    is_control: sample_type !== 'standard',
+    export_entity_id
   });
-  const known = [
-    { export_entity_id: 'QB1', sample_name: 'BLANK.1.E12' },
-    { export_entity_id: 'QB2', sample_name: 'mouse.2' },
-    { export_entity_id: 'QB4', sample_name: 'dup' },
-    { export_entity_id: 'QB5', sample_name: 'dup' }
+  it('names the controls presubmit made a biosample for, and counts the samples it found by name', () => {
+    const sent = [at(1, 'standard', 'QB1'), at(2, 'standard', null), at(3, 'extraction_blank', null), at(4, 'extraction_blank', 'QB4'), at(5, 'extraction_blank', null, null)];
+    const back = [at(1, 'standard', 'QB1'), at(2, 'standard', 'QB2'), at(3, 'extraction_blank', 'QB9'), at(4, 'extraction_blank', 'QB4'), at(5, 'extraction_blank', 'QB10', null)];
+    expect(presubmitted(sent, back)).toEqual({ created: ['s3', 'input_sample_idx=5;run=R;plate=P'], named: 1 });
+  });
+  it('says nothing was made when nothing changed', () => {
+    const same = [at(1, 'standard', 'QB1'), at(2, 'extraction_blank', 'QB2')];
+    expect(presubmitted(same, same)).toEqual({ created: [], named: 0 });
+  });
+});
+
+describe('presubmitFailure', () => {
+  it('offers a retry only where Qiita says it changed nothing', () => {
+    expect(presubmitFailure({ status: 503, detail: 'lock wait timed out' })).toEqual({
+      message: 'Qiita was busy and changed nothing (lock wait timed out). Try again.',
+      retry: true
+    });
+    expect(presubmitFailure({ status: 403, detail: "missing required scope 'study:write'" })).toEqual({
+      message: "Qiita refused: missing required scope 'study:write'.",
+      retry: false
+    });
+    expect(presubmitFailure({ status: 409, detail: 'tube 0363 is taken.' }).message).toBe('Qiita refused: tube 0363 is taken.');
+    expect(presubmitFailure({ status: 500, detail: 'boom' })).toEqual({ message: 'Qiita failed: boom.', retry: false });
+  });
+  it('says a request whose answer never arrived may have been written, and offers no retry', () => {
+    for (const detail of ['request timed out after 120s — backend unreachable?', 'network error: TypeError: Failed to fetch']) {
+      const f = presubmitFailure({ status: 0, detail });
+      expect(f.retry).toBe(false);
+      expect(f.message).toBe(`Qiita’s answer didn’t arrive (${detail}), so it may have prepared the sheet anyway. Preparing it again could make its controls’ biosamples twice: ask a Qiita admin first.`);
+    }
+  });
+});
+
+describe('presubmitItems', () => {
+  const inputs = [
+    { locator: 'input_sample_idx=1;run=R;plate=P', input_sample_idx: 1, sample_name: 'mouse.2', is_control: false, export_entity_id: null },
+    { locator: 'input_sample_idx=2;run=R;plate=P', input_sample_idx: 2, sample_name: null, is_control: false, export_entity_id: 'QB2' }
   ];
-  it('matches by name without the legacy prefix', () => {
-    const m = matchBiosamples([s('16541.BLANK.1.E12'), s('mouse.2'), s('dup'), s('nope')], known, '16541');
-    expect(m.fills).toEqual([
-      ['16541.BLANK.1.E12', 'QB1'],
-      ['mouse.2', 'QB2']
+  it('names a sample by its name, without the name the message repeats, and a project as one', () => {
+    expect(
+      presubmitItems(
+        [
+          { item_id: 'input_sample_idx=1;run=R;plate=P', message: "sample_name 'mouse.2': is flagged do-not-use, so presubmit leaves it out" },
+          { item_id: 'input_sample_idx=2;run=R;plate=P', message: 'there is no biosample QB2' },
+          { item_id: 'MyProject', message: 'has no study identifier' },
+          { item_id: 'unknown', message: 'x' }
+        ],
+        inputs,
+        [{ name: 'MyProject' }]
+      )
+    ).toEqual([
+      { name: 'mouse.2', message: 'is flagged do-not-use, so presubmit leaves it out' },
+      { name: 'input_sample_idx=2;run=R;plate=P', message: 'there is no biosample QB2' },
+      { name: 'project MyProject', message: 'has no study identifier' },
+      { name: 'unknown', message: 'x' }
     ]);
-    expect(m.ambiguous).toEqual(['dup']);
-    expect(m.unmatched).toEqual(['nope']);
-  });
-  it('leaves a sample the pre-flight already names', () => {
-    expect(matchBiosamples([s('mouse.2', { tube: 'T1' }), s('mouse.2', { acc: 'SAMEA1' })], known, null).fills).toEqual(
-      []
-    );
-  });
-  it('fills a replicated name once', () => {
-    expect(matchBiosamples([s('mouse.2'), s('mouse.2')], known, null).fills).toHaveLength(1);
-  });
-  it('names each tube the study holds no biosample for, zero-padded or not', () => {
-    const k = [
-      { export_entity_id: 'QB1', sample_name: 'a', matrix_tube_id: '0363156740' },
-      { export_entity_id: 'QB2', sample_name: 'b', matrix_tube_id: null }
-    ];
-    const m = matchBiosamples([s('a', { tube: '363156740' }), s('x', { tube: '363999999' }), s('nope')], k, null);
-    expect(m.tubes).toEqual([['x', '363999999']]);
-    expect(m.unmatched).toEqual(['nope']);
-  });
-  it('keeps a name that only looks prefixed', () => {
-    expect(unprefixed('16541.x', '1654')).toBe('16541.x');
   });
 });
 
@@ -227,16 +249,11 @@ describe('sharedTubes', () => {
   });
 });
 
-describe('missingScopes', () => {
-  it('lists the load-run scopes a token lacks', () => {
-    expect(missingScopes(['study:read', 'biosample:read', 'prep_sample:read'])).toEqual(['prep_sample:write', 'reference:read']);
-  });
-});
-
 describe('base64', () => {
-  it('encodes past one chunk', () => {
+  it('encodes past one chunk, and decodes back', () => {
     const b = new Uint8Array(70000).map((_, i) => i % 251);
     expect(atob(base64(b)).length).toBe(70000);
+    expect(unbase64(base64(b))).toEqual(b);
   });
 });
 

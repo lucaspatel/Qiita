@@ -129,6 +129,10 @@ describe('errorDetail', () => {
     expect(errorDetail(body, 'fb')).toBe('roster invalid — rows[1].well: duplicate — pool: P1, count: 2');
   });
 
+  it('says a refusal that words itself in its own words', () => {
+    expect(errorDetail({ detail: { detail: 'profile incomplete', reason: 'profile_incomplete' } }, 'fb')).toBe('profile incomplete');
+  });
+
   it('never shows "[object Object]" for an item it cannot name', () => {
     expect(errorDetail({ detail: [{ weird: true }, 7] }, 'fb')).toBe('{"weird":true}; 7');
     expect(errorDetail({ detail: {} }, 'fb')).toBe('{}');
@@ -282,6 +286,14 @@ describe('resolveRoster', () => {
     expect(await api.bulkLinkBiosamples(7, 'export_entity_id', ['QB1', 'QB9'])).toEqual({ ok: false, status: 422, refused });
   });
 
+  it('presubmitPreflight keeps its refusal the same way, and an incomplete profile is its own words', async () => {
+    const refused = { message: '2 items have problems', problems: [{ item_id: 'MyProject', message: 'has no study identifier' }] };
+    answer(() => json(422, { detail: refused }));
+    expect(await api.presubmitPreflight('U1E=', true)).toEqual({ ok: false, status: 422, refused });
+    answer(() => json(422, { detail: { detail: 'profile incomplete', reason: 'profile_incomplete' } }));
+    expect(await api.presubmitPreflight('U1E=', true)).toEqual({ ok: false, status: 422, detail: 'profile incomplete' });
+  });
+
   it('reads any other 422 as an ordinary detail', async () => {
     answer(() => json(422, { detail: [{ loc: ['body', 'rows'], msg: 'field required' }] }));
     expect(await api.resolveRoster([])).toEqual({ ok: false, status: 422, detail: 'body.rows: field required' });
@@ -333,6 +345,7 @@ describe('each helper fills its path from its arguments', () => {
     ['submitWorkTicket', () => api.submitWorkTicket({} as never), 'POST', '/work-ticket'],
     ['poolCompletion', () => api.poolCompletion(5, 6), 'GET', '/sequencing-run/5/sequenced-pool/6/completion'],
     ['lookupRuns', () => api.lookupRuns(['r']), 'POST', '/sequencing-run/lookup-by-instrument-run-id'],
+    ['presubmitPreflight', () => api.presubmitPreflight('U1E=', false), 'POST', '/biosample/presubmit-preflight'],
     ['inspectRunFolder', () => api.inspectRunFolder({} as never), 'POST', '/run-folder/inspect'],
     ['createSequencedSample', () => api.createSequencedSample(5, 6, {} as never), 'POST', '/sequencing-run/5/sequenced-pool/6/sequenced-sample'],
     ['sequencingRun', () => api.sequencingRun(5), 'GET', '/sequencing-run/5'],

@@ -12,7 +12,9 @@ Each sample carries every identifier the pre-flight holds for its biosample and
 studies (`refs`, shaped as POST /biosample/resolve-roster takes them, as the CLI's
 `preflight.sample_refs` builds them). A legacy sheet holds none, only sample
 names: its samples are still listed, `problem` holds the strict reader's refusal,
-and `fill_identifiers` writes them with kl-run-preflight's own audited setters.
+and `set_studies` writes each project's study with kl-run-preflight's own audited
+setter, keyed by `project_idx`, as the CLI's `convert-legacy` does. Presubmit
+(POST /biosample/presubmit-preflight) fills in the biosamples.
 """
 
 import ast
@@ -24,26 +26,44 @@ import warnings
 from run_preflight import (
     get_amplicon_sample_info,
     get_illumina_sample_info,
+    get_input_sample_identities,
     get_pacbio_sample_info,
+    get_project_identities,
     load_db_bytes,
     load_legacy_csv,
     load_legacy_csv_text,
-    set_input_sample_identifier,
     set_project_identifier,
 )
 from run_preflight.amplicon_spec import COLUMNS as AMPLICON_COLUMNS
 from run_preflight.amplicon_spec import GROUP_KEYS as AMPLICON_GROUP_KEYS
-from run_preflight.db import get_run_legacy_format, get_single_run_idx
+from run_preflight.constants import SAMPLE_TYPE_STANDARD
+from run_preflight.db import get_run_legacy_format, get_run_projects, get_single_run_idx
 from run_preflight.file_io import dump_db_bytes
 from run_preflight.protocol_spec import grain_violations
 
 SQLITE_MAGIC = b"SQLite format 3\x00"
 
-# kind -> (strict accessor, run view, the view's per-sample id column)
+# kind -> (strict accessor, run view, the view's per-sample id column, what loads the
+# sample's reads: its PacBio BAM's barcode, or its Golay barcode and orientation)
 KINDS = {
-    "illumina": (get_illumina_sample_info, "run_illumina_sample", "illumina_sample_idx"),
-    "pacbio": (get_pacbio_sample_info, "run_pacbio_sample", "pacbio_sample_idx"),
-    "amplicon": (get_amplicon_sample_info, "run_amplicon_sample", "prepped_sample_idx"),
+    "illumina": (
+        get_illumina_sample_info,
+        "run_illumina_sample",
+        "illumina_sample_idx",
+        "NULL, NULL",
+    ),
+    "pacbio": (
+        get_pacbio_sample_info,
+        "run_pacbio_sample",
+        "pacbio_sample_idx",
+        "barcode_id, NULL",
+    ),
+    "amplicon": (
+        get_amplicon_sample_info,
+        "run_amplicon_sample",
+        "prepped_sample_idx",
+        "barcode, barcodes_are_rc",
+    ),
 }
 
 
@@ -83,7 +103,7 @@ def _describe(conn, blob: bytes, converted: bool) -> dict:
         kind = "pacbio"
     else:
         kind = "illumina"
-    accessor, view, idx_col = KINDS[kind]
+    accessor, view, idx_col, barcode_cols = KINDS[kind]
     run = conn.execute(
         "SELECT r.experiment_name, r.run_date, r.instrument_type, r.external_run_id,"
         " p.name, a.name FROM processing_run r"
@@ -92,20 +112,21 @@ def _describe(conn, blob: bytes, converted: bool) -> dict:
         " WHERE r.run_idx = ?",
         (run_idx,),
     ).fetchone()
-    rows = conn.execute(
-        f"SELECT rs.{idx_col}, rs.sample_name, ins.biosample_accession, ins.matrix_tube_id,"
-        " st.name, rs.project_name, ins.biosample_export_entity_id FROM " + view + " rs"
-        " JOIN input_sample ins ON ins.input_sample_idx = rs.input_sample_idx"
-        " JOIN sample_type st ON st.sample_type_idx = ins.sample_type_idx"
-        f" WHERE rs.run_idx = ? AND rs.do_not_use = 0 ORDER BY rs.{idx_col}",
+    # The pairing of each pool item with its input sample and barcode, read from the
+    # run view: the only accessor that gives it is the strict read, which refuses a
+    # sheet whose samples presubmit has not named yet.
+    items = conn.execute(
+        f"SELECT {idx_col}, input_sample_idx, {barcode_cols} FROM {view}"
+        f" WHERE run_idx = ? AND do_not_use = 0 ORDER BY {idx_col}",
         (run_idx,),
     ).fetchall()
-    projects = conn.execute(
-        "SELECT project_name, external_project_id, bioproject_accession,"
-        " study_export_entity_id FROM project ORDER BY project_name"
-    ).fetchall()
+    # Do-not-use samples too: presubmit names them by locator in its warnings.
+    identities = get_input_sample_identities(conn, include_do_not_use=True)
+    samples = {i.input_sample_idx: i for i in identities}
+    projects = get_project_identities(conn)
+    external_ids = dict(get_run_projects(conn, run_idx))
     # The strict read is what registration and the CLI use; its refusal is shown.
-    problem, refs, barcodes = None, {}, {}
+    problem, refs = None, {}
     try:
         for i in accessor(conn):
             refs[str(i.sample_idx)] = {
@@ -113,13 +134,6 @@ def _describe(conn, blob: bytes, converted: bool) -> dict:
                 "primary_project": _ref(i.primary_project),
                 "secondary_projects": [_ref(p) for p in i.secondary_projects],
             }
-            # What loads the sample's reads: its PacBio BAM's barcode, or its
-            # Golay barcode and orientation for the demux roster.
-            row = i.kind_row
-            if kind == "pacbio":
-                barcodes[str(i.sample_idx)] = (row.barcode_id, None)
-            elif kind == "amplicon":
-                barcodes[str(i.sample_idx)] = (row.barcode, bool(row.barcodes_are_rc))
     except ValueError as exc:
         problem = str(exc)
     return {
@@ -138,27 +152,39 @@ def _describe(conn, blob: bytes, converted: bool) -> dict:
         },
         "projects": [
             {
-                "name": p[0],
-                "external_project_id": p[1],
-                "bioproject_accession": p[2],
-                "export_entity_id": p[3],
+                "project_idx": p.project_idx,
+                "name": p.project_name,
+                "external_project_id": external_ids[p.project_name],
+                "bioproject_accession": p.identifiers.bioproject_accession,
+                "export_entity_id": p.identifiers.study_export_entity_id,
             }
-            for p in projects
+            for p in projects.values()
+        ],
+        "inputs": [
+            {
+                "locator": i.locator,
+                "input_sample_idx": i.input_sample_idx,
+                "sample_name": i.sample_name,
+                "is_control": i.sample_type != SAMPLE_TYPE_STANDARD,
+                "export_entity_id": i.biosample.biosample_export_entity_id,
+            }
+            for i in identities
         ],
         "samples": [
             {
-                "item_id": str(r[0]),
-                "sample_name": r[1],
-                "biosample_accession": r[2],
-                "matrix_tube_id": r[3],
-                "sample_type": r[4],
-                "project": r[5],
-                "export_entity_id": r[6],
-                "refs": refs.get(str(r[0])),
-                "barcode": barcodes.get(str(r[0]), (None, None))[0],
-                "barcodes_are_rc": barcodes.get(str(r[0]), (None, None))[1],
+                "item_id": str(item),
+                "input_sample_idx": idx,
+                "sample_name": samples[idx].sample_name,
+                "biosample_accession": samples[idx].biosample.biosample_accession,
+                "matrix_tube_id": samples[idx].biosample.matrix_tube_id,
+                "sample_type": samples[idx].sample_type,
+                "project_idx": samples[idx].primary_project_idx,
+                "export_entity_id": samples[idx].biosample.biosample_export_entity_id,
+                "refs": refs.get(str(item)),
+                "barcode": barcode,
+                "barcodes_are_rc": None if rc is None else bool(rc),
             }
-            for r in rows
+            for item, idx, barcode, rc in items
         ],
     }
 
@@ -184,17 +210,16 @@ def read_preflight(data, name: str) -> dict:
         conn.close()
 
 
-def fill_identifiers(data, biosamples, projects, reason: str) -> dict:
-    """Write identifiers into the pre-flight: `biosamples` is [sample name, kind,
-    value] (kind an input_sample identifier, e.g. `biosample_export_entity_id`),
-    `projects` is [project name, kind, value]. Each edit is logged in the
+def set_studies(data, projects, reason: str) -> dict:
+    """Write each project's study into the pre-flight: `projects` is
+    [project_idx, study_export_entity_id]. Each edit is logged in the
     pre-flight's change log with `reason`."""
     conn = load_db_bytes(bytes(data))
     try:
-        for name, kind, value in projects:
-            set_project_identifier(conn, kind, value, project_name=name, reason=reason)
-        for name, kind, value in biosamples:
-            set_input_sample_identifier(conn, kind, value, sample_name=name, reason=reason)
+        for idx, value in projects:
+            set_project_identifier(
+                conn, "study_export_entity_id", value, project_idx=idx, reason=reason
+            )
         conn.commit()
         return _describe(conn, dump_db_bytes(conn), True)
     finally:

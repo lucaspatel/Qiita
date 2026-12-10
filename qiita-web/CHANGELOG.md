@@ -15,6 +15,7 @@
 * Added Link samples on a study's Samples tab: paste handles, accessions or tube IDs and link them in one go.
 * Library prep works across several studies on one run: looked-up studies get their project facts, study and blank choices can be changed, and file names use public IDs.
 * Add samples shows the import's report of how each column will be used before anything is created, and uploads once it is approved. A column that would become a new field can be renamed to an existing field the report suggests, shown with that field's type and description; Undo takes the rename back.
+* Load a run prepares the sheet in Qiita before it registers anything: Prepare samples links the controls to their studies, makes biosamples for extraction blanks, and finds a legacy sheet's samples by name. The run is registered from the file Qiita returns. A refused sheet lists every problem, and a refused user sees Qiita's reason.
 
 ### Miscellaneous
 
@@ -22,6 +23,7 @@
 * A principal with no known name reads "unknown user", with its ID on hover.
 * Removed the run summary, failure triage, sample QC, plate and re-prep mockups from /demo.
 * Add samples no longer creates fields itself: the import creates each new column's field, as text, once its report is approved. A column of numbers is no longer created as a numeric field, and a column named by a global field's internal name is no longer linked to that field.
+* Load a run no longer matches a legacy sheet's samples to biosamples in the browser, and no longer checks the role and token scopes before Qiita does.
 
 ## Version 0.1.0
 

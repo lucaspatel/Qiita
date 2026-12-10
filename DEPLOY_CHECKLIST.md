@@ -26,6 +26,9 @@ _None yet._
 - `20261209000000_exported_feature_observed_no_accession` adds a CHECK that an
   `observed_feature` row carries no accession, and corrects two comments; `dbmate` applies
   it (#N).
+- `20261208000000_control_source_field.sql` — plain `make migrate`, no out-of-band
+  setup. Inserts the `control_source` global biosample field (text, admin tier, not
+  required); it fails if a `control_source` field already exists. (#N)
 
 ### 4. Deploy
 
@@ -52,6 +55,14 @@ _None yet._
 - `DELETE /reference/{idx}` is refused (409), even with `force`, for a reference that any
   processing run, active or deprecated, holds in a setting (an amplicon run's
   `sortmerna_reference_idx`) (#N).
+- New route `POST /api/v1/biosample/presubmit-preflight` (wet_lab_admin, with
+  `biosample:write`, `study:read` and `study:write`) and its CLI command
+  `qiita run-preflight presubmit`: they link control biosamples to studies, create
+  biosamples for controls that have none, and return the preflight with their export
+  ids written in. The JSON body carries the preflight base64-encoded, so nginx's
+  default 1 MiB request limit on REST locations applies (the largest of the 51
+  preflights stored on 2026-12-04 was 520,192 bytes, about 694 KB once
+  encoded). (#N)
 
 ## Deployed history
 

@@ -770,6 +770,12 @@ export interface paths {
          *     names the failing row (counting from 0) and its owner_biosample_id_value so
          *     the caller can fix the sheet and resubmit. The request model enforces one
          *     owner and one id field per batch, and the size caps.
+         *
+         *     Before any row is imported, the batch's columns are classified and reported.
+         *     Unless that report is empty or `approval_code` matches the code it issues,
+         *     the answer is a 409 whose detail is a `BiosampleBulkImportPreview`, and
+         *     nothing is created. An approved run first creates a study-local text field
+         *     for each column that the report lists as new, in the same transaction.
          */
         post: operations["import_biosamples_bulk_api_v1_study__study_idx__biosample_bulk_post"];
         delete?: never;
@@ -1418,6 +1424,52 @@ export interface paths {
          *     read-only snapshot, so a concurrent retire cannot mix two states.
          */
         post: operations["resolve_biosample_roster_api_v1_biosample_resolve_roster_post"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/biosample/presubmit-preflight": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * Presubmit Preflight Route
+         * @description Presubmit a preflight, skipping every input sample flagged do-not-use.
+         *
+         *     Controls are the only input samples for which biosamples are created. A
+         *     control whose identifiers name an existing, unretired biosample has that
+         *     biosample linked to each study of the control's projects that it has no link
+         *     row with. A control named by nothing, or only by a tube id that no biosample
+         *     has, gets a new biosample built from its sample_type's template and linked
+         *     to those studies. Standard input samples are only checked: each must name an
+         *     existing biosample, or, with `check_legacy_sample_name`, be found by its
+         *     sample_name in its primary project's study. The response carries
+         *     presubmit's warnings and the preflight, with the export id of each created
+         *     biosample and of each legacy sample_name match written into it.
+         *
+         *     Auth: a human with a complete profile, at wet_lab_admin or above, with
+         *     `biosample:write`, `study:read` and `study:write`. A wet_lab_admin reads
+         *     metadata at the admin tier on every study, which creating a control
+         *     biosample requires.
+         *     The caller becomes the owner of each control biosample created.
+         *
+         *     All writes run in one transaction. When presubmit finds problems, nothing
+         *     is written and the route answers 422 with an `AllOrNothingFailure` naming
+         *     every problem. It also answers 422, with a message and nothing written,
+         *     when the uploaded file is not a readable preflight, or when the legacy
+         *     sample_name lookup cannot run on a study. When creating a control biosample
+         *     fails, nothing is written: a uniqueness conflict, such as a tube id that
+         *     another biosample took meanwhile, answers 409, and a deadlock or a lock
+         *     wait that timed out answers 503.
+         */
+        post: operations["presubmit_preflight_route_api_v1_biosample_presubmit_preflight_post"];
         delete?: never;
         options?: never;
         head?: never;
@@ -6274,25 +6326,42 @@ export interface components {
          * @description Body for POST /api/v1/study/{study_idx}/biosample/bulk.
          *
          *     One `rows` entry per biosample, each the SAME shape as the single-biosample
-         *     import — so a sheet of N biosamples loads in one call instead of N, one row per
+         *     import — so a file of N biosamples loads in one call instead of N, one row per
          *     biosample and one text cell per (biosample, field). The route applies the rows
          *     in ONE transaction — all succeed or nothing is written — and a failing row is
-         *     named by its index (counting from 0) so the caller can fix the sheet and
+         *     named by its index (counting from 0) so the caller can fix the file and
          *     resubmit. See `BiosampleImportRequest` for the per-row contract (text-valued
          *     metadata keyed on a field display_name, owner id, accessions,
          *     matrix_tube_id).
          *
-         *     A batch is one sheet from one owner: every row names the same `owner_idx`
-         *     and the same `owner_biosample_id_field_name`. One owner means the batch
-         *     takes one per-owner insert lock, so two concurrent batches cannot take two
-         *     owners' locks in opposite orders and deadlock; one id field means a sheet's
-         *     id column becomes one unique field on the study, not several. Sizes are
-         *     capped by `BIOSAMPLE_BULK_IMPORT_MAX_ROWS` and
-         *     `BIOSAMPLE_BULK_IMPORT_MAX_METADATA_VALUES`.
+         *     A batch is one file from one owner: every row names the same `owner_idx`,
+         *     the same `owner_biosample_id_field_name` and the same `global_internal_names`.
+         *     One owner means the batch takes one per-owner insert lock, so two concurrent
+         *     batches cannot take two owners' locks in opposite orders and deadlock; one
+         *     id field means a file's id column becomes one unique field on the study,
+         *     not several. A batch's rows and metadata values are capped by
+         *     `BIOSAMPLE_BULK_IMPORT_MAX_ROWS` and `BIOSAMPLE_BULK_IMPORT_MAX_METADATA_VALUES`,
+         *     and its columns by `BIOSAMPLE_BULK_IMPORT_MAX_COLUMNS`.
+         *
+         *     `columns` names every metadata and attribute column of the file, in file
+         *     order and without the owner_biosample_id column; every metadata key and
+         *     attribute that a row carries is among them, so a column that no row carries
+         *     was blank in every row. A column that a row carries as a metadata key is a
+         *     metadata column even when it is named like an attribute, and no row may then
+         *     set that attribute; a column named like an attribute that no row carries as
+         *     a metadata key is that attribute's column. `approval_code`, when given, is
+         *     the `approval_code` of a `BiosampleBulkImportPreview` that an earlier
+         *     request was answered with; it approves that preview's report, so any file
+         *     that produces the same report on the same study, with the same
+         *     `global_internal_names` setting, is approved by it.
          */
         BiosampleBulkImportRequest: {
             /** Rows */
             rows: components["schemas"]["BiosampleImportRequest"][];
+            /** Columns */
+            columns: string[];
+            /** Approval Code */
+            approval_code?: string | null;
         };
         /**
          * BiosampleBulkImportResponse
@@ -7897,18 +7966,20 @@ export interface components {
          *       record whether counts were compared, nor a FASTQ miint read unchecked because ENA
          *       lists no `fastq_md5` for it.
          *     - `portal_counts`: from SRA, the run's spot and base counts equal to the ENA
-         *       Portal's `read_count` / `base_count`, on top of the checksums `read_sra` verifies;
+         *       Portal's `read_count` / `base_count`, on top of the checksums miint's SRA reader
+         *       verifies;
          *       the spot count alone where the Portal reports no `base_count` (0 or none).
-         *     - `sra_checksums`: from SRA, only the checksums `read_sra` verifies, because the
+         *     - `sra_checksums`: from SRA, only the checksums miint's SRA reader verifies, because the
          *       Portal reports no reads for the run.
          *
          *     `fastq_md5` goes only with ENA as the source, the other two only with SRA; the
          *     `sequenced_sample_reads_source_pair` CHECK refuses any other pairing.
          *
-         *     `read_sra` verifies every checksum the object stores, but not every column stores
-         *     one, so some damage goes undetected; SRA objects carry no digest that maps to
-         *     `fastq_md5` (https://the-miint.github.io/duckdb-miint/reading/, `read_sra`,
-         *     "Behavior").
+         *     miint's SRA reader (`read_ncbi_sra_sequences`) verifies
+         *     every checksum the object stores, but not every column stores one, so some damage
+         *     goes undetected; SRA objects carry no digest that maps to `fastq_md5`
+         *     (https://the-miint.github.io/duckdb-miint/reading/, `read_sra`, "Behavior";
+         *     https://the-miint.github.io/duckdb-miint/internals/sra-reader/).
          * @enum {string}
          */
         IntegrityCheck: "fastq_md5" | "portal_counts" | "sra_checksums";
@@ -9119,6 +9190,50 @@ export interface components {
             };
         };
         /**
+         * PreflightPresubmitRequest
+         * @description Body for POST /api/v1/biosample/presubmit-preflight.
+         *
+         *     `preflight` is the preflight SQLite file, base64-encoded in the JSON and
+         *     decoded by Pydantic. `check_legacy_sample_name` turns on the legacy lookup:
+         *     each standard input sample that has no biosample identifier is looked up by
+         *     its sample_name in its primary project's study. That lookup is a legacy
+         *     fallback whose use is discouraged.
+         */
+        PreflightPresubmitRequest: {
+            /**
+             * Preflight
+             * Format: base64
+             */
+            preflight: string;
+            /**
+             * Check Legacy Sample Name
+             * @default false
+             */
+            check_legacy_sample_name?: boolean;
+        };
+        /**
+         * PreflightPresubmitResponse
+         * @description Returned by POST /api/v1/biosample/presubmit-preflight when presubmit
+         *     found no problems.
+         *
+         *     `presubmitted_preflight` is the uploaded preflight with a
+         *     biosample_export_entity_id written into two kinds of input sample: each
+         *     control whose biosample presubmit created, and each standard input sample
+         *     whose biosample the legacy sample_name lookup found.
+         *     `warnings` names each input sample flagged do-not-use, which presubmit
+         *     skipped, and each study that a control's existing biosample was not linked
+         *     to because that biosample is retired.
+         */
+        PreflightPresubmitResponse: {
+            /**
+             * Presubmitted Preflight
+             * Format: base64
+             */
+            presubmitted_preflight: string;
+            /** Warnings */
+            warnings: components["schemas"]["RequestItemWarning"][];
+        };
+        /**
          * PrepProtocolResponse
          * @description A prep protocol an operator picks for `submit-bcl-convert
          *     --prep-protocol-idx`. Mirrors a `qiita.prep_protocol` row; the table's PK
@@ -10029,6 +10144,16 @@ export interface components {
         /** ReferenceStatusUpdate */
         ReferenceStatusUpdate: {
             status: components["schemas"]["ReferenceStatus"];
+        };
+        /**
+         * RequestItemWarning
+         * @description One warning about one item of a request.
+         */
+        RequestItemWarning: {
+            /** Item Id */
+            item_id: string;
+            /** Message */
+            message: string;
         };
         /**
          * ResourceOverride
@@ -14347,6 +14472,37 @@ export interface operations {
                 };
             };
             /** @description Rows that did not resolve; detail is an AllOrNothingFailure */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+        };
+    };
+    presubmit_preflight_route_api_v1_biosample_presubmit_preflight_post: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["PreflightPresubmitRequest"];
+            };
+        };
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["PreflightPresubmitResponse"];
+                };
+            };
+            /** @description The preflight cannot be presubmitted */
             422: {
                 headers: {
                     [name: string]: unknown;

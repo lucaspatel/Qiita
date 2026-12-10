@@ -65,19 +65,32 @@ export type PreflightRead = {
     assay: string;
   };
   projects: {
+    project_idx: number;
     name: string;
     external_project_id: string | null;
     bioproject_accession: string | null;
     export_entity_id: string | null;
   }[];
+  /** Every input sample, do-not-use ones too, as presubmit names them: by `locator`. */
+  inputs: {
+    locator: string;
+    input_sample_idx: number;
+    sample_name: string | null;
+    /** Any sample_type but kl-run-preflight's standard one. */
+    is_control: boolean;
+    export_entity_id: string | null;
+  }[];
   samples: {
     /** The sample's id on the sheet: its pool item id. */
     item_id: string;
+    /** Its input sample, which replicates share. */
+    input_sample_idx: number;
     sample_name: string | null;
     biosample_accession: string | null;
     matrix_tube_id: string | null;
     sample_type: string;
-    project: string;
+    /** Its project: its own, or the plate's for a control. */
+    project_idx: number;
     export_entity_id: string | null;
     /** Its biosample and studies as POST /biosample/resolve-roster takes them;
      *  null while `problem` stands. */
@@ -261,20 +274,14 @@ class MetameqValidator {
   }
 
   /** A run pre-flight read for registration (static/preflight_register.py): `read`
-   *  converts a legacy sheet or reads a SQLite one; `fill` writes identifiers into
-   *  `data` (a pre-flight's bytes): [sample or project name, identifier kind, value];
+   *  converts a legacy sheet or reads a SQLite one; `studies` writes each project's
+   *  study into `data` (a pre-flight's bytes) as [project_idx, study export id];
    *  `build` makes the run's pre-flight from the library-prep flow's amplicon sheets,
    *  with `grain_problems` naming any value that breaks its column's grain. */
   async preflight(
     req:
       | { op: 'read'; data: Uint8Array; name: string }
-      | {
-          op: 'fill';
-          data: Uint8Array;
-          biosamples: [string, 'biosample_export_entity_id', string][];
-          projects: [string, 'study_export_entity_id', string][];
-          reason: string;
-        }
+      | { op: 'studies'; data: Uint8Array; projects: [number, string][]; reason: string }
       | { op: 'build'; texts: string[] }
   ): Promise<PreflightRead> {
     await this.#ready('preflight');
