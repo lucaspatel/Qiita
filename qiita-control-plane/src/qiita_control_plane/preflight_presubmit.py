@@ -9,12 +9,12 @@ submit applies.
 
 import hashlib
 import sqlite3
-from collections.abc import Mapping
+from collections.abc import Collection, Mapping
 from contextlib import ExitStack
 from dataclasses import dataclass, field, replace
 from functools import partial
 from typing import NamedTuple
-from uuid import uuid4
+from uuid import UUID, uuid5
 
 import asyncpg
 from qiita_common.control_types import (
@@ -44,6 +44,14 @@ from run_preflight import (
 )
 from run_preflight.constants import SAMPLE_TYPE_STANDARD
 
+from qiita_control_plane.natural_key_resolution import (
+    BIOSAMPLE_REF_SPEC,
+    STUDY_REF_SPEC,
+    ResolvedRef,
+    fetch_by_key,
+    lookup_ref,
+    resolve_ref,
+)
 from qiita_control_plane.preflight import open_blob, ref_from_record
 from qiita_control_plane.repositories import require_transaction
 from qiita_control_plane.repositories._sample_helpers import (
@@ -54,6 +62,7 @@ from qiita_control_plane.repositories._sample_helpers import (
     resolve_unique_field_values,
 )
 from qiita_control_plane.repositories.biosample import (
+    fetch_active_study_idxs_by_biosample_idx,
     fetch_biosample_idxs_by_natural_key,
     fetch_biosamples_by_idxs,
     fetch_study_idxs_by_biosample_idx,
@@ -65,20 +74,13 @@ from qiita_control_plane.repositories.exported_entity import (
     fetch_export_entity_ids_by_idx,
 )
 from qiita_control_plane.repositories.study_access import CallerMetadataTiers
-from qiita_control_plane.roster_resolution import (
-    BIOSAMPLE_REF_SPEC,
-    STUDY_REF_SPEC,
-    ResolvedRef,
-    fetch_by_key,
-    lookup_ref,
-    resolve_ref,
-)
 
 _BIOSAMPLE_REF_SPEC_WITH_RETIRED = replace(
     BIOSAMPLE_REF_SPEC, fetch=partial(fetch_biosample_idxs_by_natural_key, include_retired=True)
 )
 LEGACY_SAMPLE_NAME_DISPLAY_NAME = "sample_name"
 CONSTRUCTED_OWNER_BIOSAMPLE_ID_FIELD = "constructed_sample_name"
+CONSTRUCTED_OWNER_BIOSAMPLE_ID_NAMESPACE = UUID("d5379093-7c81-480c-b98b-a66d028090e7")
 
 
 @dataclass(frozen=True)
@@ -95,16 +97,22 @@ class PreflightPresubmitFacts:
          "matrix_tube_id": {"0250279146": 93}}
 
     says that one accession names biosample 92 and one tube names biosample 93.
-    `legacy_sample_name_matches` maps a study_idx to {sample_name:
-    biosample_idx}. `links_of_retired_biosamples` maps each retired biosample
-    among the matches to every study that it has a link row with, active or
+    `legacy_sample_name_matches` maps the input_sample_idx of each standard input
+    sample found by its sample_name to the biosample found. `previously_created_controls`
+    maps the input_sample_idx of each control with no identifier to the biosample
+    that a presubmit of the same bytes created for it. `links_of_retired_biosamples`
+    maps each retired biosample among all these to every study that it has a
+    link row with, active or retired. `retired_links_of_live_biosamples` maps
+    each of them that is not retired to every study whose link row with it is
     retired.
     """
 
     biosample_by_key: dict[BiosampleLookupKey, dict[str, int]]
     study_by_key: dict[StudyLookupKey, dict[str, int]]
-    legacy_sample_name_matches: dict[int, dict[str, int]] = field(default_factory=dict)
+    legacy_sample_name_matches: dict[int, int] = field(default_factory=dict)
     links_of_retired_biosamples: dict[int, frozenset[int]] = field(default_factory=dict)
+    retired_links_of_live_biosamples: dict[int, frozenset[int]] = field(default_factory=dict)
+    previously_created_controls: dict[int, int] = field(default_factory=dict)
 
 
 @dataclass(frozen=True)
@@ -140,13 +148,10 @@ class PreflightPresubmitResult:
     together with presubmit's warnings.
 
     On success, `presubmitted_preflight` holds the uploaded preflight's bytes
-    with a biosample_export_entity_id written into each input sample whose
-    biosample presubmit found by legacy sample_name or created as a control,
-    and `problems` is empty. When `problems` is non-empty,
-    `presubmitted_preflight` is None and nothing was written to the database.
-    `warnings` is filled either way: each input sample flagged do-not-use, and
-    each study that a retired control biosample was not linked to. `item_count`
-    is the number of input samples plus the number of projects checked.
+    with presubmit's export ids written in, and `problems` is empty. When
+    `problems` is non-empty, `presubmitted_preflight` is None and nothing was
+    written to the database. `warnings` is filled either way. `item_count` is the
+    number of input samples plus the number of projects checked.
     """
 
     presubmitted_preflight: bytes | None
@@ -158,6 +163,17 @@ class PreflightPresubmitResult:
 class MalformedPreflightError(Exception):
     """Raised when uploaded preflight bytes cannot be read as a preflight, or
     hold content that a well-formed preflight cannot."""
+
+
+class _UnusableLookupFieldError(Exception):
+    """A study's field cannot be looked up by value. `study_description` names
+    the study, and `field_missing` is True when the study has no such field and
+    False when the field is not unique within the study."""
+
+    def __init__(self, study_description: str, *, field_missing: bool) -> None:
+        self.study_description = study_description
+        self.field_missing = field_missing
+        super().__init__(study_description)
 
 
 class LegacySampleNameFieldError(Exception):
@@ -180,10 +196,13 @@ def classify_preflight(
     input sample must resolve, by its identifiers or, when it has none and
     `check_legacy_sample_name` is set, by its sample_name in its primary study.
     A control resolves by its identifiers only and is linked to its project
-    studies, unless its biosample is retired; a control named by nothing but an
-    unmatched tube id, or by nothing at all, gets a new biosample from the
-    template for its sample_type, unless another such control has the same
-    tube id (after normalization), which is treated as a problem for each of them.
+    studies, unless its biosample is retired or its link to a study is. A control
+    named by nothing, for which a presubmit of the same bytes created a biosample,
+    is treated as that existing control, and that biosample's export id is
+    written back. Any other control named by nothing but an unmatched tube id, or
+    by nothing at all, gets a new biosample from the template for its
+    sample_type, unless another such control has the same tube id (after
+    normalization), which is treated as a problem for each of them.
     """
     plan = PreflightPresubmitPlan()
 
@@ -332,8 +351,7 @@ def _classify_standard(
         return
     if primary_study is None:
         return
-    matches = facts.legacy_sample_name_matches.get(primary_study.idx, {})
-    biosample_idx = matches.get(identity.sample_name)
+    biosample_idx = facts.legacy_sample_name_matches.get(identity.input_sample_idx)
     if biosample_idx is None:
         plan.problems.append(
             _item(
@@ -355,7 +373,21 @@ def _classify_control(
     facts: PreflightPresubmitFacts,
     plan: PreflightPresubmitPlan,
 ) -> None:
-    """Add a control's links, new biosample, warnings or problems to `plan`."""
+    """Add a control's links, new biosample, write-back, warnings or problems to
+    `plan`."""
+    # A control named by nothing, for which a presubmit of the same bytes created
+    # a biosample, is that existing control, so its export id is written back
+    previously_created_idx = facts.previously_created_controls.get(identity.input_sample_idx)
+    if previously_created_idx is not None:
+        plan.export_ids_to_write_back[identity.input_sample_idx] = previously_created_idx
+        if studies_resolved:
+            biosample = ResolvedRef(
+                previously_created_idx,
+                "the biosample that an earlier presubmit of this file created",
+            )
+            _plan_existing_control(identity, biosample, studies, facts, plan)
+        return
+
     # A control named by nothing, or only by a tube id no biosample has, is created
     if not _has_identifier(identity) or _only_tube_missed(identity, facts):
         if studies_resolved:
@@ -370,13 +402,27 @@ def _classify_control(
     biosample = _resolve_sample(identity, facts, plan)
     if biosample is None or not studies_resolved:
         return
+    _plan_existing_control(identity, biosample, studies, facts, plan)
+
+
+def _plan_existing_control(
+    identity: InputSampleIdentity,
+    biosample: ResolvedRef,
+    studies: list[ResolvedRef],
+    facts: PreflightPresubmitFacts,
+    plan: PreflightPresubmitPlan,
+) -> None:
+    """Add to `plan` the links that the existing control `biosample` lacks to
+    `studies`, or, where it is retired or its link to a study is retired, a
+    warning naming that study instead of the link."""
+    # Each study once, as the first project naming it describes it
+    first_study_by_idx: dict[int, ResolvedRef] = {}
+    for study in studies:
+        first_study_by_idx.setdefault(study.idx, study)
 
     # A retired biosample is left alone, with a warning for each link it lacks
     retired_biosample_linked_study_idxs = facts.links_of_retired_biosamples.get(biosample.idx)
     if retired_biosample_linked_study_idxs is not None:
-        first_study_by_idx: dict[int, ResolvedRef] = {}
-        for study in studies:
-            first_study_by_idx.setdefault(study.idx, study)
         for study in first_study_by_idx.values():
             if study.idx not in retired_biosample_linked_study_idxs:
                 plan.warnings.append(
@@ -388,8 +434,22 @@ def _classify_control(
                     )
                 )
         return
-    for study_idx in dict.fromkeys(study.idx for study in studies):
-        plan.study_links_to_add.append((biosample.idx, study_idx))
+
+    # A live biosample is linked to each study, except one whose link to it is
+    # retired, which is left alone with a warning
+    retired_link_study_idxs = facts.retired_links_of_live_biosamples.get(biosample.idx, frozenset())
+    for study in first_study_by_idx.values():
+        if study.idx in retired_link_study_idxs:
+            plan.warnings.append(
+                _item(
+                    RequestItemWarning,
+                    identity,
+                    f"the link between {biosample.description} and {study.description} is"
+                    " retired, so presubmit does not relink them",
+                )
+            )
+        else:
+            plan.study_links_to_add.append((biosample.idx, study.idx))
 
 
 def _resolve_sample(
@@ -450,16 +510,14 @@ async def presubmit_preflight(
     tiers: CallerMetadataTiers,
     check_legacy_sample_name: bool,
 ) -> PreflightPresubmitResult:
-    """Link each control's existing, unretired biosample to every study of the
-    control's projects that it has no link row with; create a biosample from
-    its sample_type's template for each control named by nothing, or only by a
-    tube id that no biosample has; and write into the preflight the export id
-    of each created biosample and of each biosample found by the legacy
-    sample_name lookup. All writes are in `conn`'s transaction.
+    """Read the preflight in `preflight_bytes`, decide what presubmitting it
+    changes, and, when that finds no problems, make those changes in `conn`'s
+    transaction: link existing control biosamples to studies, create control
+    biosamples, and write export ids into the preflight, which is returned. When
+    it finds problems, return them with nothing written.
 
     `tiers` must hold admin on the primary study of every control whose
     biosample is created; RuntimeError otherwise.
-    When classification finds problems, return them with nothing written.
     Raises MalformedPreflightError when the bytes are not a readable preflight,
     and LegacySampleNameFieldError when `check_legacy_sample_name` is set and a
     primary study has no unique sample_name field.
@@ -488,6 +546,7 @@ async def presubmit_preflight(
             conn,
             input_sample_identities,
             project_identities,
+            preflight_sha256=preflight_sha256,
             check_legacy_sample_name=check_legacy_sample_name,
             tiers=tiers,
         )
@@ -570,10 +629,7 @@ async def _create_control_biosample(
     template = control_biosample_to_create.template
     identity = control_biosample_to_create.identity
 
-    # Why control_source exists: see migration 20261208000000_control_source_field.sql.
-    # A caller that never received the result holds only the uploaded file, so the
-    # hash is of the bytes as uploaded, and the locator names the control within it.
-    control_source = f"preflight_sha256={preflight_sha256};{identity.locator}"
+    control_source = _control_source(preflight_sha256, identity)
     metadata = {
         **template.fixed_metadata,
         BIOSAMPLE_FIELD_QIITA_SAMPLE_TYPE: template.qiita_sample_type_term_id,
@@ -590,7 +646,7 @@ async def _create_control_biosample(
         secondary_study_idxs=control_biosample_to_create.secondary_study_idxs,
         owner_idx=caller_idx,
         owner_biosample_id_field_name=CONSTRUCTED_OWNER_BIOSAMPLE_ID_FIELD,
-        owner_biosample_id_value=str(uuid4()),
+        owner_biosample_id_value=_constructed_owner_biosample_id(control_source),
         caller_idx=caller_idx,
         metadata=metadata,
         tiers=tiers,
@@ -599,6 +655,26 @@ async def _create_control_biosample(
         global_internal_names=True,
     )
     return result.biosample_idx
+
+
+def _control_source(preflight_sha256: str, identity: InputSampleIdentity) -> str:
+    """Return the control_source value of the biosample created for the control
+    `identity` in the preflight whose uploaded bytes hash to `preflight_sha256`."""
+    # Why control_source exists: see migration 20261211000000_control_source_field.sql.
+    # A caller that never received the result holds only the uploaded file, so the
+    # hash is of the bytes as uploaded, and the locator names the control within it.
+    control_source = f"preflight_sha256={preflight_sha256};{identity.locator}"
+    return control_source
+
+
+def _constructed_owner_biosample_id(control_source: str) -> str:
+    """Return the owner biosample id of the biosample created for the control
+    whose control_source is `control_source`; the same control_source always
+    gives the same id."""
+    # Derived, not random, so that the owner biosample id field's uniqueness in the
+    # study stops a second presubmit of the same bytes creating this control again
+    owner_biosample_id = uuid5(CONSTRUCTED_OWNER_BIOSAMPLE_ID_NAMESPACE, control_source)
+    return str(owner_biosample_id)
 
 
 async def _write_back_export_ids(
@@ -627,14 +703,18 @@ async def fetch_presubmit_facts(
     input_sample_identities: list[InputSampleIdentity],
     project_identities: dict[int, ProjectIdentity],
     *,
+    preflight_sha256: str,
     check_legacy_sample_name: bool,
     tiers: CallerMetadataTiers,
 ) -> PreflightPresubmitFacts:
     """Read the biosamples and studies that the usable input samples' and the
-    projects' identifiers name, retired biosamples included, and every study
-    link of each retired biosample among them. With `check_legacy_sample_name`
-    set, also read the legacy sample_name matches; a primary study with no
-    unique sample_name field raises LegacySampleNameFieldError.
+    projects' identifiers name, retired biosamples included; the biosample that a
+    presubmit of the bytes hashing to `preflight_sha256` created for each control
+    with no identifier, if any; every study link of each retired biosample among
+    all these; and every retired study link of each live one. With
+    `check_legacy_sample_name` set, also read the legacy sample_name matches; a
+    primary study with no unique sample_name field raises
+    LegacySampleNameFieldError.
     """
     usable_input_sample_identities = [
         input_sample_identity
@@ -659,17 +739,35 @@ async def fetch_presubmit_facts(
     biosample_by_key = await fetch_by_key(conn, _BIOSAMPLE_REF_SPEC_WITH_RETIRED, biosample_refs)
     study_by_key = await fetch_by_key(conn, STUDY_REF_SPEC, study_refs)
 
-    legacy_sample_name_matches: dict[int, dict[str, int]] = {}
+    legacy_sample_name_matches: dict[int, int] = {}
     if check_legacy_sample_name:
         legacy_sample_name_matches = await _fetch_legacy_sample_name_matches(
             conn, usable_input_sample_identities, project_identities, study_by_key, tiers
         )
-    links_of_retired_biosamples = await _fetch_links_for_retired_biosamples(conn, biosample_by_key)
+    previously_created_controls = await _fetch_previously_created_controls(
+        conn,
+        usable_input_sample_identities,
+        project_identities,
+        study_by_key,
+        preflight_sha256,
+        tiers,
+    )
+
+    # Read retirement and links for every biosample found, by identifier or as
+    # one an earlier presubmit of these bytes created
+    found_biosample_idxs = {
+        idx for hits in biosample_by_key.values() for idx in hits.values()
+    } | set(previously_created_controls.values())
+    links_of_retired_biosamples, retired_links_of_live_biosamples = await _fetch_study_links(
+        conn, found_biosample_idxs
+    )
     facts = PreflightPresubmitFacts(
         biosample_by_key=biosample_by_key,
         study_by_key=study_by_key,
         legacy_sample_name_matches=legacy_sample_name_matches,
         links_of_retired_biosamples=links_of_retired_biosamples,
+        retired_links_of_live_biosamples=retired_links_of_live_biosamples,
+        previously_created_controls=previously_created_controls,
     )
     return facts
 
@@ -680,18 +778,19 @@ async def _fetch_legacy_sample_name_matches(
     project_identities: dict[int, ProjectIdentity],
     study_by_key: Mapping[str, dict[str, int]],
     tiers: CallerMetadataTiers,
-) -> dict[int, dict[str, int]]:
+) -> dict[int, int]:
     """Find, for each standard input sample with no biosample identifier, the
     biosample whose sample_name field in the input sample's primary study holds
-    the input sample's sample_name, as {study_idx: {sample_name: biosample_idx}}.
+    the input sample's sample_name, as {input_sample_idx: biosample_idx}.
 
     A fallback for samples identified only by sample_name; new samples carry an
-    external identifier instead.
+    external identifier instead. An input sample with neither a biosample
+    identifier nor a sample_name raises MalformedPreflightError, and a primary
+    study whose sample_name field is missing or not unique within the study
+    raises LegacySampleNameFieldError naming the study.
     """
-    # Group the sample_names by primary study, leaving out an input sample whose
-    # primary project is not among project_identities or names no study
-    names_by_study_idx: dict[int, set[str]] = {}
-    description_by_study_idx: dict[int, str] = {}
+    # Pair each standard input sample that has no identifier with its sample_name
+    sample_names: list[tuple[InputSampleIdentity, str]] = []
     for input_sample_identity in usable_input_sample_identities:
         is_standard = input_sample_identity.sample_type == SAMPLE_TYPE_STANDARD
         if not is_standard or _has_identifier(input_sample_identity):
@@ -701,59 +800,166 @@ async def _fetch_legacy_sample_name_matches(
                 f"input sample {input_sample_identity.locator} has neither a biosample"
                 " identifier nor a sample_name"
             )
+        sample_names.append((input_sample_identity, input_sample_identity.sample_name))
+
+    # A study whose sample_name field is missing or not unique stops the lookup,
+    # named as the preflight's project names it
+    try:
+        matches = await _fetch_unique_field_matches(
+            conn,
+            sample_names,
+            project_identities,
+            study_by_key,
+            display_name=LEGACY_SAMPLE_NAME_DISPLAY_NAME,
+            tiers=tiers,
+            unusable_field_matches_nothing=False,
+        )
+    except _UnusableLookupFieldError as exc:
+        if exc.field_missing:
+            raise LegacySampleNameFieldError(
+                f"{exc.study_description} has no biosample field"
+                f" {LEGACY_SAMPLE_NAME_DISPLAY_NAME!r}, so the legacy sample_name lookup"
+                " cannot run there"
+            ) from exc.__cause__
+        raise LegacySampleNameFieldError(
+            f"{exc.study_description}'s biosample field {LEGACY_SAMPLE_NAME_DISPLAY_NAME!r}"
+            " is not unique within the study, so the legacy sample_name lookup cannot"
+            " run there"
+        ) from exc.__cause__
+    return matches
+
+
+async def _fetch_previously_created_controls(
+    conn: asyncpg.Connection,
+    usable_input_sample_identities: list[InputSampleIdentity],
+    project_identities: dict[int, ProjectIdentity],
+    study_by_key: Mapping[str, dict[str, int]],
+    preflight_sha256: str,
+    tiers: CallerMetadataTiers,
+) -> dict[int, int]:
+    """Find, for each control with no biosample identifier, the biosample that a
+    presubmit of the bytes hashing to `preflight_sha256` created for it: the one
+    whose owner biosample id, in the control's primary study, is the id derived
+    from that hash and the control's locator. Return {input_sample_idx:
+    biosample_idx}; a control with no such biosample is absent.
+    """
+    # Pair each control that has no identifier with the owner biosample id its
+    # biosample would carry if it already existed
+    owner_biosample_ids: list[tuple[InputSampleIdentity, str]] = []
+    for input_sample_identity in usable_input_sample_identities:
+        is_control = input_sample_identity.sample_type != SAMPLE_TYPE_STANDARD
+        if not is_control or _has_identifier(input_sample_identity):
+            continue
+        control_source = _control_source(preflight_sha256, input_sample_identity)
+        owner_biosample_id = _constructed_owner_biosample_id(control_source)
+        owner_biosample_ids.append((input_sample_identity, owner_biosample_id))
+
+    # Look up matches to those owner biosample ids. A study without a unique
+    # constructed_sample_name field cannot identify any pre-existing control
+    # that presubmit created, so it just gives no matches (not an error)
+    matches = await _fetch_unique_field_matches(
+        conn,
+        owner_biosample_ids,
+        project_identities,
+        study_by_key,
+        display_name=CONSTRUCTED_OWNER_BIOSAMPLE_ID_FIELD,
+        tiers=tiers,
+        unusable_field_matches_nothing=True,
+    )
+    return matches
+
+
+async def _fetch_unique_field_matches(
+    conn: asyncpg.Connection,
+    values: list[tuple[InputSampleIdentity, str]],
+    project_identities: dict[int, ProjectIdentity],
+    study_by_key: Mapping[str, dict[str, int]],
+    *,
+    display_name: str,
+    tiers: CallerMetadataTiers,
+    unusable_field_matches_nothing: bool,
+) -> dict[int, int]:
+    """Find, for each (input sample, value) pair in `values`, the biosample whose
+    field `display_name` in the input sample's primary study holds the value, as
+    {input_sample_idx: biosample_idx}.
+
+    An input sample whose primary project is not among `project_identities` or
+    names no study is absent, as is one whose value no biosample holds. A primary
+    study whose field is missing, or not unique within the study, matches
+    nothing when `unusable_field_matches_nothing` is set; otherwise it raises
+    _UnusableLookupFieldError naming the study and saying which of the two it
+    is.
+    """
+    # Group the values by primary study
+    study_by_input_sample_idx: dict[int, ResolvedRef] = {}
+    values_by_study_idx: dict[int, set[str]] = {}
+    description_by_study_idx: dict[int, str] = {}
+    for input_sample_identity, value in values:
         project_identity = project_identities.get(input_sample_identity.primary_project_idx)
         if project_identity is None:
             continue
         study = _resolve_project(project_identity, study_by_key, [])
-        if study is not None:
-            names_by_study_idx.setdefault(study.idx, set()).add(input_sample_identity.sample_name)
-            description_by_study_idx.setdefault(study.idx, study.description)
+        if study is None:
+            continue
+        study_by_input_sample_idx[input_sample_identity.input_sample_idx] = study
+        values_by_study_idx.setdefault(study.idx, set()).add(value)
+        description_by_study_idx.setdefault(study.idx, study.description)
 
-    # One batched lookup per study; a study whose sample_name field is missing or
-    # not unique stops the lookup, named as the preflight's project names it
-    matches: dict[int, dict[str, int]] = {}
-    for study_idx, names in names_by_study_idx.items():
-        study_description = description_by_study_idx[study_idx]
+    # One batched lookup per study
+    matches_by_study_idx: dict[int, dict[str, int]] = {}
+    for study_idx, study_values in values_by_study_idx.items():
         try:
-            matches[study_idx] = await resolve_unique_field_values(
+            matches_by_study_idx[study_idx] = await resolve_unique_field_values(
                 conn,
                 spec=BIOSAMPLE_METADATA_SPEC,
                 study_idx=study_idx,
-                display_name=LEGACY_SAMPLE_NAME_DISPLAY_NAME,
-                values=sorted(names),
+                display_name=display_name,
+                values=sorted(study_values),
                 tiers=tiers,
             )
-        except MetadataUnknownFieldsError as exc:
-            raise LegacySampleNameFieldError(
-                f"{study_description} has no biosample field"
-                f" {LEGACY_SAMPLE_NAME_DISPLAY_NAME!r}, so the legacy sample_name lookup"
-                " cannot run there"
-            ) from exc
-        except StudyFieldNotUniqueInStudyError as exc:
-            raise LegacySampleNameFieldError(
-                f"{study_description}'s biosample field {LEGACY_SAMPLE_NAME_DISPLAY_NAME!r}"
-                " is not unique within the study, so the legacy sample_name lookup cannot"
-                " run there"
-            ) from exc
-    return matches
+        except (MetadataUnknownFieldsError, StudyFieldNotUniqueInStudyError) as exc:
+            if not unusable_field_matches_nothing:
+                field_missing = isinstance(exc, MetadataUnknownFieldsError)
+                raise _UnusableLookupFieldError(
+                    description_by_study_idx[study_idx], field_missing=field_missing
+                ) from exc
+            matches_by_study_idx[study_idx] = {}
+
+    # Map each input sample to the biosample its value names, if any
+    biosample_by_input_sample_idx: dict[int, int] = {}
+    for input_sample_identity, value in values:
+        study = study_by_input_sample_idx.get(input_sample_identity.input_sample_idx)
+        if study is None:
+            continue
+        biosample_idx = matches_by_study_idx[study.idx].get(value)
+        if biosample_idx is not None:
+            biosample_by_input_sample_idx[input_sample_identity.input_sample_idx] = biosample_idx
+    return biosample_by_input_sample_idx
 
 
-async def _fetch_links_for_retired_biosamples(
+async def _fetch_study_links(
     conn: asyncpg.Connection,
-    biosample_by_key: Mapping[str, dict[str, int]],
-) -> dict[int, frozenset[int]]:
-    """Return, for each retired biosample among the inputs, every study it has
-    a link row with, active or retired."""
-    # get every biosample idx out of the {stored value: idx} entries in biosample_by_key
-    # and build a (unique) set of them
-    matched_idxs = sorted({idx for hits in biosample_by_key.values() for idx in hits.values()})
+    biosample_idxs: Collection[int],
+) -> tuple[dict[int, frozenset[int]], dict[int, frozenset[int]]]:
+    """Return, for each retired biosample among `biosample_idxs`, every study it
+    has a link row with, active or retired; and, for each live biosample among
+    them, every study whose link row with it is retired."""
+    matched_idxs = sorted(biosample_idxs)
     rows_by_idx = await fetch_biosamples_by_idxs(conn, matched_idxs)
+    all_links = await fetch_study_idxs_by_biosample_idx(conn, matched_idxs, include_retired=True)
+
     retired_idxs = [idx for idx, row in rows_by_idx.items() if row["retired"]]
-    links = await fetch_study_idxs_by_biosample_idx(conn, retired_idxs, include_retired=True)
-    retired_biosample_linked_study_idxs = {
-        idx: frozenset(links.get(idx, [])) for idx in retired_idxs
+    links_of_retired_biosamples = {idx: frozenset(all_links.get(idx, [])) for idx in retired_idxs}
+
+    live_idxs = [idx for idx, row in rows_by_idx.items() if not row["retired"]]
+    active_links = await fetch_active_study_idxs_by_biosample_idx(conn, live_idxs)
+    # A live biosample's retired links are its link rows less its active ones
+    retired_links_of_live_biosamples = {
+        idx: frozenset(all_links.get(idx, [])) - frozenset(active_links.get(idx, []))
+        for idx in live_idxs
     }
-    return retired_biosample_linked_study_idxs
+
+    return links_of_retired_biosamples, retired_links_of_live_biosamples
 
 
 def _ref_or_none[RefT: (BiosampleRef, StudyRef)](

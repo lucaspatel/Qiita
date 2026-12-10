@@ -139,12 +139,21 @@ The values describe the study:
 
 `qiita study create --help` lists every option.
 
+`qiita study patch` changes any of these values except `--default-tier`: name the
+study and give only the values to change. `qiita study get` shows the study as it
+stands:
+
+```bash
+qiita study patch --study-export-id "$STUDY_EXPORT_ID" --notes "Stool tubes moved to freezer C, rack 1."
+qiita study get --study-export-id "$STUDY_EXPORT_ID"
+```
+
 The study is yours: you can do everything below on it without anyone granting you
 access. To let someone else in, they log in to Qiita once, then:
 
 ```bash
-qiita study access grant --study-idx "$STUDY_IDX" --email colleague@example.org --tier member
-qiita study access list --study-idx "$STUDY_IDX"
+qiita study access grant --study-export-id "$STUDY_EXPORT_ID" --email colleague@example.org --tier member
+qiita study access list --study-export-id "$STUDY_EXPORT_ID"
 ```
 
 `--tier` is `viewer`, `member`, or `admin`; creating biosamples, prep_samples or
@@ -589,8 +598,9 @@ The command sends the file to Qiita, which, in one all-or-nothing step:
   changes nothing in Qiita for it.
 
 The command writes the file back, with the `biosample_export_entity_id` of each
-biosample it created or found by sample name filled in, to the path `--output`
-names, and prints that path and any warnings as JSON:
+biosample it created, found by sample name, or found from an earlier run on the
+same file filled in, to the path `--output` names, and prints that path and any
+warnings as JSON:
 
 ```text
 {
@@ -604,10 +614,11 @@ names, and prints that path and any warnings as JSON:
 }
 ```
 
-A warning names a row marked `do_not_use`, which is skipped, or a study that a
-control's biosample was not linked to because that biosample is retired. Neither
-stops the command. `--output` must name a new file; the command does not overwrite
-anything, including the file you sent.
+A warning names a row marked `do_not_use`, which is skipped; a study that a
+control's biosample was not linked to because that biosample is retired; or a
+study whose link to a control's biosample is retired, which presubmit leaves
+retired. None of these stops the command. `--output` must name a new file; the
+command does not overwrite anything, including the file you sent.
 
 If anything cannot be resolved — a project or biosample identifier that names
 nothing, a control type Qiita has no template for, two blanks to be created that
@@ -625,9 +636,13 @@ into the output, so the file needs no hand-editing before you submit it. This
 lookup is for preflights built from legacy samplesheets, and will be retired once
 preflights are built natively.
 
-If you need to run the command again before submitting, run it on the file it
-wrote, never on the original: the original's blanks with no identifier would each
-get a second biosample. Submit the file from the last run. Do not run the command
+If you need to run the command again before submitting, you can run it on the
+file it wrote or on the original, unchanged: a blank with no identifier gets the
+biosample that the first run created for it, not a second one. Do not edit or
+rebuild the original and run the command on that, because each blank with no
+identifier in a changed file gets a new biosample. If the command answers that
+another presubmit of the file created one of its controls first, nothing was
+written; run it again. Submit the file from the last run. Do not run the command
 on a file you have already submitted, because submitting its output would give the
 run a second pool.
 
