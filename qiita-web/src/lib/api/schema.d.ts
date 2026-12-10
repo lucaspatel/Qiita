@@ -563,7 +563,8 @@ export interface paths {
          * Flag Host Contig
          * @description Flag contigs of an active host reference as not-host. All-or-nothing: every
          *     target must resolve to exactly one member or nothing is flagged. A contig
-         *     already actively flagged keeps its original flag and is reported unchanged.
+         *     already actively flagged keeps its original flag and is reported unchanged,
+         *     unless the request asks for other mask intervals (409).
          */
         post: operations["flag_host_contig_api_v1_reference__reference_idx__host_contig_flag_post"];
         delete?: never;
@@ -1412,7 +1413,7 @@ export interface paths {
          * @description Resolve a pool roster to biosample_idx + study links, by any external
          *     identifier of each entity, in one round trip.
          *
-         *     The rules live in `roster_resolution`; this route gathers the facts and
+         *     The rules live in `natural_key_resolution`; this route gathers the facts and
          *     maps the outcome. Any unresolved row refuses the whole roster with a 422
          *     whose `detail` is an `AllOrNothingFailure` naming every problem, so a
          *     submitter fixes the sheet once rather than one miss per attempt.
@@ -1444,15 +1445,19 @@ export interface paths {
          * @description Presubmit a preflight, skipping every input sample flagged do-not-use.
          *
          *     Controls are the only input samples for which biosamples are created. A
-         *     control whose identifiers name an existing, unretired biosample has that
-         *     biosample linked to each study of the control's projects that it has no link
-         *     row with. A control named by nothing, or only by a tube id that no biosample
-         *     has, gets a new biosample built from its sample_type's template and linked
-         *     to those studies. Standard input samples are only checked: each must name an
-         *     existing biosample, or, with `check_legacy_sample_name`, be found by its
-         *     sample_name in its primary project's study. The response carries
-         *     presubmit's warnings and the preflight, with the export id of each created
-         *     biosample and of each legacy sample_name match written into it.
+         *     control whose identifiers name an existing biosample has that biosample
+         *     linked to each study of the control's projects that it has no link row with;
+         *     where the biosample is retired, or its link to a study is retired, a warning
+         *     names that study instead. A control named by nothing, for which an earlier
+         *     presubmit of the same file created a biosample, gets that biosample, treated
+         *     the same way. Any other control named by nothing, or only by a tube id that
+         *     no biosample has, gets a new biosample built from its sample_type's template
+         *     and linked to those studies. Standard input samples are only checked: each
+         *     must name an existing biosample, or, with `check_legacy_sample_name`, be
+         *     found by its sample_name in its primary project's study. The response
+         *     carries presubmit's warnings and the preflight, with an export id written
+         *     into each input sample that names no biosample: each control's new or
+         *     earlier-created biosample, and each legacy sample_name match.
          *
          *     Auth: a human with a complete profile, at wet_lab_admin or above, with
          *     `biosample:write`, `study:read` and `study:write`. A wet_lab_admin reads
@@ -1466,7 +1471,8 @@ export interface paths {
          *     when the uploaded file is not a readable preflight, or when the legacy
          *     sample_name lookup cannot run on a study. When creating a control biosample
          *     fails, nothing is written: a uniqueness conflict, such as a tube id that
-         *     another biosample took meanwhile, answers 409, and a deadlock or a lock
+         *     another biosample took meanwhile, or a control that another presubmit of the
+         *     same file created meanwhile, answers 409, and a deadlock or a lock
          *     wait that timed out answers 503.
          */
         post: operations["presubmit_preflight_route_api_v1_biosample_presubmit_preflight_post"];
@@ -2019,14 +2025,14 @@ export interface paths {
         /**
          * Submit Block Mask Plan
          * @description Plan + submit the pool's bulk-block read masking in ONE call — the
-         *     block-compute analog of the per-sample submit-host-filter-pool fan-out.
+         *     block-compute analog of the per-prep_sample submit-host-filter-pool fan-out.
          *
-         *     Resolves each sample's `mask_idx` (shared identity with per-sample read-mask),
+         *     Resolves each prep_sample's `mask_idx` (shared identity with per-prep_sample read-mask),
          *     partitions by mask, tiles each partition into fixed ~10M-read blocks, persists
-         *     the `block`/`block_member` cover-map + a PENDING `mask_sample` gate per sample,
-         *     creates one block work_ticket per block, and dispatches each. Returns the plan
-         *     (blocks + tickets + partition/sample counts) with HTTP 202; a pool with
-         *     nothing to do returns 202 with zero counts.
+         *     the `block`/`block_member` cover-map + a PENDING `mask_sample` gate per prep_sample,
+         *     creates one block work_ticket per block, held for the fan-out pump to release.
+         *     Returns the plan (blocks + tickets + partition/prep_sample counts) with HTTP 202; a
+         *     pool with nothing to do returns 202 with zero counts.
          *
          *     Same gate as the pool read/QC endpoints — a HumanUser with
          *     `Scope.PREP_SAMPLE_WRITE` at system_role ≥ wet_lab_admin (host filtering / QC
@@ -2055,21 +2061,21 @@ export interface paths {
          * @description Plan + submit the pool's bulk-block sharded alignment in ONE call — the
          *     align analog of block-mask-plan.
          *
-         *     Selects the pool's samples masked-complete under the caller-supplied `mask_idx`
+         *     Selects the pool's prep_samples masked-complete under the caller-supplied `mask_idx`
          *     (alignment does NOT re-derive the mask config — the caller names the mask its
          *     reads were produced under), mints one `alignment_idx` over the sharded reference
          *     + aligner + shard-set + mask, tiles them into fixed ~10M-read blocks, persists
          *     the `block`/`block_member` cover-map + a PENDING `alignment_sample` gate per
-         *     sample, creates one block work_ticket per block, and dispatches each. Returns the
-         *     plan (blocks + tickets + partition/sample counts) with HTTP 202; a pool with
-         *     nothing to align (all samples still masking, or none masked under this mask)
-         *     returns 202 with zero counts.
+         *     prep_sample, creates one block work_ticket per block, held for the fan-out pump to
+         *     release. Returns the plan (blocks + tickets + partition/prep_sample counts) with
+         *     HTTP 202; a pool with nothing to align (all prep_samples still masking, or none
+         *     masked under this mask) returns 202 with zero counts.
          *
          *     Same gate as block-mask-plan — a HumanUser with `Scope.PREP_SAMPLE_WRITE` at
          *     system_role ≥ wet_lab_admin (alignment re-materializes host-depleted,
          *     human-derived reads, a privileged lab operation).
          *     `require_sequenced_pool_in_run` fronts 404 (no such pool) / 422 (pool not under
-         *     this run). A nonexistent `mask_idx` is 404; a mask under which no pool sample is
+         *     this run). A nonexistent `mask_idx` is 404; a mask under which no pool prep_sample is
          *     masked-complete is 422.
          */
         post: operations["submit_align_plan_api_v1_sequencing_run__sequencing_run_idx__sequenced_pool__sequenced_pool_idx__align_plan_post"];
@@ -7733,7 +7739,9 @@ export interface components {
         };
         /**
          * HostContigFlag
-         * @description One `qiita.host_contig_flag` row, with the member's accession joined in.
+         * @description One `qiita.host_contig_flag` row, with the member's accession joined in and its
+         *     mask intervals (`qiita.host_contig_flag_mask_interval`) in order; None when the
+         *     flag leaves its contig out.
          */
         HostContigFlag: {
             /** Host Contig Flag Idx */
@@ -7744,6 +7752,14 @@ export interface components {
             feature_idx: number;
             /** Accession */
             accession?: string | null;
+            /** Contig Name */
+            contig_name?: string | null;
+            /** Oriented Sequence Hash */
+            oriented_sequence_hash?: string | null;
+            /** Sequence Length Bp */
+            sequence_length_bp?: number | null;
+            /** Mask Intervals */
+            mask_intervals?: components["schemas"]["MaskInterval"][] | null;
             /** Reason */
             reason: string;
             /** Flagged By Idx */
@@ -7760,13 +7776,17 @@ export interface components {
         };
         /**
          * HostContigFlagCreateRequest
-         * @description Flag the targets as not-host, with why.
+         * @description Flag the targets as not-host, with why. A third target kind, `sequences`,
+         *     names contigs by their sequence and alone can mask regions rather than leave
+         *     contigs out (`HostContigSequence`).
          */
         HostContigFlagCreateRequest: {
             /** Accessions */
             accessions?: string[] | null;
             /** Feature Idxs */
             feature_idxs?: number[] | null;
+            /** Sequences */
+            sequences?: components["schemas"]["HostContigSequence"][] | null;
             /** Reason */
             reason: string;
         };
@@ -7783,6 +7803,39 @@ export interface components {
             changed: components["schemas"]["HostContigFlag"][];
             /** Unchanged Feature Idxs */
             unchanged_feature_idxs: number[];
+        };
+        /**
+         * HostContigSequence
+         * @description A contig named by its own sequence, as the client hashed it from a FASTA: the
+         *     way to flag a member of a reference loaded before its members carried accessions.
+         *
+         *     `sequence_hash` is the canonical, strand-folded hash the member's feature was
+         *     minted under (`qiita_common.chunking.canonical_sequence_hash_expr`), and resolves
+         *     the member. `oriented_sequence_hash` is the md5 of the upper-cased sequence as the
+         *     FASTA holds it, as a UUID (`qiita_common.chunking.oriented_sequence_hash_expr`),
+         *     and `sequence_length_bp` its length: together they fix the strand `mask_intervals`
+         *     are counted on (`qiita_compute_orchestrator.jobs.reference_mask` places them).
+         *     `mask_intervals` masks those regions and keeps the contig; without them the contig
+         *     is left out. They are sorted here, and must not overlap, pass the end of the
+         *     contig, or cover all of it (leave it out instead).
+         */
+        HostContigSequence: {
+            /** Contig Name */
+            contig_name: string;
+            /**
+             * Sequence Hash
+             * Format: uuid
+             */
+            sequence_hash: string;
+            /**
+             * Oriented Sequence Hash
+             * Format: uuid
+             */
+            oriented_sequence_hash: string;
+            /** Sequence Length Bp */
+            sequence_length_bp: number;
+            /** Mask Intervals */
+            mask_intervals?: components["schemas"]["MaskInterval"][] | null;
         };
         /**
          * HostContigTargets
@@ -8187,6 +8240,17 @@ export interface components {
             samples_pending: number;
             /** Samples Invalidated */
             samples_invalidated: number;
+        };
+        /**
+         * MaskInterval
+         * @description A region of a contig, 0-based and half-open, as in BED: `start_bp` is the
+         *     first base masked and `stop_bp` the first base after the region.
+         */
+        MaskInterval: {
+            /** Start Bp */
+            start_bp: number;
+            /** Stop Bp */
+            stop_bp: number;
         };
         /**
          * MaskPrepSample
