@@ -58,16 +58,41 @@ export function studyTable(
   const key = JSON.stringify([study, tableKey(ref), taxonomy ?? null]);
   let p = tables.get(key);
   if (!p) {
-    p = loadFeatureTable({
-      method: ref.method,
-      parameters: ref.parameters,
-      study: { key: 'export_entity_id', value: study },
-      taxonomy: taxonomy ?? null
-    });
+    p = withReferenceHandles(ref.parameters).then((parameters) =>
+      parameters.ok
+        ? loadFeatureTable({
+            method: ref.method,
+            parameters: parameters.data,
+            study: { key: 'export_entity_id', value: study },
+            taxonomy: taxonomy ?? null
+          })
+        : parameters
+    );
     tables.set(key, p);
     p.then((r) => !r.ok && tables.delete(key));
   }
   return p;
+}
+
+const REFERENCE_IDX = /^(.+)_reference_idx$/;
+
+/** `parameters` with each `<name>_reference_idx` sent as `<name>_reference`, the
+ *  reference's `{name, version}`, as `POST /feature-table` takes it. */
+async function withReferenceHandles(
+  parameters: TableRef['parameters']
+): Promise<ApiResult<Record<string, string | number | boolean | Schemas['ReferenceHandle']>>> {
+  const out: Record<string, string | number | boolean | Schemas['ReferenceHandle']> = {};
+  for (const [k, v] of Object.entries(parameters)) {
+    const m = REFERENCE_IDX.exec(k);
+    if (!m || typeof v !== 'number') {
+      out[k] = v;
+      continue;
+    }
+    const r = await api.reference(v);
+    if (!r.ok) return r;
+    out[`${m[1]}_reference`] = { name: r.data.name, version: r.data.version };
+  }
+  return { ok: true, status: 200, data: out };
 }
 
 /** A table's columns as the lineage shows them: features per biosample name (the

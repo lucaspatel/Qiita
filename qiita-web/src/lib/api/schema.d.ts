@@ -286,8 +286,8 @@ export interface paths {
          *     indexes. system_admin only (`reference:delete`).
          *
          *     Gating (409): `assert_reference_deletable` says what blocks the delete, and which
-         *     blockers `force=true` overrides. Shared features (claimed by another reference) are
-         *     never deleted.
+         *     blockers `force=true` overrides. `qiita.feature` rows are never deleted
+         *     (`delete_reference_cascade` says why).
          *
          *     Ordering is data-plane → orchestrator → Postgres, chosen so the operation
          *     is *retriable*: every step is idempotent and the `qiita.reference` row — the
@@ -298,7 +298,7 @@ export interface paths {
          *     re-issuing the DELETE re-runs every idempotent step. The one residual
          *     degraded state is a Postgres teardown that fails *after* the data is gone:
          *     the reference is then empty-but-listed until a retry completes the teardown
-         *     (Postgres membership is still intact, so its orphan GC stays correct).
+         *     (Postgres membership is still intact, so its orphan computation stays correct).
          *     Reclaiming DuckLake/disk bytes in that window is not yet automated.
          */
         delete: operations["delete_reference_api_v1_reference__reference_idx__delete"];
@@ -2840,6 +2840,8 @@ export interface paths {
          *     Deprecating is refused (409, listing them) while any work ticket carrying the
          *     mask is unfinished, held ones included, and while the mask is a side of a
          *     joining output equivalence, `same` or `similar` (`definition_similarity`).
+         *     Returning it to active is refused (409) when a reference its settings name has
+         *     been deleted.
          *
          *     system_admin only (`mask_definition:lifecycle`).
          */
@@ -3609,7 +3611,8 @@ export interface paths {
          *     re-supplying the replacement clears it.
          *
          *     Deprecating is refused (409) while the run is a side of a joining output
-         *     equivalence, `same` or `similar` (`definition_similarity`).
+         *     equivalence, `same` or `similar` (`definition_similarity`). Returning it to active
+         *     is refused (409) when a reference its settings name has been deleted.
          *
          *     system_admin only (`processing:lifecycle`).
          */
@@ -7601,8 +7604,7 @@ export interface components {
          *     prep_samples of named biosamples.
          *
          *     The server draws on the method's active runs that processed the cohort, narrowed to
-         *     those whose settings match `parameters`, and answers only when one run holds them
-         *     all.
+         *     those whose settings match `parameters`, and refuses runs that would not compare.
          */
         FeatureTableRequest: {
             /** Method */
@@ -9825,19 +9827,11 @@ export interface components {
          * ReferenceDeleteResponse
          * @description Summary of a full reference purge across Postgres, DuckLake, and disk.
          *
-         *     Counts are the Postgres rows removed by the cascade; `orphan_feature_count`
-         *     is the subset of this reference's features that nothing else still claimed,
-         *     and so were deleted from `qiita.feature`. `artifacts_removed` reflects the
-         *     orchestrator cleanup.
-         *
-         *     A reference claims a feature in two ways, and `orphan_feature_count` spans
-         *     both: as a MEMBER (`membership_deleted`) and as an ANNOTATED INTERVAL
-         *     (`annotation_deleted`). An assembly claims one too — a contig whose bytes match
-         *     a reference sequence carries the same `feature_idx` — and such a feature is
-         *     retained, so it is outside this count. The DuckLake sequence tables are purged
-         *     on the narrower rule of no surviving REFERENCE claim, so a feature retained for
-         *     an assembly still loses its `reference_sequences` rows (its contig bytes live in
-         *     `assembled_sequence`); this count does not report that.
+         *     The `*_deleted` counts are the Postgres rows removed by the cascade;
+         *     `orphan_feature_count` counts this reference's features that no other reference
+         *     and no assembly claims; their genome links were removed (see
+         *     `delete_reference_cascade`). No `qiita.feature` row is deleted.
+         *     `artifacts_removed` reflects the orchestrator cleanup.
          *
          *     `annotation_term_deleted` counts ORPHANED terms — a term is global, shared across
          *     every reference that cites it, so it goes only once no surviving annotation

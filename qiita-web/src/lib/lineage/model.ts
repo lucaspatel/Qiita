@@ -80,8 +80,13 @@ export type LineageGroup = {
 };
 
 /** The methods `POST /feature-table` serves, each with the parameters it takes
- *  (`stored_feature_table.SOURCES`, each source's `merge_keys`). */
-export const TABLE_PARAMETERS: Record<string, string[]> = { amplicon: ['trim', 'orient_primer'] };
+ *  (`stored_feature_table.SOURCES`, each source's `merge_keys`). A run's
+ *  `<name>_reference_idx` is kept under that key here and sent as the reference's
+ *  `{name, version}` under `<name>_reference` (`studyTable`): runs over two references
+ *  never share a table. */
+export const TABLE_PARAMETERS: Record<string, string[]> = {
+  amplicon: ['trim', 'orient_primer', 'sortmerna_reference_idx']
+};
 
 /** One of the study's sequenced samples, as its study-scoped read gives it. */
 export type SampleRow = {

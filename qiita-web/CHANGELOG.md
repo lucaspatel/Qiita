@@ -21,6 +21,7 @@
 
 * The run page's pool rows no longer show ENA counts or a processing state.
 * A principal with no known name reads "unknown user", with its ID on hover.
+* A study's feature tables are drawn and exported one per SortMeRNA reference, since the server no longer merges amplicon runs over different references. An exported table no longer has a `left_out.tsv` or a run version, which the server's answer no longer carries.
 * Removed the run summary, failure triage, sample QC, plate and re-prep mockups from /demo.
 * Add samples no longer creates fields itself: the import creates each new column's field, as text, once its report is approved. A column of numbers is no longer created as a numeric field, and a column named by a global field's internal name is no longer linked to that field.
 * Load a run no longer matches a legacy sheet's samples to biosamples in the browser, and no longer checks the role and token scopes before Qiita does.

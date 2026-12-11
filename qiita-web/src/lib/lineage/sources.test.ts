@@ -35,6 +35,7 @@ vi.mock('$lib/api', () => ({
     poolAlignments: async (_r: number, p: number) => answer(`poolAlignments ${p}`),
     alignmentCohort: async (_r: number, p: number, a: number) => answer(`alignmentCohort ${p} ${a}`),
     featureTable: async (body: unknown) => answer(`featureTable ${JSON.stringify(body)}`),
+    reference: async (r: number) => answer(`reference ${r}`),
     tickets: async (q: { all?: boolean; sequenced_pool_idx?: number }) =>
       answer(`tickets ${q.all ? 'all' : 'own'} ${q.sequenced_pool_idx}`)
   }
@@ -295,5 +296,26 @@ describe('studyTable', () => {
     await Promise.resolve();
     await studyTable('QS2', ref);
     expect(fake.calls.filter((c) => c === featureTableKey('QS2'))).toHaveLength(2);
+  });
+
+  it("sends a run's reference by its name and version, never its idx", async () => {
+    set('reference 4', { name: 'silva', version: '138' });
+    const key = `featureTable ${JSON.stringify({
+      method: 'amplicon',
+      parameters: { trim: 150, sortmerna_reference: { name: 'silva', version: '138' } },
+      study: { key: 'export_entity_id', value: 'QS3' },
+      taxonomy: null
+    })}`;
+    set(key, stream());
+    const got = await studyTable('QS3', { method: 'amplicon', parameters: { trim: 150, sortmerna_reference_idx: 4 } });
+    expect(got.ok).toBe(true);
+    expect(fake.calls).toContain(key);
+  });
+
+  it('answers a reference that cannot be read with its failure', async () => {
+    set('reference 5', 403);
+    const got = await studyTable('QS4', { method: 'amplicon', parameters: { sortmerna_reference_idx: 5 } });
+    expect(got.ok || got.status).toBe(403);
+    expect(fake.calls.some((c) => c.startsWith('featureTable') && c.includes('QS4'))).toBe(false);
   });
 });
