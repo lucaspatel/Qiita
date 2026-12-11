@@ -75,7 +75,7 @@ async def amplicon_run(role_keyed_clients, pool_alignment_seed, monkeypatch):
     fetched: list[tuple[str, list[int], list[int]]] = []
 
     def _fetch(*, data_plane_url, signing_key, cohort, table):
-        processing_idxs, prep_sample_idxs = [cohort.processing_idx], cohort.prep_sample_idxs
+        processing_idxs, prep_sample_idxs = cohort.runs, cohort.prep_sample_idxs
         fetched.append((table, list(processing_idxs), list(prep_sample_idxs)))
         if table == AMPLICON_SEQUENCE_TABLE:
             return _sequences()
@@ -227,13 +227,8 @@ async def test_one_answer_carries_the_columns_values_and_features(role_keyed_cli
 
     assert samples["method"] == "amplicon"
     assert samples["value_kind"] == "count"
-    # Every setting the table's one run stores, whether or not the request named it.
-    assert {k: v for k, v in samples["parameters"].items() if k != "probe"} == {
-        "version": "1.1.0",
-        "trim": 150,
-        "orient_primer": False,
-    }
-    assert samples["left_out"] == []
+    # The settings the table's runs share, whether or not the request named them.
+    assert samples["parameters"] == {"trim": 150, "orient_primer": False}
     assert samples["samples"] == [
         {"export_id": qm, "biosample": await _qb(db, p)} for qm, p in zip(qms, cohort, strict=True)
     ]
@@ -275,52 +270,68 @@ async def test_a_column_is_its_qm_and_the_accession_names_its_biosample(
         await _set_accession(db, run["ps_a"], None)
 
 
-async def test_a_cohort_two_runs_processed_is_refused_naming_only_what_differs(
+async def test_one_prep_sample_in_two_matching_runs_is_two_columns(
     role_keyed_clients, amplicon_run
 ):
-    """A table is one run's values. Two runs whose settings differ only in one value
-    processed ps_a: the refusal names that value per run, and nothing they share."""
+    """Two comparable runs that both processed ps_a: two processed samples, so two
+    columns, each under its own QM."""
     run, db = amplicon_run, role_keyed_clients["pool"]
-    run["runs"].append(await _mint_run(db, run["owner_idx"], [run["ps_a"]]))
+    second = await _mint_run(db, run["owner_idx"], [run["ps_a"]])
+    run["runs"].append(second)
     resp = await _post(role_keyed_clients["wet"], _body(biosamples=_qbs(run, "ps_a")))
-    assert resp.status_code == 409, resp.text
-    detail = resp.json()["detail"]
-    assert detail.count("probe=") == 2 and "trim" not in detail, detail
-    assert "(1 processed sample(s))" in detail, detail
-    assert run["fetched"] == []
+    assert resp.status_code == 200, resp.text
+    assert set(_answer(resp)[1].column("sample").to_pylist()) == {
+        await _qm(db, run["processing_idx"], run["ps_a"]),
+        await _qm(db, second, run["ps_a"]),
+    }
+    assert {(t, tuple(r)) for t, r, _ in run["fetched"]} == {
+        (t, tuple(sorted([run["processing_idx"], second])))
+        for t in (AMPLICON_MEMBERSHIP_VISIBLE_TABLE, AMPLICON_SEQUENCE_TABLE)
+    }
 
 
-async def test_values_outside_the_cohort_are_refused(role_keyed_clients, amplicon_run, monkeypatch):
-    """The ticket names exactly the cohort's run and prep_samples, so a row for another
-    prep_sample is a data-plane fault: it is refused, never published."""
-    run = amplicon_run
+async def test_values_outside_the_cohorts_run_and_prep_sample_pairs_are_dropped(
+    role_keyed_clients, amplicon_run, monkeypatch
+):
+    """The data plane filters runs and prep_samples as two independent lists, so it also
+    returns a pair the cohort does not hold: here the second run's rows for ps_c, which
+    landed without a QM. Those rows are dropped before the relabel, not refused."""
+    run, db = amplicon_run, role_keyed_clients["pool"]
+    second = await _mint_run(db, run["owner_idx"], [run["ps_a"]])
+    run["runs"].append(second)
 
-    def _with_a_stranger(*, data_plane_url, signing_key, cohort, table):
+    def _cross_product(*, data_plane_url, signing_key, cohort, table):
         if table == AMPLICON_SEQUENCE_TABLE:
             return _sequences()
-        preps = [*cohort.prep_sample_idxs, run["ps_b"]]
+        pairs = [(r, p) for r in cohort.runs for p in cohort.prep_sample_idxs]
         return pa.table(
             {
-                "prep_sample_idx": pa.array(preps, pa.int64()),
-                "processing_idx": pa.array([cohort.processing_idx] * len(preps), pa.int64()),
-                "feature_idx": pa.array([77] * len(preps), pa.int64()),
-                "count": pa.array([1] * len(preps), pa.int64()),
+                "prep_sample_idx": pa.array([p for _, p in pairs], pa.int64()),
+                "processing_idx": pa.array([r for r, _ in pairs], pa.int64()),
+                "feature_idx": pa.array([77] * len(pairs), pa.int64()),
+                "count": pa.array([1] * len(pairs), pa.int64()),
             }
         )
 
     monkeypatch.setattr(
-        "qiita_control_plane.routes.feature_table.open_table", _opening(_with_a_stranger)
+        "qiita_control_plane.routes.feature_table.open_table", _opening(_cross_product)
     )
     resp = await _post(role_keyed_clients["wet"], _body(biosamples=_qbs(run, "ps_a", "ps_c")))
-    assert resp.status_code == 500, resp.text
-    assert "outside it" in resp.json()["detail"], resp.text
+    assert resp.status_code == 200, resp.text
+    assert sorted(_answer(resp)[1].column("sample").to_pylist()) == sorted(
+        [
+            await _qm(db, run["processing_idx"], run["ps_a"]),
+            await _qm(db, run["processing_idx"], run["ps_c"]),
+            await _qm(db, second, run["ps_a"]),
+        ]
+    )
 
 
 async def test_runs_that_disagree_are_refused_naming_what_to_choose(
     role_keyed_clients, amplicon_run
 ):
-    """The cohort's runs differ in trim: the refusal lists each run's setting, and
-    naming one in `parameters` selects its run."""
+    """The cohort's runs differ in trim, so their features do not compare: the refusal
+    lists each setting found, and naming one in `parameters` selects its runs."""
     run, db = amplicon_run, role_keyed_clients["pool"]
     other = await _mint_run(db, run["owner_idx"], [run["ps_a"]], trim=100)
     run["runs"].append(other)
@@ -370,13 +381,11 @@ async def test_a_deprecated_run_is_not_selected(role_keyed_clients, amplicon_run
     ("body", "fragment"),
     [
         ({"method": "long-read-assembly"}, "serves amplicon"),
-        ({"sortmerna_reference_idx": 1}, "not by sortmerna_reference_idx"),
-        ({"sortmerna_reference": "silva"}, "takes a reference's name and version"),
-        ({"trim": {"name": "silva", "version": "1"}}, "not a reference setting"),
+        ({"reference": "gg2"}, "takes the parameters"),
     ],
-    ids=["unserved method", "raw reference idx", "reference by a bare value", "handle elsewhere"],
+    ids=["unserved method", "unknown parameter"],
 )
-async def test_refuses_a_method_or_setting_of_the_wrong_shape(
+async def test_refuses_what_the_method_does_not_take(
     role_keyed_clients, amplicon_run, body, fragment
 ):
     """Refused before any lookup: the study is one no value names, which would be a 404
@@ -400,7 +409,7 @@ async def test_a_named_biosample_no_matching_run_processed_404s(role_keyed_clien
     assert run["fetched"] == []
 
 
-async def test_a_biosample_unavailable_at_ena_404s_saying_so(role_keyed_clients, amplicon_run):
+async def test_a_named_biosample_withdrawn_at_ena_404s_saying_so(role_keyed_clients, amplicon_run):
     """ps_c was processed, but ENA no longer makes its sequencing data available: the
     refusal names it as that, apart from a biosample that no run processed (ps_e)."""
     run, db = amplicon_run, role_keyed_clients["pool"]
@@ -428,37 +437,11 @@ async def test_refuses_a_partially_readable_cohort_whole(role_keyed_clients, amp
 
 async def test_a_study_names_its_processed_samples(role_keyed_clients, amplicon_run):
     run, db = amplicon_run, role_keyed_clients["pool"]
-    resp = await _post(role_keyed_clients["wet"], _body(study=run["qs"][run["study_1"]]))
+    resp = await _post(role_keyed_clients["user"], _body(study=run["qs"][run["study_1"]]))
     assert resp.status_code == 200, resp.text
-    samples = _answer(resp)[0]
-    assert [c["export_id"] for c in samples["samples"]] == [
+    assert [c["export_id"] for c in _answer(resp)[0]["samples"]] == [
         await _qm(db, run["processing_idx"], p) for p in sorted([run["ps_a"], run["ps_c"]])
     ]
-    # ps_e is linked to study_1 too, and the run did not process it.
-    assert samples["left_out"] == [{"biosample": run["qb"][run["ps_e"]], "reason": "not_processed"}]
-
-
-async def test_a_study_cohort_names_a_prep_sample_unavailable_at_ena_as_left_out(
-    role_keyed_clients, amplicon_run
-):
-    """ps_c was processed and then withdrawn at ENA. ps_e is withdrawn too, but the run
-    never processed it, so it is left out as not processed."""
-    run, db = amplicon_run, role_keyed_clients["pool"]
-    await db.execute(
-        "UPDATE qiita.sequenced_sample SET ena_status = 'suppressed'"
-        " WHERE prep_sample_idx = ANY($1::bigint[])",
-        [run["ps_c"], run["ps_e"]],
-    )
-    resp = await _post(role_keyed_clients["wet"], _body(study=run["qs"][run["study_1"]]))
-    assert resp.status_code == 200, resp.text
-    samples = _answer(resp)[0]
-    assert [c["export_id"] for c in samples["samples"]] == [
-        await _qm(db, run["processing_idx"], run["ps_a"])
-    ]
-    assert {(o["biosample"], o["reason"]) for o in samples["left_out"]} == {
-        (run["qb"][run["ps_c"]], "unavailable_at_ena"),
-        (run["qb"][run["ps_e"]], "not_processed"),
-    }
 
 
 async def test_a_public_default_study_names_its_processed_samples_without_a_grant(
@@ -466,14 +449,8 @@ async def test_a_public_default_study_names_its_processed_samples_without_a_gran
 ):
     """With the reader's grant on study_1 swapped for its public default, the read rule
     admits them through that default (docs/architecture/data-model.md, "Who reads a
-    study's data"): the study's table is the one a grantee gets. ps_e is unlinked from
-    study_2 so that every live prep_sample of study_1 is readable through it."""
+    study's data"): the study's table is the one a grantee gets."""
     run, db = amplicon_run, role_keyed_clients["pool"]
-    await db.execute(
-        "DELETE FROM qiita.prep_sample_to_study WHERE prep_sample_idx = $1 AND study_idx = $2",
-        run["ps_e"],
-        run["study_2"],
-    )
     await swap_grant_for_public_default(
         db, study_idx=run["study_1"], principal_idx=run["reader_idx"]
     )
@@ -502,7 +479,7 @@ async def test_a_study_cohort_leaves_out_a_retired_prep_sample_or_biosample(
         run["owner_idx"],
         run["ps_c"],
     )
-    resp = await _post(role_keyed_clients["wet"], _body(study=run["qs"][run["study_1"]]))
+    resp = await _post(role_keyed_clients["user"], _body(study=run["qs"][run["study_1"]]))
     assert resp.status_code == 200, resp.text
     assert [c["export_id"] for c in _answer(resp)[0]["samples"]] == [
         await _qm(db, run["processing_idx"], run["ps_a"])
@@ -561,12 +538,10 @@ async def test_an_unreadable_named_biosample_403s_before_the_unprocessed_404(
 
 async def test_a_study_cohort_over_the_cap_413s(role_keyed_clients, amplicon_run, monkeypatch):
     """A study cohort has no request-model bound, so it is capped at resolve: wider than
-    MAX_COHORT_PREP_SAMPLE_IDX is refused (413) rather than buffered into one response.
-    Its unprocessed live prep_samples count, since the answer names them: study_1 holds
-    two processed (ps_a, ps_c) and one not (ps_e)."""
-    monkeypatch.setattr("qiita_control_plane.stored_feature_table.MAX_COHORT_PREP_SAMPLE_IDX", 2)
+    MAX_COHORT_PREP_SAMPLE_IDX is refused (413) rather than buffered into one response."""
+    monkeypatch.setattr("qiita_control_plane.stored_feature_table.MAX_COHORT_PREP_SAMPLE_IDX", 1)
     run = amplicon_run
-    resp = await _post(role_keyed_clients["wet"], _body(study=run["qs"][run["study_1"]]))
+    resp = await _post(role_keyed_clients["user"], _body(study=run["qs"][run["study_1"]]))
     assert resp.status_code == 413, resp.text
     assert run["fetched"] == []
 
@@ -596,39 +571,16 @@ async def test_an_unreadable_study_403s_before_it_is_resolved(
     assert run["fetched"] == []
 
 
-@pytest.mark.parametrize("processed", [True, False])
 async def test_a_readable_study_with_a_prep_sample_linked_elsewhere_403s(
-    role_keyed_clients, amplicon_run, processed
+    role_keyed_clients, amplicon_run
 ):
     """Passing the study's own gate is not enough: ps_e is linked to study_1 (readable)
-    and study_2 (not), so the cohort is refused whole, before any read. Whether or not
-    the run processed ps_e: the answer would name it either way, as a column or as left
-    out."""
+    and study_2 (not), so the resolved cohort is refused whole, before any read."""
     run, db = amplicon_run, role_keyed_clients["pool"]
-    if processed:
-        await db.execute(
-            "INSERT INTO qiita.exported_identifier"
-            " (processing_idx, prep_sample_idx, created_by_idx) VALUES ($1, $2, $3)",
-            run["processing_idx"],
-            run["ps_e"],
-            run["owner_idx"],
-        )
+    run["runs"].append(await _mint_run(db, run["owner_idx"], [run["ps_e"]]))
     resp = await _post(role_keyed_clients["user"], _body(study=run["qs"][run["study_1"]]))
     assert resp.status_code == 403, resp.text
     assert run["fetched"] == []
-
-
-async def test_a_reader_of_every_prep_sample_in_a_study_is_served(role_keyed_clients, amplicon_run):
-    """The gate admits a caller with no bypass once every live prep_sample of the study
-    is readable: here, ps_e is no longer linked to study_2."""
-    run, db = amplicon_run, role_keyed_clients["pool"]
-    await db.execute(
-        "DELETE FROM qiita.prep_sample_to_study WHERE prep_sample_idx = $1 AND study_idx = $2",
-        run["ps_e"],
-        run["study_2"],
-    )
-    resp = await _post(role_keyed_clients["user"], _body(study=run["qs"][run["study_1"]]))
-    assert resp.status_code == 200, resp.text
 
 
 async def test_biosamples_name_their_processed_samples_by_any_identifier(
@@ -650,8 +602,8 @@ async def test_biosamples_name_their_processed_samples_by_any_identifier(
 async def test_each_processed_prep_sample_of_a_biosample_is_a_column(
     role_keyed_clients, amplicon_run
 ):
-    """A biosample with two prep_samples the run processed (two library preps) is two
-    columns, each under its own QM."""
+    """A biosample with two prep_samples a matching run processed (two library
+    preps) is two columns, each under its own QM."""
     run, db = amplicon_run, role_keyed_clients["pool"]
     biosample_idx = await db.fetchval(
         "SELECT biosample_idx FROM qiita.prep_sample WHERE idx = $1", run["ps_a"]
@@ -662,88 +614,20 @@ async def test_each_processed_prep_sample_of_a_biosample_is_a_column(
     await seed_prep_sample_to_study_link(
         db, prep_sample_idx=second, study_idx=run["study_1"], created_by_idx=run["owner_idx"]
     )
-    await db.execute(
-        "INSERT INTO qiita.exported_identifier (processing_idx, prep_sample_idx, created_by_idx)"
-        " VALUES ($1, $2, $3)",
-        run["processing_idx"],
-        second,
-        run["owner_idx"],
-    )
+    rerun = await _mint_run(db, run["owner_idx"], [second])
+    run["runs"].append(rerun)
     try:
         resp = await _post(role_keyed_clients["wet"], _body(biosamples=_qbs(run, "ps_a")))
         assert resp.status_code == 200, resp.text
         assert {c["export_id"] for c in _answer(resp)[0]["samples"]} == {
             await _qm(db, run["processing_idx"], run["ps_a"]),
-            await _qm(db, run["processing_idx"], second),
+            await _qm(db, rerun, second),
         }
     finally:
+        # The rerun's QM for the seed's ps_a is outside `second`'s sweep, and it must go
+        # before the fixture deletes the rerun (`runs`), which it references.
+        await db.execute("DELETE FROM qiita.exported_identifier WHERE processing_idx = $1", rerun)
         await teardown_entity_graph(db, study_idxs=[], biosample_idxs=[], prep_sample_idxs=[second])
-
-
-@pytest.fixture
-async def references(role_keyed_clients, amplicon_run):
-    """Two loaded references, by `(name, version)`; deleted after, as no entity graph
-    holds them. The runs that name them are the fixture's to delete: their params hold
-    no foreign key."""
-    run, db = amplicon_run, role_keyed_clients["pool"]
-    handles = [{"name": f"filter-{c}-{uuid.uuid4()}", "version": "1.0"} for c in "ab"]
-    idxs = [
-        await db.fetchval(
-            "INSERT INTO qiita.reference (name, version, kind, created_by_idx)"
-            " VALUES ($1, $2, 'sequence_reference', $3) RETURNING reference_idx",
-            h["name"],
-            h["version"],
-            run["owner_idx"],
-        )
-        for h in handles
-    ]
-    yield list(zip(idxs, handles, strict=True))
-    await db.execute("DELETE FROM qiita.reference WHERE reference_idx = ANY($1::bigint[])", idxs)
-
-
-async def test_a_reference_setting_is_shown_and_chosen_by_name_and_version(
-    role_keyed_clients, amplicon_run, references
-):
-    """Runs over two SortMeRNA references are two runs: the refusal names each reference
-    by name and version, the caller chooses one the same way, and the table reports it so;
-    no reference idx crosses the boundary either way."""
-    run, db = amplicon_run, role_keyed_clients["pool"]
-    by_ref = {}
-    for idx, handle in references:
-        by_ref[handle["name"]] = await _mint_run(
-            db, run["owner_idx"], [run["ps_c"]], sortmerna_reference_idx=idx
-        )
-        run["runs"].append(by_ref[handle["name"]])
-    body = _body(biosamples=_qbs(run, "ps_c"))
-
-    resp = await _post(role_keyed_clients["wet"], body)
-    assert resp.status_code == 409, resp.text
-    detail = resp.json()["detail"]
-    for _, handle in references:
-        assert f"sortmerna_reference={handle['name']} 1.0" in detail, detail
-    assert "reference_idx" not in detail, detail
-
-    chosen = references[1][1]
-    resp = await _post(
-        role_keyed_clients["wet"], {**body, "parameters": {"sortmerna_reference": chosen}}
-    )
-    assert resp.status_code == 200, resp.text
-    samples, values, _ = _answer(resp)
-    assert samples["parameters"]["sortmerna_reference"] == chosen
-    assert not any(k.endswith("_idx") for k in samples["parameters"]), samples["parameters"]
-    assert set(values.column("sample").to_pylist()) == {
-        await _qm(db, by_ref[chosen["name"]], run["ps_c"])
-    }
-
-
-async def test_a_reference_setting_that_names_no_reference_404s(role_keyed_clients, amplicon_run):
-    run = amplicon_run
-    body = _body(biosamples=_qbs(run, "ps_a"))
-    body["parameters"] = {"sortmerna_reference": {"name": f"none-{uuid.uuid4()}", "version": "1"}}
-    resp = await _post(role_keyed_clients["wet"], body)
-    assert resp.status_code == 404, resp.text
-    assert "no reference named" in resp.json()["detail"]
-    assert run["fetched"] == []
 
 
 async def test_a_value_that_names_no_biosample_is_refused_with_every_such_value(
@@ -772,7 +656,7 @@ async def test_a_study_named_by_an_accession(role_keyed_clients, amplicon_run):
     )
     try:
         resp = await _post(
-            role_keyed_clients["wet"], _body(study=accession, key="bioproject_accession")
+            role_keyed_clients["user"], _body(study=accession, key="bioproject_accession")
         )
         assert resp.status_code == 200, resp.text
         assert len(_answer(resp)[0]["samples"]) == 2
@@ -856,7 +740,7 @@ async def test_values_and_sequences_read_at_different_times_502_to_retry(
 
     monkeypatch.setattr("qiita_control_plane.routes.feature_table.open_table", _opening(_skewed))
     run = amplicon_run
-    resp = await _post(role_keyed_clients["wet"], _body(study=run["qs"][run["study_1"]]))
+    resp = await _post(role_keyed_clients["user"], _body(study=run["qs"][run["study_1"]]))
     assert resp.status_code == 502, resp.text
     assert "retry" in resp.json()["detail"]
 
@@ -880,7 +764,7 @@ async def test_a_refused_table_mints_nothing(role_keyed_clients, amplicon_run, m
     monkeypatch.setattr("qiita_control_plane.routes.feature_table.open_table", _opening(_repeated))
     monkeypatch.setattr("qiita_control_plane.routes.feature_table.mint_feature_labels", _mint)
     run = amplicon_run
-    resp = await _post(role_keyed_clients["wet"], _body(study=run["qs"][run["study_1"]]))
+    resp = await _post(role_keyed_clients["user"], _body(study=run["qs"][run["study_1"]]))
     assert resp.status_code == 500, resp.text
     assert "more than one sequence row" in resp.json()["detail"]
     assert minted == []
@@ -907,7 +791,7 @@ async def test_the_table_is_staged_and_relabeled_off_the_event_loop(
     monkeypatch.setattr(StagedTable, "read", _read)
     monkeypatch.setattr(StagedTable, "relabel", _relabel)
     run = amplicon_run
-    resp = await _post(role_keyed_clients["wet"], _body(study=run["qs"][run["study_1"]]))
+    resp = await _post(role_keyed_clients["user"], _body(study=run["qs"][run["study_1"]]))
     assert resp.status_code == 200, resp.text
     assert len(threads) == 2
     assert loop_thread not in threads
@@ -924,7 +808,7 @@ async def test_a_value_whose_feature_cannot_be_named_is_a_500_without_its_idx(
 
     monkeypatch.setattr("qiita_control_plane.routes.feature_table.mint_feature_labels", _incomplete)
     run = amplicon_run
-    resp = await _post(role_keyed_clients["wet"], _body(study=run["qs"][run["study_1"]]))
+    resp = await _post(role_keyed_clients["user"], _body(study=run["qs"][run["study_1"]]))
     assert resp.status_code == 500, resp.text
     assert "no feature record" in resp.json()["detail"]
     assert "77" not in resp.text

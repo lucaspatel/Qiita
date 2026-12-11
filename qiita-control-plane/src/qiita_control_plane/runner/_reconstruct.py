@@ -530,17 +530,6 @@ async def _ticket_alignment_idx(
     return alignment_idx
 
 
-async def _originator_idx(ctx: RunContext) -> int:
-    """The ticket's originator, the person an action mints public handles for."""
-    originator_idx = await ctx.pool.fetchval(
-        "SELECT originator_principal_idx FROM qiita.work_ticket WHERE work_ticket_idx = $1",
-        ctx.work_ticket_idx,
-    )
-    if originator_idx is None:
-        raise RuntimeError(f"work_ticket {ctx.work_ticket_idx} not found")
-    return originator_idx
-
-
 async def _run_action_primitive(
     ctx: RunContext,
     entry: WorkflowAction,
@@ -722,7 +711,12 @@ async def _run_action_primitive(
             raise RuntimeError(
                 f"mint-amplicon-identifiers expects inputs [asv_counts]; got {entry.inputs!r}"
             )
-        originator_idx = await _originator_idx(ctx)
+        originator_idx = await ctx.pool.fetchval(
+            "SELECT originator_principal_idx FROM qiita.work_ticket WHERE work_ticket_idx = $1",
+            ctx.work_ticket_idx,
+        )
+        if originator_idx is None:
+            raise RuntimeError(f"work_ticket {ctx.work_ticket_idx} not found")
         samples = await LIBRARY[LibraryPrimitive.MINT_AMPLICON_IDENTIFIERS](
             ctx.pool,
             processing_idx=bound[PROCESSING_IDX_BINDING],
@@ -741,10 +735,8 @@ async def _run_action_primitive(
             raise RuntimeError(
                 f"finalize-amplicon-sample expects inputs [asv_counts]; got {entry.inputs!r}"
             )
-        originator_idx = await _originator_idx(ctx)
         completed, no_data = await LIBRARY[LibraryPrimitive.FINALIZE_AMPLICON_SAMPLE](
             ctx.pool,
-            created_by_idx=originator_idx,
             processing_idx=bound[PROCESSING_IDX_BINDING],
             # The pool's RAW membership, not the filtered `list_pool_prep_sample_idxs`:
             # a sample retired mid-run got a 'pending' row at submit, and the filtered

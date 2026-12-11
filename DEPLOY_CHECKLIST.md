@@ -26,7 +26,6 @@ _None yet._
 - `[operator]` (#1012) Run `make migrate` — adds `20261209000000_host_contig_flag_mask`: columns on `host_contig_flag` for a flag made by sequence, and a new, empty `host_contig_flag_mask_interval` table. No out-of-band setup.
 - `[operator]` (#1021) The same `make migrate` adds `20261210000000_metadata_field_tier_comment`: a new COMMENT on `qiita.metadata_field_tier`, no schema change.
 - `[operator]` (#N) The same `make migrate` adds `20261211000000_control_source_field`: inserts the `control_source` global biosample field (text, admin tier, not required); it fails if a `control_source` field already exists. No out-of-band setup.
-- `[operator]` (#N) The same `make migrate` adds `20261212000000_exported_feature_observed_no_accession`: a CHECK that an `observed_feature` row carries no accession, and two corrected comments. No out-of-band setup.
 
 ### 4. Deploy
 
@@ -50,15 +49,6 @@ _None yet._
 - (#1012) Host contig flags can name a contig by its sequence (`host-contig-flag add --sequence-file F (--contig … | --all-records) [--mask-bed B]`) and mask regions of it with Ns instead of leaving it out; `host-reference-derive` 1.1.0 builds the masked copy as a new feature. POST `/reference/{idx}/host-contig-flag` takes `sequences`, and answers `409` to a re-flag that asks for other masking than the active flag's.
 - (#1016) `download-ena-study` 1.0.0 reads SRA runs by accession (`read_ncbi_sra_sequences`) instead of `read_sra` over a built URL; its YAML changed only in the description, and `actions sync` picks that up.
 - (#1020) `GET /qc-check/{prep_sample_idx}`'s 404 detail for a missing prep_sample reads `prep_sample N not found` (was `prep_sample_idx N not found`), matching `PATCH /prep-sample/{prep_sample_idx}/retired`.
-- `POST /feature-table` serves one processing run's values: a cohort that more than one
-  matching run processed is now a 409 naming each run by the settings that differ, a
-  reference setting is sent and returned as `{name, version}` under the key without `_idx`
-  (a raw `*_reference_idx` is a 422), and the answer adds `left_out`. A client that relied
-  on runs merging names one run in `parameters`. The 413 cap now counts a study's every live
-  prep_sample, processed or not (#N).
-- `DELETE /reference/{idx}` is refused (409), even with `force`, for a reference that any
-  processing run, active or deprecated, holds in a setting (an amplicon run's
-  `sortmerna_reference_idx`) (#N).
 - New route `POST /api/v1/biosample/presubmit-preflight` (wet_lab_admin, with
   `biosample:write`, `study:read` and `study:write`) and its CLI command
   `qiita run-preflight presubmit`: they link control biosamples to studies, create

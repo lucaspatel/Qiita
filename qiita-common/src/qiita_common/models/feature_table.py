@@ -1,7 +1,6 @@
 """A feature table request: a method's stored values over a cohort, and the processed
 samples that become its columns."""
 
-from enum import StrEnum
 from typing import Annotated, Literal, Self
 
 from pydantic import (
@@ -38,9 +37,6 @@ FeatureTableValueKind = Literal["count"]
 FeatureTableParameter = (
     StrictBool | StrictInt | Annotated[StrictFloat, AllowInfNan(False)] | StrictStr
 )
-# A run setting as a caller names and reads it: a parameter, or a reference
-# (`repositories.processing.REFERENCE_SETTING_SUFFIX`).
-FeatureTableSetting = FeatureTableParameter | ReferenceHandle
 
 
 class FeatureTableStudy(BaseModel):
@@ -74,14 +70,13 @@ class FeatureTableRequest(BaseModel):
     prep_samples of named biosamples.
 
     The server draws on the method's active runs that processed the cohort, narrowed to
-    those whose settings match `parameters`, and answers only when one run holds them
-    all.
+    those whose settings match `parameters`, and refuses runs that would not compare.
     """
 
     model_config = ConfigDict(extra="forbid")
 
     method: NonBlankText
-    parameters: dict[str, FeatureTableSetting] = Field(default_factory=dict)
+    parameters: dict[str, FeatureTableParameter] = Field(default_factory=dict)
     study: FeatureTableStudy | None = None
     biosample: FeatureTableBiosamples | None = None
     # The reference to classify the table's features against, when the caller wants
@@ -108,33 +103,15 @@ class FeatureTableSample(BaseModel):
     biosample: str
 
 
-class FeatureTableLeftOutReason(StrEnum):
-    # The table's run did not process it.
-    NOT_PROCESSED = "not_processed"
-    # The run processed it, but ENA no longer makes its sequencing data available.
-    UNAVAILABLE_AT_ENA = "unavailable_at_ena"
-
-
-class FeatureTableLeftOut(BaseModel):
-    """A live prep_sample of the cohort that the table holds no column for, named by its
-    biosample's public name (two prep_samples of one biosample share it)."""
-
-    model_config = ConfigDict(extra="forbid")
-
-    biosample: str
-    reason: FeatureTableLeftOutReason
-
-
 class FeatureTableSamples(BaseModel):
     model_config = ConfigDict(extra="forbid")
 
-    # The run's method (`qiita.processing.workflow`) and what its values are.
+    # The runs' method (`qiita.processing.workflow`) and what its values are.
     method: str
     value_kind: FeatureTableValueKind
-    # Every result-affecting setting the table's one run stores, whether or not the
-    # request named it.
-    parameters: dict[str, FeatureTableSetting]
+    # The settings the runs share, one per parameter the method takes, whether or not
+    # the request named it; None where the runs store none.
+    parameters: dict[str, FeatureTableParameter | None]
     # The reference that classified the features, when the request named one.
     taxonomy: ReferenceHandle | None = None
     samples: list[FeatureTableSample]
-    left_out: list[FeatureTableLeftOut] = Field(default_factory=list)

@@ -37,12 +37,7 @@ from ..repositories.assembly import (
     upsert_assembly_sample_no_data,
 )
 from ..repositories.definition_hold import MintHoldExhausted, mint_and_hold
-from ..repositories.processing import (
-    ProcessingDeprecated,
-    RunReferenceMissing,
-    hold_run_references,
-    mint_processing,
-)
+from ..repositories.processing import ProcessingDeprecated, mint_processing
 from ..repositories.sequenced_sample import fetch_pool_prep_sample_idxs
 from ._base import _log, _workflow_declares_action
 from ._mask import MASK_IDX_BINDING
@@ -188,11 +183,9 @@ async def _mint_processing_row(
 ) -> asyncpg.Record:
     """Mint (or resolve) the qiita.processing row for `params` (`_mint_and_hold`), and
     with `work_ticket_idx` record it on the ticket in the same transaction, as
-    `_mint_processing_idx` says. A deprecated row, or a reference the params name that is
-    gone (`hold_run_references`), is refused as bad submission input."""
+    `_mint_processing_idx` says. A deprecated row is refused as bad submission input."""
     try:
         async with pool.acquire() as conn, conn.transaction():
-            await hold_run_references(conn, params)
             row = await _mint_and_hold(conn, workflow=workflow, version=version, params=params)
             if work_ticket_idx is not None:
                 await record_minted(
@@ -209,8 +202,6 @@ async def _mint_processing_row(
         # run_workflow's catch-all and is recorded as UNKNOWN_PERMANENT, which tells
         # the operator nothing. Same shape as the mask twin in `_mask.py`.
         raise _submission_bad_input(exc.detail) from exc
-    except RunReferenceMissing as exc:
-        raise _submission_bad_input(str(exc)) from exc
     return row
 
 

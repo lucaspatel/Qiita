@@ -16,14 +16,11 @@ from qiita_common.taxonomy import RANK_COLUMNS
 from qiita_control_plane.stored_feature_table import (
     SOURCES,
     Cohort,
-    CohortError,
     ProcessedSample,
     ReadSkewError,
     ReferenceTaxonomyError,
     StagedTable,
     StoredDataError,
-    _one_run,
-    public_settings,
 )
 
 
@@ -66,7 +63,7 @@ def _cohort(*names):
     """Processed samples (run 7, prep_sample i) named `names` in order."""
     return Cohort(
         source=SOURCES["amplicon"],
-        processing_idx=7,
+        runs=[7],
         parameters={"trim": 150, "orient_primer": False},
         samples=[
             ProcessedSample(
@@ -157,16 +154,18 @@ def test_no_internal_identifier_reaches_the_output():
     )
 
 
-def test_a_value_of_a_prep_sample_outside_the_cohort_is_refused():
-    # The ticket names exactly the cohort's run and prep_samples, so a row for another
-    # pair is a fault upstream; it is refused, not dropped.
-    with pytest.raises(StoredDataError, match="outside it"):
-        build_coo(
-            _cohort("QM1"),
-            _membership([(1, 10, 3), (2, 10, 5)]),
-            _sequences([(10, "ACGT")]),
-            _labels([(10, "QF10")]),
-        )
+def test_a_value_of_a_prep_sample_outside_the_cohort_is_dropped():
+    # The data plane filters runs and prep_samples as independent lists, so a row for a
+    # pair the cohort does not hold can arrive; it is dropped before the relabel, and the
+    # cohort's own values are kept.
+    values, _ = build_coo(
+        _cohort("QM1"),
+        _membership([(1, 10, 3), (2, 10, 5)]),
+        _sequences([(10, "ACGT")]),
+        _labels([(10, "QF10")]),
+    )
+    assert values.column("sample").to_pylist() == ["QM1"]
+    assert values.column("value").to_pylist() == [3.0]
 
 
 def test_a_repeated_value_is_refused_not_summed():
@@ -232,27 +231,14 @@ def test_a_feature_with_two_sequence_rows_is_a_stored_data_fault_not_a_read_skew
         )
 
 
-def test_a_feature_whose_stored_row_has_no_sequence_is_a_stored_data_fault():
-    # A lake older than the inline sequence column holds such rows; a retry reads the
-    # same row, so it is not answered as a read skew.
-    sequences = _sequences([(10, "ACGT")]).set_column(2, "sequence", pa.array([None], pa.string()))
-    with pytest.raises(StoredDataError, match="with no sequence"):
-        stream(
-            _cohort("QM1"),
-            _membership([(1, 10, 5)]),
-            sequences,
-            _labels([(10, "QF10")]),
-        )
-
-
 def test_only_the_tables_features_are_named_and_carried():
-    """The sequences read is a second read of the lake, so it can return a feature no
-    value names (20, counted after the values were read). That feature is neither
-    minted nor carried in the stream's dictionaries."""
+    """The sequences read is scoped by runs and prep_samples as independent lists, so it
+    can return a feature no cohort value names (20, held by a pair outside the cohort).
+    That feature is neither minted nor carried in the stream's dictionaries."""
     staged = StagedTable(_cohort("QM1"))
     try:
         to_name = staged.read(
-            _reader(_membership([(1, 10, 5)])),
+            _reader(_membership([(1, 10, 5), (2, 20, 7)])),
             _reader(_sequences([(10, "ACGT"), (20, "TTTT")])),
         )
         assert to_name == [10]
@@ -263,33 +249,6 @@ def test_only_the_tables_features_are_named_and_carried():
         raise
     _, rows = read_feature_table(body)
     assert rows.column("sequence").chunk(0).dictionary.to_pylist() == ["ACGT"]
-
-
-async def test_a_run_setting_holding_an_unnamed_idx_is_never_shown():
-    """Only a reference idx has a public form; any other idx in a run's settings is a
-    server fault, refused before the settings are read at all."""
-    with pytest.raises(RuntimeError, match="mask_idx"):
-        await public_settings(None, [{"trim": 150, "mask_idx": 7}])
-
-
-def test_a_run_without_a_setting_reads_unset():
-    with pytest.raises(CohortError, match="sortmerna_reference=unset"):
-        _one_run(
-            SOURCES["amplicon"],
-            [],
-            {1: {"sortmerna_reference": ReferenceHandle(name="silva", version="138")}, 2: {}},
-        )
-
-
-async def test_a_run_setting_naming_a_missing_reference_is_a_server_fault():
-    """A run's reference cannot be deleted, so one that names nothing is never shown."""
-
-    class _NoReferences:
-        async def fetch(self, *_):
-            return []
-
-    with pytest.raises(RuntimeError, match=r"references \[7\]"):
-        await public_settings(_NoReferences(), [{"trim": 150, "sortmerna_reference_idx": 7}])
 
 
 async def test_features_are_named_by_the_methods_own_mint():

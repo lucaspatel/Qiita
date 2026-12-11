@@ -1,22 +1,18 @@
 """A feature table of stored values: a selection over a cohort, answered as sparse COO.
 
 Unlike `feature-table build`, which computes its table from the whole cohort, this one
-selects values the lake already stores, one per (processed sample, feature), from one
-processing run of a method in `SOURCES`. Each feature is one row, named by its
-exported-feature handle; the sequences sidecar maps that handle to its sequence and md5.
+selects values the lake already stores, one per (processed sample, feature), from the
+runs of a method in `SOURCES`. Features share one `feature_idx` space, so a feature
+two runs found is one row, named by its exported-feature handle; the sequences
+sidecar maps that handle to its sequence and md5.
 
-A table is one processing run's values. A run is one distinct set of result-affecting
-settings fleet-wide (`qiita.processing`), so values from two runs differ in something
-that made them, and which differences still compare is not the server's to guess: a
-cohort two runs processed is refused, listing what differs, and the caller narrows by
-`parameters`.
-
-The caller names a method, its parameters and a cohort, never a run. The steps, each
-testable alone:
-  * `source_of` checks the method, `resolve_scope` looks up the study or biosamples the
-    request names by any of their identifiers and their live prep_samples, and
-    `resolve_cohort` keeps the processed samples among them only when one run holds them
-    all, each a column under its QM;
+The caller names a method, its parameters and a cohort, never a run: which runs answer
+is the server's to choose, and they merge only when their features compare
+(`Source.merge_keys`). The steps, each testable alone:
+  * `source_of` checks the method and its parameters, `resolve_scope` looks up the study
+    or biosamples the request names by any of their identifiers, and `resolve_cohort`
+    picks the processed samples of the matching runs among them, each a column under
+    its QM;
   * `open_table` streams their values, or their features' sequences, under one signed
     scope, into a `StagedTable`;
   * when the request names a reference, `open_taxonomy` streams its lineage for the
@@ -25,8 +21,7 @@ testable alone:
     reads on `ft.FEATURE_AXIS` into public handles only, through `stage_values` /
     `stage_features`, before `StagedTable.chunks` streams the answer.
 
-Nothing is made dense. Internal idxs are join keys and never reach the output
-(`_PUBLIC_REFERENCE_SUFFIX`).
+Nothing is made dense. Internal idxs are join keys and never reach the output.
 """
 
 from __future__ import annotations
@@ -41,23 +36,21 @@ import pyarrow as pa
 import pyarrow.compute as pc
 import pyarrow.flight as flight
 from qiita_common import analytic as ft
-from qiita_common.actions import AMPLICON_ACTION_ID
 from qiita_common.amplicon_constants import (
     AMPLICON_MEMBERSHIP_VISIBLE_TABLE,
     AMPLICON_SEQUENCE_TABLE,
+    ORIENT_PRIMER_BINDING,
+    TRIM_BINDING,
 )
 from qiita_common.duckdb_relation import registered
 from qiita_common.feature_table_stream import ipc_chunks, stream_schema
 from qiita_common.flight_stream import counted_doget
 from qiita_common.models import MAX_COHORT_PREP_SAMPLE_IDX
 from qiita_common.models.feature_table import (
-    FeatureTableLeftOut,
-    FeatureTableLeftOutReason,
     FeatureTableParameter,
     FeatureTableRequest,
     FeatureTableSample,
     FeatureTableSamples,
-    FeatureTableSetting,
     FeatureTableValueKind,
 )
 from qiita_common.models.processing import ProcessingStatus
@@ -69,14 +62,13 @@ from .miint import duckdb_connect
 from .repositories.biosample import fetch_biosample_idxs_by_identifier
 from .repositories.exported_feature import mint_observed_features
 from .repositories.prep_sample import fetch_live_prep_sample_idxs_by_biosample
-from .repositories.processing import REFERENCE_SETTING_SUFFIX
 from .repositories.study import fetch_study_idxs_by_natural_key
 from .sample_names import BIOSAMPLE_NAME_JOIN, BIOSAMPLE_NAME_SQL
 
 
 @dataclass(frozen=True)
 class Source:
-    """Where a method's runs keep their values."""
+    """Where a method's runs keep their values, and what makes two comparable."""
 
     method: str
     value_kind: FeatureTableValueKind
@@ -85,6 +77,11 @@ class Source:
     value_column: str
     # The table holding each feature's sequence, keyed by feature_idx.
     sequences_table: str
+    # The run params whose difference makes two runs' features incomparable: the
+    # parameters a request may narrow the runs by.
+    merge_keys: tuple[str, ...]
+    # What a feature is, for refusals ("... so their ASVs are not comparable").
+    noun: str
     # What a feature id is, for the bundle manifest.
     feature_id_note: str
     # The exported-feature mint that names this method's features
@@ -98,12 +95,19 @@ class Source:
 # `feature-table build`), so it is not one here. Keyed on the `processing.workflow`
 # value, so a key is a workflow name.
 SOURCES: dict[str, Source] = {
-    AMPLICON_ACTION_ID: Source(
-        method=AMPLICON_ACTION_ID,
+    # The trim length is the ASV's length, and orientation decides which strand it
+    # is read on: ASVs from runs differing in these are different features, so
+    # merging them would yield disjoint blocks under one table's name. Other params
+    # (the SortMeRNA reference, the workflow version) change which reads survive,
+    # not what an ASV is.
+    "amplicon": Source(
+        method="amplicon",
         value_kind="count",
         values_table=AMPLICON_MEMBERSHIP_VISIBLE_TABLE,
         value_column="count",
         sequences_table=AMPLICON_SEQUENCE_TABLE,
+        merge_keys=(TRIM_BINDING, ORIENT_PRIMER_BINDING),
+        noun="ASVs",
         feature_id_note="exported-feature handle (QF); the sequence companion maps it to md5",
         mint=mint_observed_features,
     ),
@@ -132,15 +136,12 @@ class ProcessedSample:
 @dataclass(frozen=True)
 class Cohort:
     source: Source
-    # The one processing run whose values the table is.
-    processing_idx: int
-    # Its settings as a caller sees them (`FeatureTableSamples.parameters`).
-    parameters: dict[str, FeatureTableSetting]
+    runs: list[int]
+    # The settings the runs share (`FeatureTableSamples.parameters`).
+    parameters: dict[str, FeatureTableParameter | None]
     samples: list[ProcessedSample]
     # The reference to classify the features against, when the request named one.
     taxonomy: ReferenceHandle | None = None
-    # The cohort's live prep_samples with no column (`FeatureTableSamples.left_out`).
-    left_out: list[FeatureTableLeftOut] = field(default_factory=list)
 
     @property
     def prep_sample_idxs(self) -> list[int]:
@@ -149,8 +150,8 @@ class Cohort:
 
 @dataclass(frozen=True)
 class CohortScope:
-    """The cohort a request names, as internal keys: a study or named biosamples, and
-    their live prep_samples."""
+    """The cohort a request names, as internal keys: a study, or the live prep_samples
+    of named biosamples."""
 
     study_idx: int | None = None
     # Each named biosample's value, as the caller sent it, to its biosample_idx.
@@ -169,17 +170,7 @@ async def resolve_scope(pool: asyncpg.Pool, request: FeatureTableRequest) -> Coh
         found = await fetch_study_idxs_by_natural_key(pool, key=key, values=[value])
         if value not in found:
             raise CohortError(404, f"no study has {key} {value!r}")
-        prep_samples = await pool.fetch(
-            "SELECT ps.idx FROM qiita.prep_sample ps"
-            "  JOIN qiita.biosample b ON b.idx = ps.biosample_idx"
-            "  JOIN qiita.prep_sample_to_study pst ON pst.prep_sample_idx = ps.idx"
-            " WHERE pst.study_idx = $1 AND NOT pst.retired AND NOT ps.retired"
-            "   AND NOT b.retired",
-            found[value],
-        )
-        return CohortScope(
-            study_idx=found[value], prep_sample_idxs=sorted(r["idx"] for r in prep_samples)
-        )
+        return CohortScope(study_idx=found[value])
 
     named = request.biosample
     biosample_idx = await fetch_biosample_idxs_by_identifier(
@@ -195,113 +186,33 @@ async def resolve_scope(pool: asyncpg.Pool, request: FeatureTableRequest) -> Coh
     )
 
 
-# A caller sees a reference setting (`REFERENCE_SETTING_SUFFIX`), and names it in
-# `parameters`, as the reference's `(name, version)` under the key without `_idx`, so no
-# reference idx crosses the boundary.
-_PUBLIC_REFERENCE_SUFFIX = REFERENCE_SETTING_SUFFIX.removesuffix("_idx")
-
-# Run settings a table does not report: the method already names the workflow (the key
-# `runner._processing._build_processing_params` writes).
-_UNREPORTED_SETTINGS = frozenset({"workflow"})
+def _params(row: asyncpg.Record) -> dict:
+    params = row["params"]
+    return json.loads(params) if isinstance(params, str) else (params or {})
 
 
-def _check_settings(parameters: dict[str, FeatureTableSetting]) -> None:
-    """Refuse (422) a raw reference idx, a reference setting given anything but a
-    `(name, version)`, and a `(name, version)` under a key that is not a reference's."""
-    for key, value in parameters.items():
-        if key.endswith(REFERENCE_SETTING_SUFFIX):
-            raise CohortError(
-                422,
-                f"name the reference by its name and version under"
-                f" {key.removesuffix('_idx')!r}, not by {key}",
-            )
-        is_reference = key.endswith(_PUBLIC_REFERENCE_SUFFIX)
-        if is_reference != isinstance(value, ReferenceHandle):
-            raise CohortError(
-                422,
-                f"{key!r} takes a reference's name and version"
-                if is_reference
-                else f"{key!r} is not a reference setting, so it takes no name and version",
-            )
-
-
-async def fetch_reference(pool: asyncpg.Pool, handle: ReferenceHandle) -> asyncpg.Record:
-    """The reference `handle` names (`reference_idx, status, kind, is_host`); 404 when
-    none does."""
-    row = await pool.fetchrow(
-        "SELECT reference_idx, status, kind, is_host FROM qiita.reference"
-        " WHERE name = $1 AND version = $2",
-        handle.name,
-        handle.version,
-    )
-    if row is None:
-        raise CohortError(404, f"no reference named ({handle.name!r}, {handle.version!r})")
-    return row
-
-
-async def stored_parameters(
-    pool: asyncpg.Pool, parameters: dict[str, FeatureTableSetting]
-) -> dict[str, FeatureTableParameter]:
-    """`parameters` (checked by `_check_settings`) as runs store them
-    (`_PUBLIC_REFERENCE_SUFFIX`)."""
-    stored: dict[str, FeatureTableParameter] = {}
-    for key, value in parameters.items():
-        if not isinstance(value, ReferenceHandle):
-            stored[key] = value
-            continue
-        stored[f"{key}_idx"] = (await fetch_reference(pool, value))["reference_idx"]
-    return stored
-
-
-async def public_settings(
-    pool: asyncpg.Pool, params: list[dict]
-) -> list[dict[str, FeatureTableSetting]]:
-    """Each run's stored params as a caller sees them (`_PUBLIC_REFERENCE_SUFFIX`). Any
-    other `_idx` setting, or a reference that is gone, is a server fault, raised before
-    anything is shown: a run's reference cannot be deleted."""
-    unnamed = sorted(
-        {
-            k
-            for p in params
-            for k in p
-            if k.endswith("_idx") and not k.endswith(REFERENCE_SETTING_SUFFIX)
-        }
-    )
-    if unnamed:
-        raise RuntimeError(f"run settings {unnamed} hold an internal idx with no public name")
-    named = {v for p in params for k, v in p.items() if k.endswith(REFERENCE_SETTING_SUFFIX)}
-    handles = {
-        r["reference_idx"]: ReferenceHandle(name=r["name"], version=r["version"])
-        for r in await pool.fetch(
-            "SELECT reference_idx, name, version FROM qiita.reference"
-            " WHERE reference_idx = ANY($1::bigint[])",
-            sorted(named),
+def _shared_settings(
+    source: Source, processed: list[asyncpg.Record]
+) -> dict[str, FeatureTableParameter | None]:
+    """The merge-key settings every run in `processed` shares, or a refusal listing each
+    setting found, which the caller can name in `parameters` to choose one."""
+    found = {tuple(_params(r).get(k) for k in source.merge_keys) for r in processed}
+    if len(found) > 1:
+        detail = "; ".join(
+            ", ".join(f"{k}={v}" for k, v in zip(source.merge_keys, setting, strict=True))
+            for setting in sorted(found, key=repr)
         )
-    }
-    if gone := sorted(named - handles.keys()):
-        raise RuntimeError(f"run settings name references {gone}, which do not exist")
-    return [
-        {
-            (k.removesuffix("_idx") if k.endswith(REFERENCE_SETTING_SUFFIX) else k): (
-                handles[v] if k.endswith(REFERENCE_SETTING_SUFFIX) else v
-            )
-            for k, v in p.items()
-            if k not in _UNREPORTED_SETTINGS
-        }
-        for p in params
-    ]
-
-
-def _shown(value: FeatureTableSetting) -> str:
-    if isinstance(value, ReferenceHandle):
-        return f"{value.name} {value.version}"
-    return json.dumps(value)
+        raise CohortError(
+            409,
+            f"the cohort's {source.method} runs disagree on {', '.join(source.merge_keys)},"
+            f" so their {source.noun} are not comparable ({detail}); name one in parameters",
+        )
+    return dict(zip(source.merge_keys, found.pop(), strict=True))
 
 
 def source_of(request: FeatureTableRequest) -> Source:
-    """The method `request` names, refusing (422) one not in `SOURCES`, or a setting
-    whose shape is wrong (`_check_settings`). Reads only the request, so it runs before
-    any lookup."""
+    """The method `request` names, refusing (422) one not in `SOURCES` or a parameter the
+    method does not take. Reads only the request, so it runs before any lookup."""
     source = SOURCES.get(request.method)
     if source is None:
         raise CohortError(
@@ -309,68 +220,34 @@ def source_of(request: FeatureTableRequest) -> Source:
             f"a feature table of stored values serves {', '.join(sorted(SOURCES))},"
             f" not {request.method!r}",
         )
-    _check_settings(request.parameters)
-    return source
-
-
-def _one_run(source: Source, processed: list[asyncpg.Record], settings: dict[int, dict]) -> int:
-    """The one run that holds every processed sample, or a refusal (409) listing each
-    run by the settings in which the runs differ, which the caller names in
-    `parameters` to choose one."""
-    if len(settings) == 1:
-        return next(iter(settings))
-    differ = sorted(
-        {k for s in settings.values() for k in s}
-        - {
-            k
-            for k in set.intersection(*(set(s) for s in settings.values()))
-            if len({_shown(s[k]) for s in settings.values()}) == 1
-        }
-    )
-    columns = {run: 0 for run in settings}
-    for r in processed:
-        columns[r["processing_idx"]] += 1
-    choices = "; ".join(
-        sorted(
-            ", ".join(f"{k}={_shown(s[k]) if k in s else 'unset'}" for k in differ)
-            + f" ({columns[run]} processed sample(s))"
-            for run, s in settings.items()
+    unknown = sorted(set(request.parameters) - set(source.merge_keys))
+    if unknown:
+        raise CohortError(
+            422,
+            f"{source.method} takes the parameters {', '.join(source.merge_keys)};"
+            f" not {', '.join(unknown)}",
         )
-    )
-    raise CohortError(
-        409,
-        f"the cohort's prep_samples were processed by {len(settings)} {source.method} runs"
-        f" whose settings differ, and a table is one run's values; name one in parameters:"
-        f" {choices}",
-    )
+    return source
 
 
 async def resolve_cohort(
     pool: asyncpg.Pool, source: Source, request: FeatureTableRequest, scope: CohortScope
 ) -> Cohort:
-    """The cohort as one run's table: its columns, the run's settings as a caller sees
-    them, and the cohort's live prep_samples that it holds no column for.
+    """The processed samples of `source`'s method over `scope`, each with its column
+    name.
 
     A processed sample is a live QM (`exported_identifier`) of an active run of the
-    method whose params contain the request's parameters (as JSON compares them), whose
-    prep_sample is in `scope`, and whose run ENA still makes available (`ena_status`
-    NULL). A named biosample that no matching run processed is refused rather than
-    trimmed, and so is a cohort that more than one run processed (`_one_run`).
+    method whose params contain `request.parameters` (as JSON compares them), and whose
+    prep_sample is in the study (live link) or among the named biosamples' prep_samples,
+    with neither it nor its biosample retired, so a study cohort and a biosample cohort
+    agree, and whose run ENA still makes available (`ena_status` NULL). Each workflow mints one per
+    prep_sample that it reported on, so a prep_sample two matching runs processed, or a
+    biosample with two processed prep_samples, is two columns. The runs must agree on the
+    method's merge keys (`_shared_settings`). A named biosample that no matching run
+    processed is refused rather than trimmed.
     """
-    # The route reads the cohort under one signed ticket and stages it whole, and the
-    # answer names every prep_sample it leaves out, so refuse a cohort too large for one
-    # ticket rather than stage an unbounded table. Narrowing is the caller's to do, since
-    # the table's meaning is the whole cohort.
-    if len(scope.prep_sample_idxs) > MAX_COHORT_PREP_SAMPLE_IDX:
-        raise CohortError(
-            413,
-            f"this cohort spans {len(scope.prep_sample_idxs)} prep_samples, over the"
-            f" {MAX_COHORT_PREP_SAMPLE_IDX} a single request serves; name fewer"
-            " biosamples, or a smaller study.",
-        )
-    parameters = await stored_parameters(pool, request.parameters)
     # Ordered so the columns' order is the same on every request.
-    rows = await pool.fetch(
+    processed = await pool.fetch(
         "SELECT ei.processing_idx, ei.prep_sample_idx, ps.biosample_idx, ei.export_id, p.params,"
         f"      {BIOSAMPLE_NAME_SQL} AS biosample, ss.ena_status"
         "  FROM qiita.exported_identifier ei"
@@ -379,23 +256,27 @@ async def resolve_cohort(
         "  JOIN qiita.biosample b ON b.idx = ps.biosample_idx"
         f" {BIOSAMPLE_NAME_JOIN}"
         "  LEFT JOIN qiita.sequenced_sample ss ON ss.prep_sample_idx = ps.idx"
-        " WHERE p.workflow = $2 AND p.status = $4 AND p.params @> $3::jsonb"
-        "   AND NOT ei.retired AND ps.idx = ANY($1::bigint[])"
+        " WHERE p.workflow = $1 AND p.status = $5 AND p.params @> $2::jsonb"
+        "   AND NOT ei.retired AND NOT ps.retired AND NOT b.retired"
+        "   AND ($3::bigint IS NULL OR EXISTS ("
+        "     SELECT 1 FROM qiita.prep_sample_to_study pst"
+        "      WHERE pst.prep_sample_idx = ps.idx AND pst.study_idx = $3 AND NOT pst.retired))"
+        "   AND ($4::bigint[] IS NULL OR ps.idx = ANY($4::bigint[]))"
         " ORDER BY ei.prep_sample_idx, ei.processing_idx",
-        scope.prep_sample_idxs,
         source.method,
-        json.dumps(parameters),
+        json.dumps(request.parameters),
+        scope.study_idx,
+        None if scope.biosample_idx is None else scope.prep_sample_idxs,
         ProcessingStatus.ACTIVE,
     )
-    # Read with the rows ENA no longer makes available, to tell them from unprocessed ones.
-    unavailable_rows = [r for r in rows if r["ena_status"] is not None]
-    processed = [r for r in rows if r["ena_status"] is None]
+    # Read with the ENA-withdrawn rows, so a refusal can tell them from unprocessed ones.
+    withdrawn = {r["biosample_idx"] for r in processed if r["ena_status"] is not None}
+    processed = [r for r in processed if r["ena_status"] is None]
     if scope.biosample_idx is not None:
         processed_biosamples = {r["biosample_idx"] for r in processed}
-        unavailable_biosamples = {r["biosample_idx"] for r in unavailable_rows}
         missing = {v: b for v, b in scope.biosample_idx.items() if b not in processed_biosamples}
-        unprocessed = [v for v, b in missing.items() if b not in unavailable_biosamples]
-        unavailable = [v for v, b in missing.items() if b in unavailable_biosamples]
+        unprocessed = [v for v, b in missing.items() if b not in withdrawn]
+        unavailable = [v for v, b in missing.items() if b in withdrawn]
         if missing:
             reasons = []
             if unprocessed:
@@ -417,60 +298,49 @@ async def resolve_cohort(
         )
     if any(r["biosample"] is None for r in processed):
         raise RuntimeError("a processed sample's biosample has no accession and no QB")
+    parameters = _shared_settings(source, processed)
+    # No cap on runs: a processing is one distinct parameter set fleet-wide, so a cohort
+    # matches a handful, and the cohort cap below already bounds the signed scope.
+    runs = sorted({r["processing_idx"] for r in processed})
 
-    params = {r["processing_idx"]: json.loads(r["params"]) for r in processed}
-    shown = dict(zip(params, await public_settings(pool, list(params.values())), strict=True))
-    processing_idx = _one_run(source, processed, shown)
-
-    served = {r["prep_sample_idx"] for r in processed}
-    # Unavailable only where the run processed it.
-    unavailable_here = {
-        r["prep_sample_idx"] for r in unavailable_rows if r["processing_idx"] == processing_idx
-    }
-    left_out = await pool.fetch(
-        f"SELECT ps.idx, {BIOSAMPLE_NAME_SQL} AS biosample FROM qiita.prep_sample ps"
-        "  JOIN qiita.biosample b ON b.idx = ps.biosample_idx"
-        f" {BIOSAMPLE_NAME_JOIN}"
-        " WHERE ps.idx = ANY($1::bigint[])"
-        " ORDER BY 2, 1",  # so `left_out` is the same on every request
-        sorted(set(scope.prep_sample_idxs) - served),
-    )
-    if any(r["biosample"] is None for r in left_out):
-        raise RuntimeError("a left-out prep_sample's biosample has no accession and no QB")
-    return Cohort(
+    samples = [
+        ProcessedSample(
+            processing_idx=r["processing_idx"],
+            prep_sample_idx=r["prep_sample_idx"],
+            column=FeatureTableSample(export_id=r["export_id"], biosample=r["biosample"]),
+        )
+        for r in processed
+    ]
+    cohort = Cohort(
         source=source,
-        processing_idx=processing_idx,
-        parameters=shown[processing_idx],
-        samples=[
-            ProcessedSample(
-                processing_idx=r["processing_idx"],
-                prep_sample_idx=r["prep_sample_idx"],
-                column=FeatureTableSample(export_id=r["export_id"], biosample=r["biosample"]),
-            )
-            for r in processed
-        ],
+        runs=runs,
+        parameters=parameters,
+        samples=samples,
         taxonomy=request.taxonomy,
-        left_out=[
-            FeatureTableLeftOut(
-                biosample=r["biosample"],
-                reason=FeatureTableLeftOutReason.UNAVAILABLE_AT_ENA
-                if r["idx"] in unavailable_here
-                else FeatureTableLeftOutReason.NOT_PROCESSED,
-            )
-            for r in left_out
-        ],
     )
+    # A study cohort has no bound, and a biosample may have several prep_samples, while
+    # the route reads the cohort under one signed ticket and stages it whole, so refuse a
+    # cohort too large for one ticket rather than stage an unbounded table. Narrowing is
+    # the caller's to do, since the table's meaning is the whole cohort.
+    if len(cohort.prep_sample_idxs) > MAX_COHORT_PREP_SAMPLE_IDX:
+        raise CohortError(
+            413,
+            f"this cohort spans {len(cohort.prep_sample_idxs)} prep_samples, over the"
+            f" {MAX_COHORT_PREP_SAMPLE_IDX} a single request serves; name fewer"
+            " biosamples, or a smaller study.",
+        )
+    return cohort
 
 
 @contextlib.contextmanager
 def open_table(
     *, data_plane_url: str, signing_key: bytes, cohort: Cohort, table: str
 ) -> Iterator[pa.RecordBatchReader]:
-    """Stream `table` over the cohort's run and prep_samples, the two keys the data
+    """Stream `table` over the cohort's runs and prep_samples, the two keys the data
     plane scopes these tables by. The row count is checked when the block exits, so
     read the reader to its end inside it. Blocking (Flight is synchronous); callers
     run it off the event loop."""
-    scope = {"processing_idx": [cohort.processing_idx], "prep_sample_idx": cohort.prep_sample_idxs}
+    scope = {"processing_idx": cohort.runs, "prep_sample_idx": cohort.prep_sample_idxs}
     ticket = sign_ticket(table=table, filter=scope, secret=signing_key)
     with (
         flight.FlightClient(data_plane_url) as client,
@@ -535,23 +405,17 @@ def stage_cohort_values(con, *, source: Source, names: str, values: str) -> list
     """Stage the cohort's values into `ft.FEATURE_OUTPUT_TABLE` and return the features
     they name, the ones the mint must name.
 
-    The ticket names exactly the cohort's run and prep_samples, so a row outside the
-    cohort's pairs is a fault, refused rather than dropped. A repeated
-    `(processed sample, feature)` value is refused, not summed: the values table holds
-    one per pair (it is replace-keyed on run and prep_sample, and a QM is one such pair),
-    so a repeat is a fault upstream, and a sum would double a count silently."""
-    [(strangers,)] = con.execute(
-        f"SELECT count(*) FROM {values} v ANTI JOIN {names} n"
-        " USING (processing_idx, prep_sample_idx)"
-    ).fetchall()
-    if strangers:
-        raise StoredDataError(
-            f"{strangers} value(s) read for the cohort name a processed sample outside it"
-        )
+    The data plane filters runs and prep_samples as two independent lists, so it can
+    return a pair the cohort does not hold (a run's rows for a prep_sample it has no QM
+    for); only the cohort's pairs are kept. A repeated `(processed sample, feature)`
+    value is refused, not summed: the values table holds one per pair (it is
+    replace-keyed on run and prep_sample, and a QM is one such pair), so a repeat is a
+    fault upstream, and a sum would double a count silently."""
     con.execute(
         f"CREATE TABLE {ft.FEATURE_OUTPUT_TABLE} AS "
         f"SELECT v.processing_idx, v.prep_sample_idx, v.feature_idx, "
-        f"v.{source.value_column} AS value FROM {values} v"
+        f"v.{source.value_column} AS value "
+        f"FROM {values} v SEMI JOIN {names} n USING (processing_idx, prep_sample_idx)"
     )
     [(repeated,)] = con.execute(
         "SELECT count(*) - count(DISTINCT (processing_idx, prep_sample_idx, feature_idx))"
@@ -574,8 +438,7 @@ def check_cohort_sequences(con, *, sequences: str) -> None:
     """Refuse the staged values unless each of their features has exactly one sequence
     row, before anything is minted, through the sequences sidecar's own check on
     internal keys. A missing row means the two reads saw different lake states
-    (`ReadSkewError`); a repeated row, or one holding no sequence, is a stored-data fault
-    (`StoredDataError`)."""
+    (`ReadSkewError`); a repeated one is a stored-data fault (`StoredDataError`)."""
     cur = con.execute(
         ft.sequences_diagnostics_sql(
             ft.FEATURE_OUTPUT_TABLE, "feature_idx", sequences, "feature_idx"
@@ -818,5 +681,4 @@ def _samples(cohort: Cohort) -> FeatureTableSamples:
         parameters=cohort.parameters,
         taxonomy=cohort.taxonomy,
         samples=[s.column for s in cohort.samples],
-        left_out=cohort.left_out,
     )

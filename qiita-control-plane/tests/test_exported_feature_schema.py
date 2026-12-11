@@ -117,7 +117,6 @@ async def test_the_constraint_and_index_set_is_exactly_what_a_new_kind_must_upda
         "exported_feature_entity_kind_known",
         "exported_feature_kind_agrees_with_columns",
         "exported_feature_reference_iff_feature_kind",
-        "exported_feature_observed_has_no_accession",
         "exported_feature_published_accession_exists",
         "exported_feature_retirement_consistent",
     }, checks
@@ -652,31 +651,6 @@ async def test_entity_kind_must_name_the_columns_the_row_holds(postgres_pool):
             )
     finally:
         await _cleanup(postgres_pool, genome_idxs=[genome_idx])
-
-
-@pytest.mark.parametrize("retired", [False, True])
-async def test_an_observed_feature_never_carries_an_accession(postgres_pool, retired):
-    """An observed feature's handle is always its minted QF: an accession on the row
-    would be one the mint never offered, and the namespace index would hold it
-    reserved, so the CHECK applies to a retired row too."""
-    principal_idx = await _principal(postgres_pool)
-    feature_idx = await seed_bare_feature(postgres_pool)
-    try:
-        async with postgres_pool.acquire() as conn, conn.transaction():
-            with pytest.raises(asyncpg.CheckViolationError, match="observed_has_no_accession"):
-                await conn.execute(
-                    "INSERT INTO qiita.exported_feature"
-                    " (entity_kind, feature_idx, accession, retired, retired_at,"
-                    "  retire_reason, created_by_idx)"
-                    " VALUES ('observed_feature', $1, 'ASV1', $2,"
-                    "         CASE WHEN $2 THEN now() END,"
-                    "         CASE WHEN $2 THEN 'test' END, $3)",
-                    feature_idx,
-                    retired,
-                    principal_idx,
-                )
-    finally:
-        await _cleanup(postgres_pool, feature_idxs=[feature_idx])
 
 
 async def test_an_identifier_outlives_the_genome_it_names(postgres_pool):
