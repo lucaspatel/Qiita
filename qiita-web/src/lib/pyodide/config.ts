@@ -42,7 +42,7 @@ export const PACKAGE_SETS = {
   // wheel at build time (virtual:amplicon-spec).
   preflight: {
     pyodide: ['sqlite3'],
-    wheels: ['/wheels/run_preflight-2026.6.1.post43+g2ee3a49-py3-none-any.whl'],
+    wheels: ['/wheels/run_preflight-2026.6.1.post48+g9ebff41-py3-none-any.whl'],
     code: ['/preflight_register.py']
   }
 } as const;
