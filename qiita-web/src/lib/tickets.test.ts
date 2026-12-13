@@ -28,17 +28,9 @@ describe('ticketSubject', () => {
     expect(ticketSubject(ticket({ ena_study_accession: 'PRJEB12345' }))).toBe('PRJEB12345');
   });
 
-  it('is the sylph database a profile was run against', () => {
-    expect(ticketSubject(ticket({ sylph_index_idx: 3 }))).toBe('sylph · database 3');
-  });
-
-  it('prefers the accession when both are present', () => {
-    expect(ticketSubject(ticket({ ena_study_accession: 'ERP1', sylph_index_idx: 3 }))).toBe('ERP1');
-  });
-
-  it('is null for an empty accession, a non-number database, or no context at all', () => {
+  it('is null for an empty accession, another context, or no context at all', () => {
     expect(ticketSubject(ticket({ ena_study_accession: '' }))).toBeNull();
-    expect(ticketSubject(ticket({ sylph_index_idx: '3' }))).toBeNull();
+    expect(ticketSubject(ticket({ sylph_mask_idx: 3, sylph_reference_idx: 4 }))).toBeNull();
     expect(ticketSubject(ticket(null))).toBeNull();
   });
 });

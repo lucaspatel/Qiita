@@ -30,14 +30,14 @@ function answer(api: FakeApi, t: S['WorkTicket'], steps: S['WorkTicketStepLogs']
 
 const failed = ticket({
   work_ticket_idx: 102,
-  action_id: 'taxonomic-profile',
-  action_context: { sylph_index_idx: 4, sortmerna_reference_idx: 5, min_ani: 95 },
+  action_id: 'sylph-profile',
+  action_context: { sylph_mask_idx: 4, sylph_reference_idx: 5 },
   state: 'failed',
   retry_count: 3,
   failure_type: 'permanent',
   failure_stage: 'step_run',
-  failure_step_name: 'profile',
-  failure_reason: 'sylph exited 1: Traceback (most recent call last):\n  File "profile.py", line 42, in run\nValueError: database index 4 is missing its k-mer sketch file /scratch/persistent-local/sylph/index-4/database.syldb'
+  failure_step_name: 'sylph_profile',
+  failure_reason: 'sylph exited 1: Traceback (most recent call last):\n  File "sylph_profile.py", line 42, in execute\nIOException: sylph database not found: /scratch/derived/references/5/sylph/9.syl2db'
 });
 const failedSteps = [
   stepLogs({ work_ticket_idx: 102, step_index: 0, step_name: 'prepare' }),
@@ -45,9 +45,9 @@ const failedSteps = [
     work_ticket_idx: 102,
     step_index: 1,
     attempt: 2,
-    step_name: 'profile',
+    step_name: 'sylph_profile',
     stdout: '',
-    stderr: 'INFO loading database\nWARNING sketch cache cold\nERROR sylph exited 1\nTraceback (most recent call last):\nValueError: database index 4 is missing its k-mer sketch file'
+    stderr: 'INFO loading database\nWARNING sketch cache cold\nERROR sylph exited 1\nTraceback (most recent call last):\nIOException: sylph database not found'
   })
 ];
 
@@ -62,9 +62,9 @@ smokePage('ticket (failed)', {
   loaded: {
     setup: (api) => answer(api, failed, failedSteps),
     ready: async (page) => {
-      await expect(page.getByRole('heading', { name: 'Ticket #102 · Profile taxonomy' })).toBeVisible();
+      await expect(page.getByRole('heading', { name: 'Ticket #102 · Profile with sylph' })).toBeVisible();
       await expect(page.getByText('Failure', { exact: true })).toBeVisible();
-      await expect(page.getByText(/missing its k-mer sketch file \/scratch/)).toBeVisible();
+      await expect(page.getByText(/sylph database not found: \/scratch/)).toBeVisible();
       // The failing step's log opens first.
       await expect(page.getByText('ERROR sylph exited 1')).toBeVisible();
     }

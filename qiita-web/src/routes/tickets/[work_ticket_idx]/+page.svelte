@@ -245,7 +245,7 @@
           {#if t.failure_step_name}<DescItem label="Step">{t.failure_step_name}</DescItem>{/if}
         </DescList>
         {#if t.failure_reason}
-          <pre class="mt-3 overflow-x-auto rounded-md bg-red-50 p-3 text-xs whitespace-pre-wrap text-red-800 ring-1 ring-red-600/10">{t.failure_reason}</pre>
+          <pre class="mt-3 overflow-x-auto rounded-md bg-red-50 p-3 text-xs whitespace-pre-wrap [overflow-wrap:anywhere] text-red-800 ring-1 ring-red-600/10">{t.failure_reason}</pre>
         {/if}
       </Card>
     </div>

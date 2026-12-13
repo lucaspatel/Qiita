@@ -53,11 +53,9 @@
     }
     return [...m.entries()].map(([type, g]) => ({ type, ...g }));
   });
-  const sylphFiles = $derived(indices?.ok ? indices.data.filter((r) => r.index_type === 'sylph') : []);
   const gmapCount = $derived(gmap?.ok ? (gmap.data.count ?? gmap.data.entries?.length ?? 0) : 0);
   const fmt = (x: number) => x.toLocaleString();
   type Summary = (typeof summary)[number];
-  type IndexRow = (typeof sylphFiles)[number];
   const summaryCols: Col<Summary>[] = [
     { name: 'type', label: 'Type' },
     { name: 'count', label: 'Indices', align: 'right' },
@@ -65,29 +63,9 @@
     { name: 'subjects', label: 'Subjects', align: 'right', value: (s) => s.subjects || null },
     { name: 'features', label: 'Features', align: 'right', value: (s) => s.features || null }
   ];
-  const sylphCols: Col<IndexRow>[] = [
-    { name: 'label', label: 'Label', value: (f) => f.params?.label, cell: sylphLabelCell },
-    { name: 'fs_path', label: 'Path', mono: true, wrap: true },
-    { name: 'size', label: 'Size', align: 'right', value: (f) => n(f.params?.size_bytes) || null, cell: sizeCell },
-    { name: 'sha256', label: 'sha256', mono: true, value: (f) => (f.params?.sha256 ? String(f.params.sha256) : null), cell: shaCell, title: (f) => String(f.params?.sha256 ?? '') },
-    { name: 'created_at', label: 'Registered', cell: registeredCell }
-  ];
-  const bytes = (x: number) => {
-    const units = ['B', 'KB', 'MB', 'GB', 'TB'];
-    let i = 0;
-    while (x >= 1024 && i < units.length - 1) {
-      x /= 1024;
-      i++;
-    }
-    return `${x.toFixed(i ? 1 : 0)} ${units[i]}`;
-  };
 </script>
 
 {#snippet shardCell(s: Summary)}{s.sharded ? `${fmt(s.sharded)} shards` : '—'}{/snippet}
-{#snippet sylphLabelCell(f: IndexRow)}<span class="font-medium text-gray-900">{f.params?.label ?? '—'}{#if f.params?.format} · {f.params.format}{/if}</span>{/snippet}
-{#snippet sizeCell(f: IndexRow)}{f.params?.size_bytes ? bytes(n(f.params.size_bytes)) : '—'}{/snippet}
-{#snippet shaCell(f: IndexRow)}{String(f.params?.sha256 ?? '—').slice(0, 12)}{/snippet}
-{#snippet registeredCell(f: IndexRow)}{new Date(f.created_at).toLocaleString()}{/snippet}
 
 <div class="mb-3">
   <TextLink href="/references" class="min-h-6 text-sm">← References</TextLink>
@@ -124,13 +102,6 @@
       {/if}
     </Card>
 
-    {#if sylphFiles.length}
-    <!-- Sylph databases sketched from this reference's genomes, registered where
-         they sit; a profile names one of them. -->
-    <Card title="Sylph databases" bodyClass="">
-      <Grid columns={sylphCols} rows={sylphFiles} search={false} count={false} columnMenu={false} />
-    </Card>
-    {/if}
 
     <div class="grid grid-cols-1 gap-6 md:grid-cols-2">
       <Card title="Exclusions">

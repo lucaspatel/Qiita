@@ -300,7 +300,7 @@ export function stubSamples(api: FakeApi, links: Record<number, number[]> = { 2:
 
 export const workTicket = (n: number, o: Partial<S['WorkTicketSummary']> = {}): S['WorkTicketSummary'] => ({
   work_ticket_idx: n,
-  action_id: 'taxonomic-profile',
+  action_id: 'sylph-profile',
   action_version: '1',
   originator_principal_idx: 1,
   scope_target: { kind: 'prep_sample', prep_sample_idx: 100 + n },

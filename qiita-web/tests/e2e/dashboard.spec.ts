@@ -9,7 +9,7 @@ const now = Date.now();
 const ago = (days: number) => new Date(now - days * 86_400_000).toISOString();
 const ticket = (n: number, state: string, updated: string, extra: Record<string, unknown> = {}) => ({
   work_ticket_idx: n,
-  action_id: 'taxonomic-profile',
+  action_id: 'sylph-profile',
   action_version: '1',
   originator_principal_idx: 1,
   scope_target: { kind: 'prep_sample', prep_sample_idx: n },

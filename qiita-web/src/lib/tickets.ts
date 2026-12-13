@@ -28,10 +28,6 @@ export function scopeLabel(t: ScopeTarget): string {
 export function ticketSubject(t: WorkTicket): string | null {
   const acc = t.action_context?.ena_study_accession;
   if (typeof acc === 'string' && acc) return acc;
-  // A profile is about the database it was run against: a sylph index row, which
-  // names no reference on its own.
-  const db = t.action_context?.sylph_index_idx;
-  if (typeof db === 'number') return `sylph · database ${db}`;
   return null;
 }
 
@@ -55,7 +51,8 @@ export function when(iso: string): string {
 
 /** An action's name for people; the id when it has none here. */
 const ACTION_LABEL: Record<string, string> = {
-  'taxonomic-profile': 'Profile taxonomy',
+  'build-sylph-index': 'Build sylph database',
+  'sylph-profile': 'Profile with sylph',
   amplicon: 'Denoise ASVs',
   'golay-demux': 'Demultiplex (Golay)',
   'bcl-convert': 'Convert BCL',
@@ -84,7 +81,7 @@ export type ContextField =
 
 // Labels for keys whose name doesn't say it plainly.
 const CONTEXT_LABEL: Record<string, string> = {
-  sylph_index_idx: 'Sylph database',
+  sylph_mask_idx: 'Mask',
   sortmerna_reference_idx: 'rRNA reference',
   trim: 'Trim length',
   min_ani: 'Min ANI',

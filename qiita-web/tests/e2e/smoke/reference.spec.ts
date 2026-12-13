@@ -16,8 +16,8 @@ smokePage('reference', {
           referenceIndex({
             reference_index_idx: 4,
             index_type: 'sylph',
-            fs_path: '/scratch/references/gg2/2024.09/sylph/gg2-genomes-c200.syldb',
-            params: { label: 'genomes', format: 'syldb', size_bytes: 3_400_000_000, sha256: 'a'.repeat(64) }
+            fs_path: '/scratch/derived/references/1/sylph/9.syl2db',
+            params: { k: 31, c: 200, work_ticket_idx: 9 }
           })
         ])
         .reply('get', '/api/v1/reference/{reference_idx}/exclusion', [exclusion(), exclusion({ feature_idx: 2 })])
@@ -25,7 +25,6 @@ smokePage('reference', {
     ready: async (page) => {
       await expect(page.getByRole('heading', { name: 'gg2 · v2024.09' })).toBeVisible();
       await expect(page.getByText('2 excluded features.')).toBeVisible();
-      await expect(page.getByText('/scratch/references/gg2/2024.09/sylph/gg2-genomes-c200.syldb')).toBeVisible();
     }
   }
 });

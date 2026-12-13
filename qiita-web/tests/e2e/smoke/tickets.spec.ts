@@ -7,14 +7,14 @@ const rows = () => [
   ticketSummary(),
   ticketSummary({
     work_ticket_idx: 102,
-    action_id: 'taxonomic-profile',
-    action_context: { sylph_index_idx: 4 },
+    action_id: 'sylph-profile',
+    action_context: { sylph_mask_idx: 4, sylph_reference_idx: 5 },
     state: 'failed',
     failure_type: 'permanent',
     failure_stage: 'step_run',
-    failure_step_name: 'profile',
+    failure_step_name: 'sylph_profile',
     failure_reason: 'sylph exited 1',
-    current_step_name: 'profile',
+    current_step_name: 'sylph_profile',
     step_state: 'failed'
   }),
   ticketSummary({
