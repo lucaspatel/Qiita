@@ -307,84 +307,90 @@
       {/if}
     </div>
   {:else}
-    {#if renameable.length || lastRename || renameMsg || clash}
-      <Alert tone="warn" variant="banner">
-        <div class="w-full space-y-1.5">
-          {#if renameable.length}
-            <p class="font-medium">Existing fields with similar names. Similar names can be different fields.</p>
-            <ul class="space-y-1.5">
-              {#each renameable as c (c.column)}
-                <li>
-                  <code>{c.column}</code>
-                  <ul class="mt-0.5 space-y-0.5 pl-4">
-                    {#each c.fields as f (f.name)}
-                      <li class="flex flex-wrap items-baseline gap-x-2">
-                        <Button size="xs" variant="outline" disabled={submitting} onclick={() => rename(c.column, f.name)}>Rename to <code>{f.name}</code></Button>
-                        <span class="text-xs text-gray-600"
-                          >{f.source} field{f.dataType ? `, ${f.dataType}` : ''}{f.controlled ? ', controlled terms' : ''}: {#if f.description}{f.description}{:else if fieldsUnread}<i>details couldn't be loaded</i
-                            >{:else if !f.found}<i>not in the field lists</i>{:else}<i>no description</i>{/if}</span
-                        >
-                      </li>
-                    {/each}
-                  </ul>
-                </li>
-              {/each}
-            </ul>
+    <!-- What the sheet and the server's report say: capped, so the grid and Upload stay on screen. -->
+    <div class="max-h-[40vh] shrink-0 overflow-y-auto">
+      {#if renameable.length || lastRename || renameMsg || clash}
+        <Alert tone="warn" variant="banner">
+          <div class="w-full space-y-1.5">
+            {#if renameable.length}
+              <p class="font-medium">Existing fields with similar names. Similar names can be different fields.</p>
+              <ul class="space-y-1.5">
+                {#each renameable as c (c.column)}
+                  <li>
+                    <code>{c.column}</code>
+                    <ul class="mt-0.5 space-y-0.5 pl-4">
+                      {#each c.fields as f (f.name)}
+                        <li class="flex flex-wrap items-baseline gap-x-2">
+                          <Button size="xs" variant="outline" disabled={submitting} onclick={() => rename(c.column, f.name)}>Rename to <code>{f.name}</code></Button>
+                          <span class="text-xs text-gray-600"
+                            >{f.source} field{f.dataType ? `, ${f.dataType}` : ''}{f.controlled ? ', controlled terms' : ''}: {#if f.description}{f.description}{:else if fieldsUnread}<i>details couldn't be loaded</i
+                              >{:else if !f.found}<i>not in the field lists</i>{:else}<i>no description</i>{/if}</span
+                          >
+                        </li>
+                      {/each}
+                    </ul>
+                  </li>
+                {/each}
+              </ul>
+            {/if}
+            {#if renameMsg}<p class="text-red-700">{renameMsg}</p>{/if}
+            {#if clash}<p class="text-red-700">Two columns are named {clash}{renames.length ? ': undo a rename' : ''}.</p>{/if}
+            {#if lastRename}
+              <p class="text-xs">
+                Renamed <code>{lastRename.from}</code> → <code>{lastRename.to}</code>
+                <TextLink onclick={undoRename} disabled={submitting}>Undo</TextLink>
+              </p>
+            {/if}
+          </div>
+        </Alert>
+      {/if}
+      {#if preview}
+        {@const r = preview.report}
+        {@const blanks = [...r.blank_cells, ...r.blank_attribute_cells]}
+        <Alert tone="info" variant="banner">
+          <span class="font-medium">Check before uploading. Nothing is created until you approve.</span>
+          <ul class="mt-1 list-disc space-y-0.5 pl-5 text-xs">
+            {#if r.new_owner_biosample_id_field}<li>New sample id field: <code>{r.new_owner_biosample_id_field.column}</code></li>{/if}
+            {#if r.new_study_local_field_columns.length}
+              <li>
+                New text fields ({r.new_study_local_field_columns.length}):
+                {#each r.new_study_local_field_columns as f, i (f.column)}<code>{f.column}</code>{i < r.new_study_local_field_columns.length - 1 ? ', ' : ''}{/each}
+              </li>
+            {/if}
+            {#if r.empty_columns.length}<li>Blank in every row, skipped: {r.empty_columns.join(', ')}</li>{/if}
+            {#if blanks.length}
+              <li>Blank cells: {blanks.map((b) => `${b.column} (${b.blank_count} of ${b.row_count})`).join(', ')}</li>
+            {/if}
+            {#if r.global_field_columns.length + r.study_field_columns.length}<li>Existing fields: {r.global_field_columns.length + r.study_field_columns.length}</li>{/if}
+          </ul>
+        </Alert>
+      {/if}
+      {#if submitErr && refreshFailed}
+        <Alert tone="error" variant="banner">Couldn't refresh the report: {submitErr}</Alert>
+      {:else if submitErr}
+        <Alert tone="error" variant="banner">
+          {submitErr}
+          <span class="text-xs text-red-600/80"
+            >No samples were created: {submitConflict
+              ? 'a sample already in this study is changed on the Samples tab, not added again.'
+              : 'fix them and upload again.'}</span
+          >
+        </Alert>
+      {/if}
+      {#if leftOut.size}
+        {@const names = (rows: number[]) => rows.slice(0, 5).map((r) => sheet.names[r]).join(', ') + (rows.length > 5 ? ` and ${rows.length - 5} more` : '')}
+        <Alert tone="info" variant="banner">
+          {#if !toSend.length && !stored.differ.length}
+            Nothing new to add: this study already has every sample in the sheet, as it is.
+          {:else}
+            {#if stored.same.length}{stored.same.length} already in this study as {stored.same.length === 1 ? 'it is' : 'they are'} ({names(stored.same)}), left out.{/if}
+            {#if stored.differ.length}
+              {stored.differ.length} already in this study with other values ({names(stored.differ)}), left out: change them on the Samples tab.
+            {/if}
           {/if}
-          {#if renameMsg}<p class="text-red-700">{renameMsg}</p>{/if}
-          {#if clash}<p class="text-red-700">Two columns are named {clash}{renames.length ? ': undo a rename' : ''}.</p>{/if}
-          {#if lastRename}
-            <p class="text-xs">
-              Renamed <code>{lastRename.from}</code> → <code>{lastRename.to}</code>
-              <TextLink onclick={undoRename} disabled={submitting}>Undo</TextLink>
-            </p>
-          {/if}
-        </div>
-      </Alert>
-    {/if}
-    {#if preview}
-      {@const r = preview.report}
-      {@const blanks = [...r.blank_cells, ...r.blank_attribute_cells]}
-      <Alert tone="info" variant="banner">
-        <span class="font-medium">Check before uploading. Nothing is created until you approve.</span>
-        <ul class="mt-1 list-disc space-y-0.5 pl-5 text-xs">
-          {#if r.new_owner_biosample_id_field}<li>New sample id field: <code>{r.new_owner_biosample_id_field.column}</code></li>{/if}
-          {#each r.new_study_local_field_columns as f (f.column)}
-            <li>New text field <code>{f.column}</code></li>
-          {/each}
-          {#if r.empty_columns.length}<li>Blank in every row, skipped: {r.empty_columns.join(', ')}</li>{/if}
-          {#if blanks.length}
-            <li>Blank cells: {blanks.map((b) => `${b.column} (${b.blank_count} of ${b.row_count})`).join(', ')}</li>
-          {/if}
-          <li>Existing fields: {r.global_field_columns.length + r.study_field_columns.length}</li>
-        </ul>
-      </Alert>
-    {/if}
-    {#if submitErr && refreshFailed}
-      <Alert tone="error" variant="banner">Couldn't refresh the report: {submitErr}</Alert>
-    {:else if submitErr}
-      <Alert tone="error" variant="banner">
-        {submitErr}
-        <span class="text-xs text-red-600/80"
-          >No samples were created: {submitConflict
-            ? 'a sample already in this study is changed on the Samples tab, not added again.'
-            : 'fix them and upload again.'}</span
-        >
-      </Alert>
-    {/if}
-    {#if leftOut.size}
-      {@const names = (rows: number[]) => rows.slice(0, 5).map((r) => sheet.names[r]).join(', ') + (rows.length > 5 ? ` and ${rows.length - 5} more` : '')}
-      <Alert tone="info" variant="banner">
-        {#if !toSend.length && !stored.differ.length}
-          Nothing new to add: this study already has every sample in the sheet, as it is.
-        {:else}
-          {#if stored.same.length}{stored.same.length} already in this study as {stored.same.length === 1 ? 'it is' : 'they are'} ({names(stored.same)}), left out.{/if}
-          {#if stored.differ.length}
-            {stored.differ.length} already in this study with other values ({names(stored.differ)}), left out: change them on the Samples tab.
-          {/if}
-        {/if}
-      </Alert>
-    {/if}
+        </Alert>
+      {/if}
+    </div>
     {#if idCol < 0}
       <Alert tone="error" variant="banner">
         The sheet has no <code>{SAMPLE_NAME}</code> column, so its rows can't be told apart. Add one and load it again.

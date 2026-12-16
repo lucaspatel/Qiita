@@ -2,11 +2,15 @@
 // report and its near matches are the server's; here a fake import answers them from a
 // fixed catalog, and the page only applies the pick to the names it sends.
 
-import { expect, type Page } from '@playwright/test';
+import { expect, type Locator, type Page } from '@playwright/test';
 import type { Fail, FakeApi } from '../api';
 import { stubStudy } from '../data/studies';
 import { biosampleField, bulkImported, globalField } from '../data/workflows';
 import { test } from '../fixtures';
+
+/** A column the report lists as a new text field. */
+const newField = (dialog: Locator, name: string) =>
+  dialog.locator('li', { hasText: 'New text fields' }).locator('code', { hasText: new RegExp(`^${name}$`) });
 
 // The head of scripts/seed_messy_studies.py's messy-headers sheet, its id column named
 // sample_name so the uploader can key the rows.
@@ -87,8 +91,8 @@ test('a column like no field is listed as new, with nothing to rename it to', as
   fakeImport(api);
   const dialog = await open(page, api, 'sample_name\tHost\tNotes\nA.1\thuman\tok\nA.2\tmouse\t');
   await upload(page).click();
-  await expect(dialog.getByText('New text field Host')).toBeVisible();
-  await expect(dialog.getByText('New text field Notes')).toBeVisible();
+  await expect(newField(dialog, 'Host')).toBeVisible();
+  await expect(newField(dialog, 'Notes')).toBeVisible();
   await expect(dialog.getByText('Similar names can be different fields.', { exact: false })).toHaveCount(0);
   await expect(dialog.getByRole('button', { name: /^Rename to / })).toHaveCount(0);
 });
@@ -105,9 +109,9 @@ test('a near match renames the column, refreshes the report, and is undone', asy
   await expect(dialog.getByRole('button', { name: 'Rename to sample type' })).toBeVisible();
   await expect(dialog.getByRole('button', { name: 'Rename to sample_type' })).toHaveCount(0);
   await expect(dialog.getByRole('button', { name: 'Rename to collection date' })).toBeVisible();
-  await expect(dialog.getByText('New text field Host')).toBeVisible();
+  await expect(newField(dialog, 'Host')).toBeVisible();
   // Approving without the rename still creates it, so the report still names it.
-  await expect(dialog.getByText('New text field Sample Type')).toBeVisible();
+  await expect(newField(dialog, 'Sample Type')).toBeVisible();
 
   await dialog.getByRole('button', { name: 'Rename to sample type' }).click();
   await expect(dialog.getByText('Renamed Sample Type → sample type')).toBeVisible();
