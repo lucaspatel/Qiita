@@ -62,7 +62,8 @@
     lead,
     actions,
     notice,
-    refused = []
+    refused = [],
+    fill = false
   }: {
     /** The fields, each checked whether shown or not. */
     columns: Column[];
@@ -94,6 +95,8 @@
     notice?: Snippet;
     /** What the server refused, listed and marked on the cells like the check's findings. */
     refused?: Problem[];
+    /** Fill a flex parent's remaining height (the grid scrolls within it) instead of `height`. */
+    fill?: boolean;
   } = $props();
 
   const ID = '__sample';
@@ -501,13 +504,15 @@
     </ProblemList>
   </div>
 {/if}
+<div class={fill ? "flex min-h-0 flex-1 flex-col" : "contents"}>
 <Grid
   bind:this={grid}
   columns={gridColumns}
   rows={gridRows}
   issues={shownIssues}
   changes={changeNotes}
-  {height}
+  height={fill ? undefined : height}
+  {fill}
   cellClass={focusName ? (r) => (r[ID] === focusName ? 'bg-amber-50' : undefined) : undefined}
   {editable}
   onedit={editable ? onedit : undefined}
@@ -520,6 +525,7 @@
   count={false}
   columnMenu={false}
 />
+</div>
 
 <ConfirmDialog bind:open={confirmRevert} title="Revert all {changes.size} changes?" confirmLabel="Revert all" onconfirm={revertAll}>
   Every changed cell goes back to its stored value. Undo ({MOD}Z) brings them back.

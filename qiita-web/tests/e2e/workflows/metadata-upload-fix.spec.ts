@@ -66,7 +66,7 @@ test('a clean sheet passes every rule and uploads as it is', async ({ page, api 
   const { dialog, sent } = await openUploader(page, api);
   const rows = humans(3);
   await load(page, tsv(rows));
-  await expect(dialog.getByText('3 rows × 8 columns')).toBeVisible();
+  await expect(dialog.getByText('3 × 8', { exact: true })).toBeVisible();
   await checked(page);
   await expect(page.getByRole('status').getByText('Nothing to fix')).toBeVisible();
   await expect(page.locator('section[aria-label="Things to fix"]')).toHaveCount(0);
@@ -235,7 +235,7 @@ test.describe('Excel artifacts', () => {
   test('a BOM, Windows line ends and a blank last line read as a clean sheet', async ({ page, api }) => {
     const { dialog, sent } = await openUploader(page, api);
     await load(page, Buffer.from('﻿' + tsv(humans(2), { eol: '\r\n' }) + '\r\n'));
-    await expect(dialog.getByText('2 rows × 8 columns')).toBeVisible();
+    await expect(dialog.getByText('2 × 8', { exact: true })).toBeVisible();
     await expect(page.getByRole('status').getByText('Nothing to fix')).toBeVisible();
     await uploadButton(page).click();
     await expect(dialog.getByText(/✓ Created 2 biosamples/)).toBeVisible();
@@ -246,7 +246,7 @@ test.describe('Excel artifacts', () => {
   test('a trailing tab on every line adds no column', async ({ page, api }) => {
     const { dialog } = await openUploader(page, api);
     await load(page, tsv(humans(2)).replace(/\n/g, '\t\n'));
-    await expect(dialog.getByText('2 rows × 8 columns')).toBeVisible({ timeout: 2_000 });
+    await expect(dialog.getByText('2 × 8', { exact: true })).toBeVisible({ timeout: 2_000 });
   });
 
   test('values padded with spaces are read without them', async ({ page, api }) => {
@@ -282,7 +282,7 @@ test.describe('Excel artifacts', () => {
     });
     const csv = 'sample_name,collector,host_common_name,sample_type\ngut.1,"Smith, J",human,feces\n';
     await load(page, csv, 'plate1.csv');
-    await expect(dialog.getByText('1 rows × 4 columns')).toBeVisible();
+    await expect(dialog.getByText('1 × 4', { exact: true })).toBeVisible();
     await uploadButton(page).click();
     await expect(dialog.getByText(/✓ Created 1 biosample/)).toBeVisible({ timeout: 3_000 });
     expect(sent[0].rows[0].metadata).toEqual({ collector: 'Smith, J', host_common_name: 'human', sample_type: 'feces' });
@@ -345,7 +345,7 @@ test('blanks and controls named the same way on every plate are told apart befor
 test('the tube column is recognised and sent apart from the metadata', async ({ page, api }) => {
   const { dialog, sent } = await openUploader(page, api);
   await load(page, tsv(humans(2).map((r, i) => ({ sample_name: r.sample_name, matrix_tube_id: i ? '' : '0363132553', ...r }))));
-  await expect(dialog.getByText(/tubes by\s*matrix_tube_id/)).toBeVisible();
+  await expect(dialog.getByText('matrix_tube_id · tube')).toBeVisible();
   await uploadButton(page).click();
   await expect(dialog.getByText(/✓ Created 2 biosamples/)).toBeVisible();
   expect(sent[0].rows.map((r) => r.matrix_tube_id)).toEqual(['0363132553', null]);

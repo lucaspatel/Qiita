@@ -48,7 +48,7 @@ test('each row is sent by its sample_name, its tube apart, and only non-empty fi
   });
   const dialog = await openUploader(page, api);
   await load(page);
-  await expect(dialog.getByText('2 rows × 5 columns')).toBeVisible();
+  await expect(dialog.getByText('2 × 5', { exact: true })).toBeVisible();
   await uploadButton(page).click();
 
   await expect(dialog.getByText('✓ Created 2 biosamples (QB10–QB11).')).toBeVisible();
@@ -118,7 +118,6 @@ test('a study with no sample id field yet stores the ids under a new one', async
   });
   const dialog = await openUploader(page, api, []);
   await load(page);
-  await expect(dialog.getByText('(new)')).toBeVisible();
   await uploadButton(page).click();
   await expect(dialog.getByText(/✓ Created 2 biosamples/)).toBeVisible();
   expect(names).toEqual(['owner sample name', 'owner sample name']);
@@ -143,10 +142,10 @@ for (const status of [409, 422]) {
       dialog.getByText(
         status === 409
           ? 'No samples were created: a sample already in this study is changed on the Samples tab, not added again.'
-          : 'No samples were created: fix the named row and upload again.'
+          : 'No samples were created: fix them and upload again.'
       )
     ).toBeVisible();
-    await expect(dialog.getByText('2 rows × 5 columns')).toBeVisible();
+    await expect(dialog.getByText('2 × 5', { exact: true })).toBeVisible();
     await expect(dialog.getByText(/✓ Created/)).toHaveCount(0);
     await expect(uploadButton(page)).toBeEnabled();
   });

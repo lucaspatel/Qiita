@@ -301,48 +301,6 @@
       {/if}
     </div>
   {:else}
-    <!-- The sheet, how its rows are identified, and the one action. -->
-    <div class="flex flex-wrap items-center gap-x-4 gap-y-2 border-b border-gray-200 px-4 py-2.5 text-sm">
-      <span class="font-medium text-gray-900">{fileName}</span>
-      <span class="text-gray-400">{cells.length} rows × {headers.length} columns</span>
-      <TextLink onclick={() => picker?.click()}>Replace…</TextLink>
-      <input
-        bind:this={picker}
-        type="file"
-        accept=".tsv,.txt,.csv"
-        class="hidden"
-        onchange={(e) => {
-          const el = e.currentTarget as HTMLInputElement;
-          handleFile(el.files?.[0]);
-          el.value = '';
-        }}
-      />
-      <span class="text-gray-500">
-        {#if idCol >= 0}
-          Samples by <code class="text-gray-800">{SAMPLE_NAME}</code>, stored as
-          {#if idFields && idFields.length > 1}
-            <Select bind:value={idFieldName} class="inline-block w-44">
-              {#each idFields as f (f)}<option value={f}>{f}</option>{/each}
-            </Select>
-          {:else}
-            <code class="text-gray-800" title={idFields?.length ? "The study's sample id field" : 'A new field: the study has no sample id field yet'}>{idFieldName}</code>{idFields?.length ? '' : ' (new)'}
-          {/if}
-          · tubes {#if tubeColumn}by <code class="text-gray-800">{tubeColumn}</code>{:else}<span class="text-gray-400">none in sheet</span>{/if}
-        {/if}
-      </span>
-      <Button
-        variant="primary"
-        class="ml-auto"
-        onclick={() => upload()}
-        disabled={!ready}
-        title={repeated ? 'Each sample needs its own name: see the rows listed below' : undefined}
-        >{refreshing
-          ? 'Checking…'
-          : submitting
-            ? 'Uploading…'
-            : `${preview ? 'Approve and upload' : 'Upload'} ${toSend.length} sample${toSend.length === 1 ? '' : 's'}`}</Button
-      >
-    </div>
     {#if renameable.length || lastRename || renameMsg || clash}
       <Alert tone="warn" variant="banner">
         <div class="w-full space-y-1.5">
@@ -434,8 +392,43 @@
         idColumn={{ label: SAMPLE_NAME, values: sheet.names }}
         bind:changes
         editable
-        height="55vh"
-      />
+        fill
+      >
+        {#snippet lead()}
+          <span class="truncate text-sm font-medium text-gray-900" title={fileName}>{fileName}</span>
+          <TextLink class="text-sm" onclick={() => picker?.click()}>Replace…</TextLink>
+          {#if idFields && idFields.length > 1}
+            <Select bind:value={idFieldName} class="w-44" aria-label="Store sample names as">
+              {#each idFields as f (f)}<option value={f}>{f}</option>{/each}
+            </Select>
+          {/if}
+        {/snippet}
+      </MetadataSheet>
     {/if}
+    <!-- The one action, where a sheet's work ends. -->
+    <div class="flex items-center justify-end gap-3 border-t border-gray-200 px-4 py-2.5">
+      <Button
+        variant="primary"
+        onclick={() => upload()}
+        disabled={!ready}
+        title={repeated ? 'Each sample needs its own name: see the rows listed below' : undefined}
+        >{refreshing
+          ? 'Checking…'
+          : submitting
+            ? 'Uploading…'
+            : `${preview ? 'Approve and upload' : 'Upload'} ${toSend.length} sample${toSend.length === 1 ? '' : 's'}`}</Button
+      >
+    </div>
+      <input
+        bind:this={picker}
+        type="file"
+        accept=".tsv,.txt,.csv"
+        class="hidden"
+        onchange={(e) => {
+          const el = e.currentTarget as HTMLInputElement;
+          handleFile(el.files?.[0]);
+          el.value = '';
+        }}
+      />
   {/if}
 </div>

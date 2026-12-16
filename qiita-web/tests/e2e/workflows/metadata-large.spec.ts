@@ -29,7 +29,7 @@ test(`a ${ROWS} × ${COLUMNS} sheet loads, is checked, and an edit far into it a
 
   const started = Date.now();
   await dialog.locator('input[type=file]').first().setInputFiles({ name: 'big.tsv', mimeType: 'text/tab-separated-values', buffer: Buffer.from(wideSheet(ROWS, COLUMNS)) });
-  await expect(dialog.getByText(`${ROWS} rows × ${COLUMNS} columns`)).toBeVisible();
+  await expect(dialog.getByText(`${ROWS} × ${COLUMNS}`, { exact: true })).toBeVisible();
   await expect(page.getByRole('status').getByText('Nothing to fix')).toBeVisible();
   expect(Date.now() - started, 'load and first check').toBeLessThan(10_000);
   // The grid renders only what is in view, however big the sheet.
