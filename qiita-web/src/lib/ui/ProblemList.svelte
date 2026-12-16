@@ -45,7 +45,7 @@
 
   const SHOWN = 8; // chips, or fix lines, shown per group before "+N more"
   type Run = { key: string; items: Problem[] };
-  type Group = { key: string; level: Problem['level']; column?: string; message: string; items: Problem[]; ai?: Problem['ai'] };
+  type Group = { key: string; level: Problem['level']; column?: string; message: string; items: Problem[]; ai?: Problem['ai']; source?: Problem['source'] };
 
   let show = $state<Record<Problem['level'], boolean>>({ error: true, warning: true });
   let open = $state<Record<string, boolean>>({});
@@ -55,8 +55,8 @@
     const by = new Map<string, Group>();
     for (const p of problems) {
       const column = p.at?.column ?? p.column;
-      const key = `${p.level}|${column ?? ''}|${p.message}|${p.ai?.check ?? ''}`;
-      const g = by.get(key) ?? { key, level: p.level, column, message: p.message, items: [], ai: p.ai };
+      const key = `${p.level}|${column ?? ''}|${p.message}|${p.ai?.check ?? ''}|${p.source ?? ''}`;
+      const g = by.get(key) ?? { key, level: p.level, column, message: p.message, items: [], ai: p.ai, source: p.source };
       g.items.push(p);
       by.set(key, g);
     }
@@ -139,12 +139,19 @@
         <div class="flex items-baseline gap-2 {cells.length ? 'shrink-0 sm:w-72' : 'min-w-0 flex-1'}">
           <span class="relative top-[-1px] size-1.5 shrink-0 rounded-full {g.level === 'error' ? 'bg-red-400' : 'bg-amber-400'}"></span>
           <span class="min-w-0 text-gray-700">
+            <!-- Who said it, each in its own color: the sheet's check, Qiita, or an LLM. -->
             {#if g.ai}<button
                 type="button"
-                class="mr-1 rounded bg-gray-50 px-1 text-[10px] font-medium text-gray-600 ring-1 ring-gray-500/20 ring-inset hover:bg-gray-100"
+                class="mr-1 rounded bg-fuchsia-50 px-1 text-[10px] font-medium text-fuchsia-700 ring-1 ring-fuchsia-600/20 ring-inset hover:bg-fuchsia-100"
                 title="AI suggestion · {Math.round(g.ai.confidence * 100)}% · {g.ai.reason}"
                 onclick={() => onai?.(g.ai!.check)}>AI</button
-              >{/if}{#if g.column}<span class="font-mono text-gray-900">{columnLabel(g.column)}</span>&nbsp;·&nbsp;{/if}{g.message}
+              >{:else if g.source === 'qiita'}<span
+                class="mr-1 rounded bg-violet-50 px-1 text-[10px] font-medium text-violet-700 ring-1 ring-violet-600/20 ring-inset"
+                title="Qiita said this">Qiita</span
+              >{:else}<span
+                class="mr-1 rounded bg-sky-50 px-1 text-[10px] font-medium text-sky-700 ring-1 ring-sky-600/20 ring-inset"
+                title="metameq's check of the sheet">metameq</span
+              >{/if}{#if g.column}<span class="font-mono text-gray-900">{columnLabel(g.column)}</span>&nbsp;·&nbsp;{/if}<span>{g.message}</span>
           </span>
           {#if g.ai && ondismiss}
             <button type="button" class="text-gray-400 hover:text-gray-900" title="Dismiss" aria-label="Dismiss" onclick={() => ondismiss(g.items)}>×</button>

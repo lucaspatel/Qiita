@@ -9,8 +9,7 @@ import { biosampleField, bulkImported, globalField } from '../data/workflows';
 import { test } from '../fixtures';
 
 /** A column the report lists as a new text field. */
-const newField = (dialog: Locator, name: string) =>
-  dialog.locator('section[aria-label="Things to fix"] li', { hasText: new RegExp(`new text fields?: (.*, )?${name}(,|\\s|$)`) });
+const newField = (dialog: Locator, name: string) => dialog.getByRole('columnheader', { name: new RegExp(`^${name}( \\(was [^)]*\\))? · new`) });
 
 // The head of scripts/seed_messy_studies.py's messy-headers sheet, its id column named
 // sample_name so the uploader can key the rows.
@@ -113,7 +112,7 @@ test('a near match renames the column, refreshes the report, and is undone', asy
   await expect(newField(dialog, 'Sample Type')).toBeVisible();
 
   await dialog.getByRole('button', { name: 'Rename to sample type' }).click();
-  await expect(dialog.getByText('Renamed Sample Type → sample type')).toBeVisible();
+  await expect(dialog.getByText('renamed from Sample Type')).toBeVisible();
   await expect(dialog.getByRole('button', { name: 'Rename to sample type' })).toHaveCount(0);
   await expect(dialog.getByRole('columnheader', { name: /sample type \(was Sample Type\)/ })).toBeVisible();
   expect(sent).toHaveLength(2);
@@ -122,14 +121,14 @@ test('a near match renames the column, refreshes the report, and is undone', asy
   expect(sent[1].columns).not.toContain('Sample Type');
   expect(sent[1].rows[0].metadata['sample type']).toBe('stool');
 
-  await dialog.getByRole('button', { name: 'Undo' }).click();
+  await dialog.locator('section[aria-label="Things to fix"]').getByRole('button', { name: 'Undo' }).click();
   await expect(dialog.getByRole('button', { name: 'Rename to sample type' })).toBeVisible();
-  await expect(dialog.getByText(/^Renamed/)).toHaveCount(0);
+  await expect(dialog.getByText(/^renamed from/)).toHaveCount(0);
   expect(sent[2].columns).toContain('Sample Type');
 
   await dialog.getByRole('button', { name: 'Rename to sample type' }).click();
   await dialog.getByRole('button', { name: 'Rename to collection date' }).click();
-  await expect(dialog.getByText('Renamed Collection Date → collection date')).toBeVisible();
+  await expect(dialog.getByText('renamed from Collection Date')).toBeVisible();
   await expect(dialog.getByText('Similar names can be different fields.', { exact: false })).toHaveCount(0);
   await upload(page).click();
   await expect(dialog.getByText('✓ Created 3 biosamples (QB10–QB12).')).toBeVisible();
@@ -145,7 +144,7 @@ test('a rename to a name another column has is refused, and nothing is sent', as
   await upload(page).click();
   await dialog.getByRole('button', { name: 'Rename to sex' }).click();
   await expect(dialog.getByText('Another column is already named sex')).toBeVisible();
-  await expect(dialog.getByText(/^Renamed/)).toHaveCount(0);
+  await expect(dialog.getByText(/^renamed from/)).toHaveCount(0);
   expect(sent).toHaveLength(1);
 });
 
@@ -157,7 +156,7 @@ test('a refresh the server fails says so, and the rename can still be undone', a
   await expect(dialog.getByText("Couldn't refresh the report: HTTP 500 — Internal Server Error")).toBeVisible();
   await expect(dialog.getByText('Check before uploading', { exact: false })).toHaveCount(0);
   await expect(upload(page)).toHaveText('Upload 3 samples');
-  await dialog.getByRole('button', { name: 'Undo' }).click();
+  await dialog.locator('section[aria-label="Things to fix"]').getByRole('button', { name: 'Undo' }).click();
   await expect(dialog.getByRole('button', { name: 'Rename to sample type' })).toBeVisible();
   await expect(dialog.getByText("Couldn't refresh the report", { exact: false })).toHaveCount(0);
   expect(sent).toHaveLength(3);
@@ -176,7 +175,7 @@ test('two columns sent under one name block the upload', async ({ page, api }) =
   fakeImport(api);
   // The first tube column is sent as matrix_tube_id; the second keeps that name.
   const dialog = await open(page, api, 'sample_name\ttube_id\tmatrix_tube_id\nA.1\t1\t2\nA.2\t3\t4');
-  await expect(dialog.getByText('Two columns are named matrix_tube_id.')).toBeVisible();
+  await expect(dialog.getByText('Two columns are named matrix_tube_id')).toBeVisible();
   await expect(upload(page)).toBeDisabled();
 });
 
@@ -196,6 +195,6 @@ test("a rename to a new sample id field's name is refused by naming that field",
   await upload(page).click();
   await dialog.getByRole('button', { name: 'Rename to owner sample name' }).click();
   await expect(dialog.getByText('Sample ids are stored as owner sample name')).toBeVisible();
-  await expect(dialog.getByText(/^Renamed/)).toHaveCount(0);
+  await expect(dialog.getByText(/^renamed from/)).toHaveCount(0);
   expect(sent).toHaveLength(1);
 });

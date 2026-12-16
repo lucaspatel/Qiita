@@ -59,6 +59,9 @@ export type Problem = {
   column?: string;
   /** A replacement value for the cell, when the validator has one. */
   fix?: Fix;
+  /** Who said it, when not the sheet's own check (metameq): Qiita's server. An LLM check's
+   *  finding carries `ai` instead. */
+  source?: 'qiita';
   /** What can be done that isn't a cell value (rename the column), as a button. */
   action?: { label: string; run: () => void };
   /** Set on an LLM check's finding (src/lib/llm): never authoritative, dismissable. */

@@ -62,7 +62,9 @@
   const columns = $derived<Column[]>(
     sheet.columns.map((key) => {
       const name = sentAs(renames, key);
-      return { key, label: key === tubeColumn ? `${key} · tube` : name === key ? key : `${name} (was ${key})`, scope: 'local' };
+      const base = key === tubeColumn ? `${key} · tube` : name === key ? key : `${name} (was ${key})`;
+      // The report's new fields, on their own headers rather than as a list.
+      return { key, label: made.has(name) ? `${base} · new` : base, scope: 'local' };
     })
   );
 
@@ -229,6 +231,7 @@
   // (the upload sent again with its code). An edit drops it; a rename replaces it by
   // asking again.
   let preview = $state<BulkImportPreview | null>(null);
+  const made = $derived(new Set(preview?.report.new_study_local_field_columns.map((c) => c.column) ?? []));
   $effect(() => {
     void [sheet, changes, idFieldName];
     preview = null;
@@ -300,8 +303,8 @@
     renames = next;
     upload(false);
   }
-  function undoRename() {
-    renames = renames.slice(0, -1);
+  function undoRename(x = renames.at(-1)) {
+    renames = renames.filter((r) => r !== x);
     renameMsg = '';
     upload(false);
   }
@@ -312,6 +315,19 @@
       return fields.length ? [{ column: c.column, fields }] : [];
     })
   );
+  /** The renames made, each undone on its own; a rename refused; two columns sent as one. */
+  const renamed = $derived.by((): Problem[] => [
+    ...renames.map(
+      (x): Problem => ({
+        level: 'warning',
+        column: x.to,
+        message: `renamed from ${x.from}`,
+        action: { label: 'Undo', run: () => undoRename(x) }
+      })
+    ),
+    ...(renameMsg ? [{ level: 'error', message: renameMsg } as Problem] : []),
+    ...(clash ? [{ level: 'error', message: `Two columns are named ${clash}${renames.length ? ': undo a rename' : ''}` } as Problem] : [])
+  ]);
   /** The server's report, read as the sheet's other findings are: worth a look before approving. */
   const reported = $derived.by((): Problem[] => {
     if (!preview) return [];
@@ -320,22 +336,18 @@
       c.fields.map(
         (f): Problem => ({
           level: 'warning',
+          source: 'qiita',
           column: c.column,
           message: `like the ${f.source} field “${f.name}”${f.dataType ? `, ${f.dataType}` : ''}${f.controlled ? ', controlled terms' : ''}${f.description ? `: ${f.description}` : ''}`,
           action: { label: `Rename to ${f.name}`, run: () => rename(c.column, f.name) }
         })
       )
     );
-    const note = (message: string) => out.push({ level: 'warning', message });
+    const note = (message: string) => out.push({ level: 'warning', message, source: 'qiita' });
     if (r.new_owner_biosample_id_field) note(`New sample id field: ${r.new_owner_biosample_id_field.column}`);
-    const made = r.new_study_local_field_columns.map((c) => c.column);
-    if (made.length) note(`${made.length} new text field${made.length === 1 ? '' : 's'}: ${made.join(', ')}`);
     if (r.empty_columns.length) note(`Blank in every row, skipped: ${r.empty_columns.join(', ')}`);
-    const blanks = [...r.blank_cells, ...r.blank_attribute_cells];
-    if (blanks.length) note(`Blank cells: ${blanks.map((b) => `${b.column} ${b.blank_count}/${b.row_count}`).join(', ')}`);
     return out;
   });
-  const lastRename = $derived(renames.at(-1));
 </script>
 
 <div class="flex h-full flex-col">
@@ -356,20 +368,6 @@
   {:else}
     <!-- What the sheet and the server's report say: capped, so the grid and Upload stay on screen. -->
     <div class="max-h-[40vh] shrink-0 overflow-y-auto">
-      {#if lastRename || renameMsg || clash}
-        <Alert tone="warn" variant="banner">
-          <div class="w-full space-y-1">
-            {#if renameMsg}<p class="text-red-700">{renameMsg}</p>{/if}
-            {#if clash}<p class="text-red-700">Two columns are named {clash}{renames.length ? ': undo a rename' : ''}.</p>{/if}
-            {#if lastRename}
-              <p class="text-xs">
-                Renamed <code>{lastRename.from}</code> → <code>{lastRename.to}</code>
-                <TextLink onclick={undoRename} disabled={submitting}>Undo</TextLink>
-              </p>
-            {/if}
-          </div>
-        </Alert>
-      {/if}
       {#if submitErr && refreshFailed}
         <Alert tone="error" variant="banner">Couldn't refresh the report: {submitErr}</Alert>
       {:else if submitErr}
@@ -405,7 +403,7 @@
         {columns}
         names={sheet.names}
         rows={sheet.rows}
-        server={[...refusedLeft, ...reported]}
+        server={[...refusedLeft.map((p) => ({ ...p, source: 'qiita' as const })), ...reported, ...renamed]}
         idColumn={{ label: SAMPLE_NAME, values: sheet.names }}
         bind:changes
         editable

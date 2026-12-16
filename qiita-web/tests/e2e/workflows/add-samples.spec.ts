@@ -105,8 +105,8 @@ test('a report to approve is shown, and approving sends its code', async ({ page
   // The report is read with the sheet's other findings.
   const list = dialog.locator('section[aria-label="Things to fix"]');
   await expect(list.getByRole('button', { name: 'Rename to note' })).toBeVisible();
-  await expect(list.getByText('Blank cells: notes 1/2, matrix_tube_id 1/2')).toBeVisible();
-  await expect(list.getByText('1 new text field: notes')).toBeVisible();
+  // A new field is marked on its own header.
+  await expect(dialog.getByRole('columnheader', { name: /notes · new/ })).toBeVisible();
   await dialog.getByRole('button', { name: 'Approve and upload 2 samples' }).click();
   await expect(dialog.getByText('✓ Created 2 biosamples (QB10–QB11).')).toBeVisible();
   expect(codes).toEqual([undefined, '0123456789ab']);
