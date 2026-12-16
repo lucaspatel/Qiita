@@ -142,16 +142,16 @@
             <!-- Who said it, each in its own color: the sheet's check, Qiita, or an LLM. -->
             {#if g.ai}<button
                 type="button"
-                class="mr-1 rounded bg-fuchsia-50 px-1 text-[10px] font-medium text-fuchsia-700 ring-1 ring-fuchsia-600/20 ring-inset hover:bg-fuchsia-100"
+                class="rounded bg-fuchsia-50 px-1 text-[10px] font-medium text-fuchsia-700 ring-1 ring-fuchsia-600/20 ring-inset hover:bg-fuchsia-100"
                 title="AI suggestion · {Math.round(g.ai.confidence * 100)}% · {g.ai.reason}"
                 onclick={() => onai?.(g.ai!.check)}>AI</button
               >{:else if g.source === 'qiita'}<span
-                class="mr-1 rounded bg-violet-50 px-1 text-[10px] font-medium text-violet-700 ring-1 ring-violet-600/20 ring-inset"
+                class="rounded bg-violet-50 px-1 text-[10px] font-medium text-violet-700 ring-1 ring-violet-600/20 ring-inset"
                 title="Qiita said this">Qiita</span
               >{:else}<span
-                class="mr-1 rounded bg-sky-50 px-1 text-[10px] font-medium text-sky-700 ring-1 ring-sky-600/20 ring-inset"
+                class="rounded bg-sky-50 px-1 text-[10px] font-medium text-sky-700 ring-1 ring-sky-600/20 ring-inset"
                 title="metameq's check of the sheet">metameq</span
-              >{/if}{#if g.column}<span class="font-mono text-gray-900">{columnLabel(g.column)}</span>&nbsp;·&nbsp;{/if}<span>{g.message}</span>
+              >{/if}{' '}{#if g.column}<span class="font-mono text-gray-900">{columnLabel(g.column)}</span>&nbsp;·&nbsp;{/if}<span>{g.message}</span>
           </span>
           {#if g.ai && ondismiss}
             <button type="button" class="text-gray-400 hover:text-gray-900" title="Dismiss" aria-label="Dismiss" onclick={() => ondismiss(g.items)}>×</button>
