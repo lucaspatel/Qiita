@@ -43,7 +43,7 @@
         e.stopPropagation();
         open = true;
       }
-    }}>Log in<span class="hidden sm:inline">&nbsp;with AuthRocket</span></Button
+    }}>Log in <span class="hidden sm:inline">with AuthRocket</span></Button
   >
   <Menu
     bind:open
