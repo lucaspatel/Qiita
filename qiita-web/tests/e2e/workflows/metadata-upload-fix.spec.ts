@@ -426,7 +426,7 @@ test('refused tube IDs, a lost leading zero or a note in place of a tube, are fi
   // Two kinds, each line showing its own change.
   await expect(findings(page).locator('li', { hasText: 'tube ID missing its leading zero' }).getByText("'364389701' → '0364389701'")).toBeVisible();
   await expect(findings(page).locator('li', { hasText: 'not a tube ID' }).getByText("'control sample' →")).toBeVisible();
-  await findings(page).getByRole('button', { name: 'Apply all 2' }).click();
+  await findings(page).getByRole('button', { name: 'Apply to 2' }).click();
   await findings(page).getByRole('button', { name: 'Apply' }).click();
   expect(await columnValues(page, 'tube_id')).toEqual(['0364389700', '0364389701', '']);
   await uploadButton(page).click();

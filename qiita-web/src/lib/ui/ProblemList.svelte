@@ -172,15 +172,13 @@
                         onclick={() => onfix?.(run.items)}>Apply to {run.items.length}</Button
                       >
                     {/if}
+                    <!-- Each cell its own change (a tube ID's own zero): the group in one click,
+                         on its first line, where Apply to N sits. -->
+                    {#if i === 0 && fixable.length > 1 && lines.filter((l) => l.run).length > 1}
+                      <Button size="xs" variant="outline" onclick={() => onfix?.(fixable)}>Apply to {fixable.length}</Button>
+                    {/if}
                   </span>
                 {/each}
-                <!-- Each cell its own change (a tube ID's own zero): one click for the group,
-                     in the actions column with Apply to N. -->
-                {#if fixable.length > 1 && lines.filter((l) => l.run).length > 1}
-                  <span class="col-start-3 flex items-center gap-1.5">
-                    <Button size="xs" variant="outline" onclick={() => onfix?.(fixable)}>Apply all {fixable.length}</Button>
-                  </span>
-                {/if}
               </div>
             {/if}
             {#if chips.length || many}
