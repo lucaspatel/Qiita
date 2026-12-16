@@ -57,6 +57,34 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/api/v1/reference/{reference_idx}/sylph-database/{reference_index_idx}": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        post?: never;
+        /**
+         * Delete Reference Sylph Database
+         * @description Delete a sylph database of the reference, row and file (`reference:delete`,
+         *     system_admin). 404 when the reference has no sylph database of that
+         *     reference_index_idx; 409 when it is the reference's current database or a ticket
+         *     may still read it (`repositories.sylph_index.delete_sylph_database`).
+         *
+         *     The orchestrator deletes the file while the row is held, and the row's delete takes
+         *     effect at commit: a 502 (the file could not be deleted) rolls it back. 503, before
+         *     anything is read, when no orchestrator is configured, since the file would be left
+         *     behind with nothing naming it.
+         */
+        delete: operations["delete_reference_sylph_database_api_v1_reference__reference_idx__sylph_database__reference_index_idx__delete"];
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/api/v1/reference/{reference_idx}/placement-run/current": {
         parameters: {
             query?: never;
@@ -247,15 +275,16 @@ export interface paths {
          *     Postgres holds for the reference (`genome_map_fingerprint`).
          *
          *     The surface reads the lake's `feature_genome` mirror, which the control plane
-         *     replaces from Postgres after each reference load (`sync_feature_genome`); the
-         *     client's check of the stream against them is `_stage_genome_map` in
-         *     `cli/user/feature_table.py`.
+         *     replaces from Postgres after each reference load (`sync_feature_genome`); a
+         *     reader's check of the stream against them is `qiita_common.genome_map`.
          *
          *     404s an unknown reference; a reference with no genome-bearing features signs a
          *     ticket for an empty stream, a count of 0 and a checksum of 0. Its own route rather
          *     than a table of `POST /{reference_idx}/ticket/doget`: that route's answer has no
          *     place for the count, and it refuses a reference that is not `active` or
-         *     `indexing`, which this map, as the JSON route, does not.
+         *     `indexing`, which this map, as the JSON route, does not. Its scopes are that
+         *     route's, so a compute job (`ticket:doget`) can stream the map as a person
+         *     (`reference:read`) can: `build_sylph_index` does.
          */
         post: operations["create_reference_genome_map_ticket_api_v1_reference__reference_idx__genome_map_doget_post"];
         delete?: never;
@@ -616,6 +645,30 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/api/v1/reference/{reference_idx}/derive-genome-subset": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * Derive Genome Subset Reference
+         * @description Create a reference derived from active reference `reference_idx` that holds only
+         *     the genomes the body names. Refuses (404) an unknown source, (422) a host reference,
+         *     whose derivation is `/derive`, (409) a source that is not active, (422), listing
+         *     them, names that are not genomes the source holds whole, and (422) genomes that hold
+         *     every member of the source.
+         */
+        post: operations["derive_genome_subset_reference_api_v1_reference__reference_idx__derive_genome_subset_post"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/api/v1/reference/{reference_idx}/derivation": {
         parameters: {
             query?: never;
@@ -625,7 +678,7 @@ export interface paths {
         };
         /**
          * Get Reference Derivation
-         * @description Where `reference_idx` was derived from and the flags it excluded. 404s a
+         * @description Where `reference_idx` was derived from and what its snapshot holds. 404s a
          *     reference that was not derived, as well as an unknown one.
          */
         get: operations["get_reference_derivation_api_v1_reference__reference_idx__derivation_get"];
@@ -1230,13 +1283,19 @@ export interface paths {
         };
         /**
          * List Studies For Biosample
-         * @description List the studies that this biosample is actively linked to, ascending by
-         *     study_idx, each with its BioProject and ENA study accessions.
+         * @description List the studies that this biosample is actively linked to and the caller
+         *     may read, ascending by study_idx, each with its export_entity_id, title,
+         *     BioProject and ENA study accessions, and record_view.
          *
-         *     Caller must be a HumanUser with Scope.BIOSAMPLE_READ and system_role at
-         *     least wet_lab_admin. require_biosample_exists fires a 404 before the read
-         *     runs. Retired biosample_to_study links are excluded. The `truncated` flag
-         *     indicates the underlying set exceeded the hard cap.
+         *     Admits the callers that GET /biosample/{biosample_idx} admits
+         *     (`_admit_biosample_reader`), with its 401, 403 and 404s. METADATA_BYPASS_ROLE
+         *     and above see every linked study; anyone else sees only the linked studies
+         *     they may read (docs/architecture/data-model.md, "Who reads a study's data"),
+         *     so the biosample's owner, admitted by ownership, can get an empty list.
+         *     A study that the caller can read only through its public default is
+         *     listed without its study_idx (`StudyListPublicItem`). Retired biosample_to_study links are
+         *     excluded. The `truncated` flag indicates the underlying set exceeded the
+         *     hard cap.
          */
         get: operations["list_studies_for_biosample_api_v1_biosample__biosample_idx__study_list_get"];
         put?: never;
@@ -1258,21 +1317,12 @@ export interface paths {
          * Get Biosample
          * @description Return the qiita.biosample row plus its globally-linked metadata.
          *
-         *     Access policy: any wet_lab_admin or higher passes; otherwise the
-         *     caller needs a read path: owning the biosample, or an active link to a
-         *     study whose data they may read (docs/architecture/data-model.md, "Who
-         *     reads a study's data"). 401 on Anonymous, 403 on missing scope or no read
-         *     path, 404 on a missing biosample.
+         *     Admits the callers that `_admit_biosample_reader` admits, with its 403 and
+         *     404s; 401 on Anonymous, 403 on a missing scope.
          *
          *     Which values global_metadata carries is defined in
          *     docs/architecture/data-model.md, "Metadata visibility tiers"; owning the
          *     biosample admits a caller here but confers no tier.
-         *
-         *     Retired biosamples currently 404 unconditionally. A future change
-         *     will let wet_lab_admin and system_admin retrieve retired rows so
-         *     the audit-trail surface is reachable from the API; until then the
-         *     404 keeps callers (including admins) from seeing partially-revoked
-         *     rows by accident.
          *
          *     last_metadata_change_at and the `ETag` header (`representation_etag`) come
          *     from the values this response carries; PATCH /biosample/{biosample_idx}
@@ -1355,50 +1405,6 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
-    "/api/v1/biosample/lookup-by-accession": {
-        parameters: {
-            query?: never;
-            header?: never;
-            path?: never;
-            cookie?: never;
-        };
-        get?: never;
-        put?: never;
-        /**
-         * Lookup Biosample By Accession
-         * @deprecated
-         * @description Deprecated in favor of POST /biosample/lookup: the same resolution,
-         *     keyed on the accession column named by `body.accession_field` (default
-         *     biosample_accession).
-         */
-        post: operations["lookup_biosample_by_accession_api_v1_biosample_lookup_by_accession_post"];
-        delete?: never;
-        options?: never;
-        head?: never;
-        patch?: never;
-        trace?: never;
-    };
-    "/api/v1/biosample/lookup-by-matrix-tube-id": {
-        parameters: {
-            query?: never;
-            header?: never;
-            path?: never;
-            cookie?: never;
-        };
-        get?: never;
-        put?: never;
-        /**
-         * Lookup Biosample By Matrix Tube Id
-         * @deprecated
-         * @description Deprecated in favor of POST /biosample/lookup with key matrix_tube_id.
-         */
-        post: operations["lookup_biosample_by_matrix_tube_id_api_v1_biosample_lookup_by_matrix_tube_id_post"];
-        delete?: never;
-        options?: never;
-        head?: never;
-        patch?: never;
-        trace?: never;
-    };
     "/api/v1/biosample/resolve-roster": {
         parameters: {
             query?: never;
@@ -1419,7 +1425,7 @@ export interface paths {
          *     submitter fixes the sheet once rather than one miss per attempt.
          *
          *     Auth: `biosample:read` and `study:read`, since the answer names both. No
-         *     per-row access predicate runs, as in lookup_biosample_by_accession: the
+         *     per-row access predicate runs, as in lookup_biosample: the
          *     response carries only idxs, and creating a prep_sample on a resolved study
          *     still passes that route's own study-access check. The facts are read in one
          *     read-only snapshot, so a concurrent retire cannot mix two states.
@@ -1499,6 +1505,28 @@ export interface paths {
          *     carrying no metadata value and no study's data.
          */
         get: operations["list_biosample_global_fields_api_v1_biosample_global_field_get"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/biosample-global-field/{internal_name}/term": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * List Biosample Global Field Terms
+         * @description List the terms a global biosample field accepts.
+         *
+         *     Anonymous-OK: terms are vocabulary, not study data.
+         */
+        get: operations["list_biosample_global_field_terms_api_v1_biosample_global_field__internal_name__term_get"];
         put?: never;
         post?: never;
         delete?: never;
@@ -1922,28 +1950,12 @@ export interface paths {
         };
         /**
          * Get Sequenced Pool Completion
-         * @description Read the pool's end-to-end processing rollup: the demux (bcl-convert)
-         *     stage state plus the host-masking stage. `demux_state` is the pool-scoped
-         *     bcl-convert ticket's state; the per-sample buckets classify each non-retired
-         *     sequenced_sample — completed / invalidated / in-flight / no-data / failed /
-         *     cancelled / not-submitted — with a pool-level `complete` flag for
-         *     host-masking (every sample masked or NO_DATA and the pool non-empty, so a
-         *     plate of real data with empty wells still reaches `complete=True`) and
-         *     `fully_processed` = demux completed AND `complete` (the single "this pool is
-         *     done and clean" signal). Whether a sample is masked comes from the
-         *     `qiita.mask_sample` gate; see `fetch_sequenced_pool_completion` for how the
-         *     gate and the work tickets are resolved. Surfaced alongside the read-metric
-         *     and QC rollups.
-         *
-         *     Everything is compute-on-read, so it never drifts when a sample is
-         *     re-processed, re-submitted, withdrawn, or deleted. Same read gate as the
-         *     QC report, and for the same reason: a HumanUser with `Scope.PREP_SAMPLE_READ` at
-         *     system_role wet_lab_admin+, NOT the run's creator. Every row carries a
-         *     `biosample_accession` and the ENA accessions, unnarrowed across the pool's
-         *     studies. Narrowing then admitting the run's creator is Qiita#529.
-         *     `require_sequenced_pool_in_run` fronts
-         *     404 (no such pool) / 422 (pool not under this run); a pool with no non-retired
-         *     samples reads as all-zero counts and `complete=False`.
+         * @description Read the pool's end-to-end processing rollup: per-stage counts of its
+         *     sequenced_samples and the flags derived from them, as `PoolCompletionStatus` defines
+         *     them; no per-sample rows. The run's creator or a wet_lab_admin+ may read it
+         *     (`require_caller_owns_run`). `require_sequenced_pool_in_run` fronts 404 (no
+         *     such pool) / 422 (pool not under this run); a pool with no non-retired sequenced_samples
+         *     reads as all-zero counts.
          */
         get: operations["get_sequenced_pool_completion_api_v1_sequencing_run__sequencing_run_idx__sequenced_pool__sequenced_pool_idx__completion_get"];
         put?: never;
@@ -2678,6 +2690,10 @@ export interface paths {
          *     Idempotent: the same `params` (canonical-JSON hashed) always returns the
          *     same mask_idx, so a 201 may carry a pre-existing row. Caller must be a
          *     ServiceAccount holding `read_masked:doget`.
+         *
+         *     Holds the references the params name (`hold_named_references`): one named by a
+         *     value that is not a reference_idx is a 400, as this route's other bad parameters
+         *     are, and one that does not exist a 409.
          *
          *     Maps repository-layer exceptions to HTTP status:
          *       - asyncpg.ForeignKeyViolationError → 400 (unknown principal_idx; defense
@@ -3669,6 +3685,26 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/api/v1/missing-value-reason": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * List Missing Value Reasons
+         * @description Every missing-value reason, obsolete ones included.
+         */
+        get: operations["list_missing_value_reasons_api_v1_missing_value_reason_get"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/api/v1/prep-sample/{prep_sample_idx}/study/list": {
         parameters: {
             query?: never;
@@ -3679,12 +3715,13 @@ export interface paths {
         /**
          * List Studies For Prep Sample
          * @description List the studies this prep_sample is actively linked to, ascending by
-         *     study_idx, each with its BioProject and ENA study accessions.
+         *     study_idx, each with its export_entity_id, title, BioProject and ENA study
+         *     accessions, and record_view.
          *
          *     Caller must be a HumanUser with Scope.PREP_SAMPLE_READ and system_role at
-         *     least wet_lab_admin. require_prep_sample_exists fires a 404 before the read
-         *     runs. Retired prep_sample_to_study links are excluded. The accessions let
-         *     an ENA-submission caller read the BioProject accession (the experiment
+         *     least METADATA_BYPASS_ROLE; 404 on a missing prep_sample. Retired
+         *     prep_sample_to_study links are excluded. The accessions let an
+         *     ENA-submission caller read the BioProject accession (the experiment
          *     study_ref) without a per-study GET. The `truncated` flag indicates the
          *     underlying set exceeded the hard cap.
          */
@@ -3845,6 +3882,28 @@ export interface paths {
          *     carrying no metadata value and no study's data.
          */
         get: operations["list_prep_sample_global_fields_api_v1_prep_sample_global_field_get"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/prep-sample-global-field/{internal_name}/term": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * List Prep Sample Global Field Terms
+         * @description List the terms a global prep_sample field accepts.
+         *
+         *     Anonymous-OK: terms are vocabulary, not study data.
+         */
+        get: operations["list_prep_sample_global_field_terms_api_v1_prep_sample_global_field__internal_name__term_get"];
         put?: never;
         post?: never;
         delete?: never;
@@ -4152,29 +4211,6 @@ export interface paths {
          *     policy on GET /study/{idx}.
          */
         post: operations["lookup_study_api_v1_study_lookup_post"];
-        delete?: never;
-        options?: never;
-        head?: never;
-        patch?: never;
-        trace?: never;
-    };
-    "/api/v1/study/lookup-by-accession": {
-        parameters: {
-            query?: never;
-            header?: never;
-            path?: never;
-            cookie?: never;
-        };
-        get?: never;
-        put?: never;
-        /**
-         * Lookup Study By Accession
-         * @deprecated
-         * @description Deprecated in favor of POST /study/lookup: the same resolution, keyed
-         *     on the accession column named by `body.accession_field` (default
-         *     bioproject_accession).
-         */
-        post: operations["lookup_study_by_accession_api_v1_study_lookup_by_accession_post"];
         delete?: never;
         options?: never;
         head?: never;
@@ -6498,31 +6534,6 @@ export interface components {
             owner_id_biosample_study_field_created: boolean;
         };
         /**
-         * BiosampleLookupByAccessionRequest
-         * @description Body for the deprecated POST /api/v1/biosample/lookup-by-accession, which
-         *     BiosampleLookupRequest supersedes: resolves biosample accession values keyed
-         *     on the column named by `accession_field` (default biosample_accession).
-         */
-        BiosampleLookupByAccessionRequest: {
-            /** Accessions */
-            accessions: string[];
-            /**
-             * Accession Field
-             * @default biosample_accession
-             * @enum {string}
-             */
-            accession_field?: "biosample_accession" | "ena_sample_accession";
-        };
-        /**
-         * BiosampleLookupByMatrixTubeIdRequest
-         * @description Body for the deprecated POST /api/v1/biosample/lookup-by-matrix-tube-id,
-         *     which BiosampleLookupRequest supersedes.
-         */
-        BiosampleLookupByMatrixTubeIdRequest: {
-            /** Matrix Tube Ids */
-            matrix_tube_ids: string[];
-        };
-        /**
          * BiosampleLookupRequest
          * @description Resolves a list of values of the biosample natural key named by `key`,
          *     each to the biosample identifier that `return_key` names. Under
@@ -7167,6 +7178,8 @@ export interface components {
             table: string;
             /** Feature Idx */
             feature_idx?: number[] | null;
+            /** Columns */
+            columns?: string[] | null;
         };
         /** DoGetTicketResponse */
         DoGetTicketResponse: {
@@ -7702,6 +7715,25 @@ export interface components {
             /** Count */
             count: number;
         };
+        /**
+         * GenomeSource
+         * @description Controlled vocabulary for a genome's provenance (`qiita.genome.source`).
+         *
+         *     `genbank` / `refseq` are the two NCBI assembly repositories; `qiita` marks a
+         *     genome derived from a qiita sample itself — those rows additionally carry
+         *     the originating `prep_sample_idx` on `qiita.genome` (enforced by the
+         *     `genome_qiita_origin_check` biconditional CHECK: prep_sample_idx set iff
+         *     source = 'qiita'). Extend deliberately (a new migration + a new value here);
+         *     ingest rejects anything outside the set.
+         *
+         *     Backs the `qiita.genome.source` column, which is plain `TEXT` + `CHECK`
+         *     (`genome_source_check`), NOT a Postgres `CREATE TYPE ... AS ENUM`. Per the
+         *     enum-parity carve-out in CLAUDE.md, it has no `ENUM_PAIRS` entry and is out
+         *     of scope for the parity test; the light `test_genome_schema` CHECK↔StrEnum
+         *     guard catches drift instead. Keep this set and the CHECK list in sync by hand.
+         * @enum {string}
+         */
+        GenomeSource: "genbank" | "refseq" | "qiita";
         /** HTTPValidationError */
         HTTPValidationError: {
             /** Detail */
@@ -8012,14 +8044,20 @@ export interface components {
         };
         /**
          * IntegrityCheck
-         * @description The check a stored run's reads passed. The values are the CHECK on
-         *     `qiita.sequenced_sample.download_integrity_check`.
+         * @description The check a stored run's reads passed, or that one was skipped. The values are
+         *     the CHECK on `qiita.sequenced_sample.download_integrity_check`.
          *
          *     - `fastq_md5`: from ENA, each FASTQ checked against ENA's `fastq_md5` (by miint, and
          *       by the job for a paired run's unpaired FASTQ), and the run's spot and base counts
          *       against the Portal's `read_count` / `base_count` when it reports them. It does not
-         *       record whether counts were compared, nor a FASTQ miint read unchecked because ENA
-         *       lists no `fastq_md5` for it.
+         *       record whether counts were compared. A run stored before `fastq_md5_skipped`
+         *       existed, or under a miint build before duckdb-miint#536 (which added the warning
+         *       that value is read from), has `fastq_md5` even if a FASTQ went unchecked.
+         *     - `fastq_md5_skipped`: from ENA, as `fastq_md5`, except that miint read at least one
+         *       of the run's FASTQs without checking its md5, as `miint_warnings()` reported. Most
+         *       often ENA lists no `fastq_md5` for the file; miint's docs list the other cases
+         *       under `verify_md5` at https://the-miint.github.io/duckdb-miint/insdc_ena/. The
+         *       run's other files may have been checked; the run counts as unchecked.
          *     - `portal_counts`: from SRA, the run's spot and base counts equal to the ENA
          *       Portal's `read_count` / `base_count`, on top of the checksums miint's SRA reader
          *       verifies;
@@ -8027,8 +8065,9 @@ export interface components {
          *     - `sra_checksums`: from SRA, only the checksums miint's SRA reader verifies, because the
          *       Portal reports no reads for the run.
          *
-         *     `fastq_md5` goes only with ENA as the source, the other two only with SRA; the
-         *     `sequenced_sample_reads_source_pair` CHECK refuses any other pairing.
+         *     `fastq_md5` and `fastq_md5_skipped` go only with ENA as the source, the other two
+         *     only with SRA; the `sequenced_sample_reads_source_pair` CHECK refuses any other
+         *     pairing.
          *
          *     miint's SRA reader (`read_ncbi_sra_sequences`) verifies
          *     every checksum the object stores, but not every column stores one, so some damage
@@ -8037,7 +8076,7 @@ export interface components {
          *     https://the-miint.github.io/duckdb-miint/internals/sra-reader/).
          * @enum {string}
          */
-        IntegrityCheck: "fastq_md5" | "portal_counts" | "sra_checksums";
+        IntegrityCheck: "fastq_md5" | "fastq_md5_skipped" | "portal_counts" | "sra_checksums";
         /** MarkerCounts */
         MarkerCounts: {
             /** Marker 16S */
@@ -8605,6 +8644,18 @@ export interface components {
             name: string;
         };
         /**
+         * MissingValueReasonResponse
+         * @description One qiita.missing_value_reason row as the reason listing returns it.
+         */
+        MissingValueReasonResponse: {
+            /** Name */
+            name: string;
+            /** Description */
+            description: string | null;
+            /** Is Obsolete */
+            is_obsolete: boolean;
+        };
+        /**
          * NaturalKeyLookupResponse
          * @description `resolved` maps each found natural-key value, once, to the identifier
          *     that the route returns for it: an `export_entity_id` (a string) or an idx
@@ -9010,16 +9061,28 @@ export interface components {
          * PoolCompletionStatus
          * @description Returned by GET /api/v1/sequencing-run/{R}/sequenced-pool/{P}/completion.
          *
-         *     The pool's end-to-end processing rollup over two stages:
+         *     The pool's end-to-end processing rollup. Each non-retired, non-ENA-flagged
+         *     sequenced_sample lands in exactly one bucket of each stage, by the precedence
+         *     the buckets are listed in, so each stage's buckets sum to `sample_count`.
          *
-         *     `demux_state` — the pool-scoped bcl-convert (demux) work ticket's state, the
-         *     stage that stores each sample's reads once. One of completed / in_flight /
-         *     no_data / failed / not_submitted (precedence highest-first when more than one
-         *     bcl-convert ticket exists; not_submitted when there is none).
+         *     The INGEST stage (`ingest_*`), from the sequenced_sample's prep_sample's newest
+         *     ingest record (the ingest actions are `qiita_common.actions.INGEST_ACTIONS`):
          *
-         *     The per-sequenced_sample buckets below — the HOST-MASKING stage. Each
-         *     non-retired sequenced_sample lands in exactly one, by the precedence they are
-         *     listed in, and the seven sum to `sample_count`:
+         *       in_flight     — that record is still running.
+         *       completed     — its reads are stored (it has a sequence range).
+         *       no_data       — an ingest read it and found it empty.
+         *       cancelled     — that record was cancelled.
+         *       failed        — that record failed, or its ENA run failed to download.
+         *       not_submitted — the residual: no record, or a finished one that neither
+         *                       stored reads nor recorded a failure, which no current
+         *                       writer leaves (a per-sample ingest that stores nothing ends
+         *                       NO_DATA; `persist_ena_run_outcomes` records each run a
+         *                       download does not store).
+         *
+         *     `repositories.sequenced_sample.newest_ingest_record_sql` says which tickets are
+         *     a prep_sample's records and when one shows it empty.
+         *
+         *     The HOST-MASKING stage (`samples_*` other than `samples_processed`):
          *
          *       completed     — masked under at least one mask in scope.
          *       invalidated   — not completed, and a masking run for it was withdrawn.
@@ -9041,18 +9104,26 @@ export interface components {
          *                       `fetch_sequenced_pool_completion` for the one edge it also
          *                       absorbs.
          *
-         *     Which source decides which bucket, and how the masking gate and the work
-         *     tickets are resolved against each other, is on
+         *     Which source decides which masking bucket, and how the masking gate and the
+         *     work tickets are resolved against each other, is on
          *     `repositories.sequencing_run.fetch_sequenced_pool_completion`. Both sources
          *     span the per-sample and the block masking paths.
          *
-         *     `complete` is the host-masking done flag: the pool is non-empty and every
-         *     sequenced_sample is in a terminal-accounted state — completed or no_data (so
-         *     a plate of real data with empty wells still reaches `complete=True`, and a
-         *     zero-sample pool reads `complete=False`, not vacuously true). A withdrawn
-         *     sample is in neither bucket, so a pool holding one reads `complete=False`.
-         *     `fully_processed` is the end-to-end flag: demux completed AND `complete`.
-         *     Everything is compute-on-read, so it never drifts when a sample is
+         *     `samples_processed` counts the sequenced_samples whose last expected stage is
+         *     closed (completed or no_data). An amplicon one (its prep_protocol's kind in
+         *     `qiita_common.qc_metrics.DATA_TYPE_THRESHOLD_KINDS`) is done once ingested;
+         *     any other, including one whose protocol that map does not list, once masked.
+         *
+         *     `demux_state` is the state of the pool's demux ticket (`POOL_DEMUX_ACTION_IDS`):
+         *     completed / in_flight / no_data / failed, by that precedence when there are
+         *     several; not_submitted when there is none, or only cancelled ones; not_applicable
+         *     when there is none but the pool has another ingest record, as a PacBio, ENA or
+         *     per-sample load does.
+         *     The ingest buckets supersede it as the measure of progress.
+         *
+         *     `reference_idx`, when set, scopes the masking buckets and `samples_processed`
+         *     to masks that used that host reference; the ingest stage is pool-wide.
+         *     Everything is compute-on-read, so it never drifts when a sequenced_sample is
          *     re-processed, re-submitted, withdrawn, or deleted.
          */
         PoolCompletionStatus: {
@@ -9066,9 +9137,21 @@ export interface components {
              * Demux State
              * @enum {string}
              */
-            demux_state: "completed" | "in_flight" | "no_data" | "failed" | "not_submitted";
+            demux_state: "completed" | "in_flight" | "no_data" | "failed" | "not_submitted" | "not_applicable";
             /** Sample Count */
             sample_count: number;
+            /** Ingest Completed */
+            ingest_completed: number;
+            /** Ingest In Flight */
+            ingest_in_flight: number;
+            /** Ingest No Data */
+            ingest_no_data: number;
+            /** Ingest Cancelled */
+            ingest_cancelled: number;
+            /** Ingest Failed */
+            ingest_failed: number;
+            /** Ingest Not Submitted */
+            ingest_not_submitted: number;
             /** Samples Completed */
             samples_completed: number;
             /** Samples Invalidated */
@@ -9083,20 +9166,27 @@ export interface components {
             samples_cancelled: number;
             /** Samples Not Submitted */
             samples_not_submitted: number;
+            /** Samples Processed */
+            samples_processed: number;
+            /**
+             * Ingest Complete
+             * @description True when the pool has sequenced_samples and every one's reads are
+             *     stored or were found empty.
+             */
+            readonly ingest_complete: boolean;
             /**
              * Complete
-             * @description True when the pool has sequenced_samples and every one is in a
-             *     terminal-accounted state for HOST-MASKING: masked, or a NO_DATA
-             *     (empty-well) outcome. A withdrawn sample is in neither bucket and so
-             *     holds this False. Says nothing about demux — see `fully_processed` for
-             *     the end-to-end signal.
+             * @description True when the pool has sequenced_samples and every one finished
+             *     HOST-MASKING: masked, or a NO_DATA (empty-well) outcome. A withdrawn one is in
+             *     neither bucket and so holds this False.
              */
             readonly complete: boolean;
             /**
              * Fully Processed
-             * @description End-to-end done-and-clean flag: the pool's demux COMPLETED and every
-             *     sample finished host-masking (`complete`). The single signal for
-             *     "this pool is fully processed without error.
+             * @description The single "this pool is done and clean" signal: every sequenced_sample
+             *     is ingested and has closed its last expected stage (`samples_processed`), and
+             *     at least one has stored reads. A pool where ingest found every one empty can
+             *     mean a wrong or reverse-complemented barcode set, so it is not done.
              */
             readonly fully_processed: boolean;
         };
@@ -9863,8 +9953,9 @@ export interface components {
         };
         /**
          * ReferenceDerivation
-         * @description Where a derived reference came from, and the flags it excluded (the snapshot
-         *     taken when it was derived, not the source's current flags). When it was derived
+         * @description Where a derived reference came from and what its snapshot holds, taken when it
+         *     was derived, not from the source's current state: the flags a host derivation
+         *     excluded, or how many genomes a genome-subset derivation kept. When it was derived
          *     is the derived reference's own `created_at`.
          */
         ReferenceDerivation: {
@@ -9874,11 +9965,13 @@ export interface components {
             source_reference_idx: number;
             /**
              * Method
-             * @constant
+             * @enum {string}
              */
-            method: "host_contig_exclusion";
+            method: "host_contig_exclusion" | "genome_subset";
             /** Excluded */
             excluded: components["schemas"]["HostContigFlag"][];
+            /** Kept Genome Count */
+            kept_genome_count?: number | null;
         };
         /**
          * ReferenceDeriveRequest
@@ -9994,9 +10087,8 @@ export interface components {
          * ReferenceGenomeMapTicketResponse
          * @description POST /reference/{reference_idx}/genome-map/doget: a DoGet ticket for the
          *     reference's `reference_genome_map` surface, and how many `(feature_idx,
-         *     genome_idx)` pairs Postgres holds for it with their checksum, which the client
-         *     checks the stream against (`_stage_genome_map` in `qiita feature-table build`
-         *     says why).
+         *     genome_idx)` pairs Postgres holds for it with their checksum, which a reader checks
+         *     the stream against (`qiita_common.genome_map` says how).
          *
          *     `pair_checksum` is `sum(feature_idx * genome_idx)` over the pairs, in decimal
          *     digits. A string, not a JSON number: the sum passes 2**63 on a large reference
@@ -10029,6 +10121,21 @@ export interface components {
             feature_idx: number;
             /** Accession */
             accession?: string | null;
+        };
+        /**
+         * ReferenceGenomeSubsetDeriveRequest
+         * @description The derived reference's identity and the genomes it keeps, each named by its
+         *     `(source, source_id)` as `qiita.genome` holds it. Everything else (`is_host`,
+         *     `kind`, which features it holds) follows from the source.
+         */
+        ReferenceGenomeSubsetDeriveRequest: {
+            /** Name */
+            name: string;
+            /** Version */
+            version: string;
+            genome_source: components["schemas"]["GenomeSource"];
+            /** Genome Source Ids */
+            genome_source_ids: string[];
         };
         /**
          * ReferenceHandle
@@ -11479,55 +11586,70 @@ export interface components {
         };
         /**
          * StudyListItem
-         * @description One study a prep_sample is actively linked to, with its accessions.
-         *
-         *     Carries the study_idx plus both study accessions so an ENA-submission
-         *     caller can read a prep_sample's studies — and the BioProject accession
-         *     that becomes the experiment study_ref — without a per-study GET. Both
-         *     accession columns are nullable until their submissions succeed.
+         * @description One study a biosample or prep_sample is actively linked to: its public
+         *     handle, its title, and its BioProject and ENA study accessions. Both
+         *     accession columns are nullable until their submissions succeed. A study the
+         *     caller can read only through its public default is a `StudyListPublicItem`
+         *     instead; `record_view` tells the two apart.
          */
         StudyListItem: {
             /** Study Idx */
             study_idx: number;
+            /** Export Entity Id */
+            export_entity_id: string;
+            /** Title */
+            title: string;
             /** Bioproject Accession */
             bioproject_accession: string | null;
             /** Ena Study Accession */
             ena_study_accession: string | null;
+            /**
+             * @description discriminator enum property added by openapi-typescript
+             * @enum {string}
+             */
+            record_view: "full" | "summary";
+        };
+        /**
+         * StudyListPublicItem
+         * @description A `StudyListItem` for a study the caller can read only through its public
+         *     default (the public view, docs/architecture/data-model.md): no `study_idx`.
+         *
+         *     Its fields are listed here, not inherited, for the reason `StudyPublicSummary`
+         *     gives.
+         */
+        StudyListPublicItem: {
+            /** Export Entity Id */
+            export_entity_id: string;
+            /** Title */
+            title: string;
+            /** Bioproject Accession */
+            bioproject_accession: string | null;
+            /** Ena Study Accession */
+            ena_study_accession: string | null;
+            /**
+             * @description discriminator enum property added by openapi-typescript
+             * @enum {string}
+             */
+            record_view: "public";
         };
         /**
          * StudyListResponse
-         * @description Returned by the prep-sample study list (GET
-         *     /prep-sample/{prep_sample_idx}/study/list).
+         * @description Returned by the biosample and prep-sample study lists (GET
+         *     /biosample/{biosample_idx}/study/list, /prep-sample/{prep_sample_idx}/study/list).
          *
-         *     Carries richer per-study rows (study_idx + both accessions), so the
+         *     Carries richer per-study rows (StudyListItem or StudyListPublicItem), so the
          *     segment is `list` rather than `list-idxs`. `truncated` mirrors
          *     IdxsListResponse semantics: true when the underlying set exceeded the
          *     route's hard cap.
          */
         StudyListResponse: {
             /** Studies */
-            studies: components["schemas"]["StudyListItem"][];
+            studies: (components["schemas"]["StudyListItem"] | components["schemas"]["StudyListPublicItem"])[];
             /** Count */
             count: number;
             /** Truncated */
             truncated: boolean;
             caller_system_role: components["schemas"]["SystemRole"];
-        };
-        /**
-         * StudyLookupByAccessionRequest
-         * @description Body for the deprecated POST /api/v1/study/lookup-by-accession, which
-         *     StudyLookupRequest supersedes: resolves study accession values keyed on
-         *     the column named by `accession_field` (default bioproject_accession).
-         */
-        StudyLookupByAccessionRequest: {
-            /** Accessions */
-            accessions: string[];
-            /**
-             * Accession Field
-             * @default bioproject_accession
-             * @enum {string}
-             */
-            accession_field?: "ena_study_accession" | "bioproject_accession";
         };
         /**
          * StudyLookupRequest
@@ -12034,6 +12156,19 @@ export interface components {
             next_after_study_idx: number | null;
         };
         /**
+         * SylphDatabaseDeleteResponse
+         * @description A sylph database deleted from its reference: the row is gone and the
+         *     orchestrator deleted the file at `fs_path`.
+         */
+        SylphDatabaseDeleteResponse: {
+            /** Reference Idx */
+            reference_idx: number;
+            /** Reference Index Idx */
+            reference_index_idx: number;
+            /** Fs Path */
+            fs_path: string;
+        };
+        /**
          * SyndnaInsert
          * @description One insert of a mask's SynDNA reference. `accession` is the FASTA header the
          *     reference load recorded, None where the load predates it.
@@ -12152,6 +12287,20 @@ export interface components {
             label: string;
             /** Alternate Label */
             alternate_label?: string | null;
+        };
+        /**
+         * TerminologyTermResponse
+         * @description One qiita.terminology_term row as a term listing returns it.
+         */
+        TerminologyTermResponse: {
+            /** Term Id */
+            term_id: string;
+            /** Label */
+            label: string;
+            /** Alternate Label */
+            alternate_label: string | null;
+            /** Is Obsolete */
+            is_obsolete: boolean;
         };
         /**
          * Tier
@@ -12897,6 +13046,17 @@ export interface operations {
                     "application/json": components["schemas"]["ReferenceResponse"][];
                 };
             };
+            /** @description No credential, or one that is malformed, invalid or revoked. */
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": {
+                        detail: unknown;
+                    };
+                };
+            };
             /** @description Validation Error */
             422: {
                 headers: {
@@ -12930,13 +13090,50 @@ export interface operations {
                     "application/json": components["schemas"]["ReferenceResponse"];
                 };
             };
-            /** @description Validation Error */
+            /** @description No credential, or one that is malformed, invalid or revoked. */
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": {
+                        detail: unknown;
+                    };
+                };
+            };
+            /** @description The caller is authenticated but lacks the kind, role, scope or study access this route needs, or does not own the resource. */
+            403: {
+                headers: {
+                    /** @description Present on a missing-scope 403 when the caller's role grants the scope but the token does not carry it; a token minted with that scope fixes it. */
+                    "X-Qiita-Stale-Token-Scope"?: string;
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": {
+                        detail: unknown;
+                    };
+                };
+            };
+            /** @description The request conflicts with the stored state; detail says how. */
+            409: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": {
+                        detail: unknown;
+                    };
+                };
+            };
+            /** @description The request failed validation (an HTTPValidationError), or names something this route cannot act on; detail says what. */
             422: {
                 headers: {
                     [name: string]: unknown;
                 };
                 content: {
-                    "application/json": components["schemas"]["HTTPValidationError"];
+                    "application/json": components["schemas"]["HTTPValidationError"] | {
+                        detail: unknown;
+                    };
                 };
             };
         };
@@ -12962,6 +13159,52 @@ export interface operations {
                     "application/json": components["schemas"]["ReferenceIndex"];
                 };
             };
+            /** @description No credential, or one that is malformed, invalid or revoked. */
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": {
+                        detail: unknown;
+                    };
+                };
+            };
+            /** @description The caller is authenticated but lacks the kind, role, scope or study access this route needs, or does not own the resource. */
+            403: {
+                headers: {
+                    /** @description Present on a missing-scope 403 when the caller's role grants the scope but the token does not carry it; a token minted with that scope fixes it. */
+                    "X-Qiita-Stale-Token-Scope"?: string;
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": {
+                        detail: unknown;
+                    };
+                };
+            };
+            /** @description The resource, or one the request names, does not exist or is hidden from the caller. */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": {
+                        detail: unknown;
+                    };
+                };
+            };
+            /** @description The request conflicts with the stored state; detail says how. */
+            409: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": {
+                        detail: unknown;
+                    };
+                };
+            };
             /** @description Validation Error */
             422: {
                 headers: {
@@ -12969,6 +13212,108 @@ export interface operations {
                 };
                 content: {
                     "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    delete_reference_sylph_database_api_v1_reference__reference_idx__sylph_database__reference_index_idx__delete: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                reference_idx: number;
+                reference_index_idx: number;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["SylphDatabaseDeleteResponse"];
+                };
+            };
+            /** @description No credential, or one that is malformed, invalid or revoked. */
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": {
+                        detail: unknown;
+                    };
+                };
+            };
+            /** @description The caller is authenticated but lacks the kind, role, scope or study access this route needs, or does not own the resource. */
+            403: {
+                headers: {
+                    /** @description Present on a missing-scope 403 when the caller's role grants the scope but the token does not carry it; a token minted with that scope fixes it. */
+                    "X-Qiita-Stale-Token-Scope"?: string;
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": {
+                        detail: unknown;
+                    };
+                };
+            };
+            /** @description The resource, or one the request names, does not exist or is hidden from the caller. */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": {
+                        detail: unknown;
+                    };
+                };
+            };
+            /** @description The request conflicts with the stored state; detail says how. */
+            409: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": {
+                        detail: unknown;
+                    };
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+            /** @description A service this route calls answered with an error. */
+            502: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": {
+                        detail: unknown;
+                    };
+                };
+            };
+            /** @description The service cannot answer now. With a Retry-After header, the identical request can be retried after it; without one, detail says why. */
+            503: {
+                headers: {
+                    /** @description Seconds to wait before retrying the identical request, when it can be. */
+                    "Retry-After"?: string;
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": {
+                        detail: unknown;
+                    };
                 };
             };
         };
@@ -12995,6 +13340,41 @@ export interface operations {
                     "application/json": components["schemas"]["CurrentPlacementRuns"];
                 };
             };
+            /** @description No credential, or one that is malformed, invalid or revoked. */
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": {
+                        detail: unknown;
+                    };
+                };
+            };
+            /** @description The caller is authenticated but lacks the kind, role, scope or study access this route needs, or does not own the resource. */
+            403: {
+                headers: {
+                    /** @description Present on a missing-scope 403 when the caller's role grants the scope but the token does not carry it; a token minted with that scope fixes it. */
+                    "X-Qiita-Stale-Token-Scope"?: string;
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": {
+                        detail: unknown;
+                    };
+                };
+            };
+            /** @description The resource, or one the request names, does not exist or is hidden from the caller. */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": {
+                        detail: unknown;
+                    };
+                };
+            };
             /** @description Validation Error */
             422: {
                 headers: {
@@ -13002,6 +13382,17 @@ export interface operations {
                 };
                 content: {
                     "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+            /** @description A service this route calls answered with an error. */
+            502: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": {
+                        detail: unknown;
+                    };
                 };
             };
         };
@@ -13024,6 +13415,41 @@ export interface operations {
                 };
                 content: {
                     "application/json": components["schemas"]["ReferenceIndex"][];
+                };
+            };
+            /** @description No credential, or one that is malformed, invalid or revoked. */
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": {
+                        detail: unknown;
+                    };
+                };
+            };
+            /** @description The caller is authenticated but lacks the kind, role, scope or study access this route needs, or does not own the resource. */
+            403: {
+                headers: {
+                    /** @description Present on a missing-scope 403 when the caller's role grants the scope but the token does not carry it; a token minted with that scope fixes it. */
+                    "X-Qiita-Stale-Token-Scope"?: string;
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": {
+                        detail: unknown;
+                    };
+                };
+            };
+            /** @description The resource, or one the request names, does not exist or is hidden from the caller. */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": {
+                        detail: unknown;
+                    };
                 };
             };
             /** @description Validation Error */
@@ -13055,6 +13481,41 @@ export interface operations {
                 };
                 content: {
                     "application/json": components["schemas"]["ReferenceShardIndexStatus"];
+                };
+            };
+            /** @description No credential, or one that is malformed, invalid or revoked. */
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": {
+                        detail: unknown;
+                    };
+                };
+            };
+            /** @description The caller is authenticated but lacks the kind, role, scope or study access this route needs, or does not own the resource. */
+            403: {
+                headers: {
+                    /** @description Present on a missing-scope 403 when the caller's role grants the scope but the token does not carry it; a token minted with that scope fixes it. */
+                    "X-Qiita-Stale-Token-Scope"?: string;
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": {
+                        detail: unknown;
+                    };
+                };
+            };
+            /** @description The resource, or one the request names, does not exist or is hidden from the caller. */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": {
+                        detail: unknown;
+                    };
                 };
             };
             /** @description Validation Error */
@@ -13089,6 +13550,41 @@ export interface operations {
                     "application/json": components["schemas"]["ReferenceGenomeMember"][];
                 };
             };
+            /** @description No credential, or one that is malformed, invalid or revoked. */
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": {
+                        detail: unknown;
+                    };
+                };
+            };
+            /** @description The caller is authenticated but lacks the kind, role, scope or study access this route needs, or does not own the resource. */
+            403: {
+                headers: {
+                    /** @description Present on a missing-scope 403 when the caller's role grants the scope but the token does not carry it; a token minted with that scope fixes it. */
+                    "X-Qiita-Stale-Token-Scope"?: string;
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": {
+                        detail: unknown;
+                    };
+                };
+            };
+            /** @description The resource, or one the request names, does not exist or is hidden from the caller. */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": {
+                        detail: unknown;
+                    };
+                };
+            };
             /** @description Validation Error */
             422: {
                 headers: {
@@ -13118,6 +13614,52 @@ export interface operations {
                 };
                 content: {
                     "application/json": components["schemas"]["GenomeMapResponse"];
+                };
+            };
+            /** @description No credential, or one that is malformed, invalid or revoked. */
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": {
+                        detail: unknown;
+                    };
+                };
+            };
+            /** @description The caller is authenticated but lacks the kind, role, scope or study access this route needs, or does not own the resource. */
+            403: {
+                headers: {
+                    /** @description Present on a missing-scope 403 when the caller's role grants the scope but the token does not carry it; a token minted with that scope fixes it. */
+                    "X-Qiita-Stale-Token-Scope"?: string;
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": {
+                        detail: unknown;
+                    };
+                };
+            };
+            /** @description The resource, or one the request names, does not exist or is hidden from the caller. */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": {
+                        detail: unknown;
+                    };
+                };
+            };
+            /** @description The request, or a list in it, is larger than this route accepts. */
+            413: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": {
+                        detail: unknown;
+                    };
                 };
             };
             /** @description Validation Error */
@@ -13151,6 +13693,41 @@ export interface operations {
                     "application/json": components["schemas"]["ReferenceGenomeMapTicketResponse"];
                 };
             };
+            /** @description No credential, or one that is malformed, invalid or revoked. */
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": {
+                        detail: unknown;
+                    };
+                };
+            };
+            /** @description The caller is authenticated but lacks the kind, role, scope or study access this route needs, or does not own the resource. */
+            403: {
+                headers: {
+                    /** @description Present on a missing-scope 403 when the caller's role grants the scope but the token does not carry it; a token minted with that scope fixes it. */
+                    "X-Qiita-Stale-Token-Scope"?: string;
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": {
+                        detail: unknown;
+                    };
+                };
+            };
+            /** @description The resource, or one the request names, does not exist or is hidden from the caller. */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": {
+                        detail: unknown;
+                    };
+                };
+            };
             /** @description Validation Error */
             422: {
                 headers: {
@@ -13180,6 +13757,28 @@ export interface operations {
                 };
                 content: {
                     "application/json": components["schemas"]["ReferenceResponse"];
+                };
+            };
+            /** @description No credential, or one that is malformed, invalid or revoked. */
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": {
+                        detail: unknown;
+                    };
+                };
+            };
+            /** @description The resource, or one the request names, does not exist or is hidden from the caller. */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": {
+                        detail: unknown;
+                    };
                 };
             };
             /** @description Validation Error */
@@ -13215,6 +13814,52 @@ export interface operations {
                     "application/json": components["schemas"]["ReferenceDeleteResponse"];
                 };
             };
+            /** @description No credential, or one that is malformed, invalid or revoked. */
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": {
+                        detail: unknown;
+                    };
+                };
+            };
+            /** @description The caller is authenticated but lacks the kind, role, scope or study access this route needs, or does not own the resource. */
+            403: {
+                headers: {
+                    /** @description Present on a missing-scope 403 when the caller's role grants the scope but the token does not carry it; a token minted with that scope fixes it. */
+                    "X-Qiita-Stale-Token-Scope"?: string;
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": {
+                        detail: unknown;
+                    };
+                };
+            };
+            /** @description The resource, or one the request names, does not exist or is hidden from the caller. */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": {
+                        detail: unknown;
+                    };
+                };
+            };
+            /** @description The request conflicts with the stored state; detail says how. */
+            409: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": {
+                        detail: unknown;
+                    };
+                };
+            };
             /** @description Validation Error */
             422: {
                 headers: {
@@ -13222,6 +13867,17 @@ export interface operations {
                 };
                 content: {
                     "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+            /** @description A service this route calls answered with an error. */
+            502: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": {
+                        detail: unknown;
+                    };
                 };
             };
         };
@@ -13248,6 +13904,52 @@ export interface operations {
                 };
                 content: {
                     "application/json": components["schemas"]["ReferenceResponse"];
+                };
+            };
+            /** @description No credential, or one that is malformed, invalid or revoked. */
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": {
+                        detail: unknown;
+                    };
+                };
+            };
+            /** @description The caller is authenticated but lacks the kind, role, scope or study access this route needs, or does not own the resource. */
+            403: {
+                headers: {
+                    /** @description Present on a missing-scope 403 when the caller's role grants the scope but the token does not carry it; a token minted with that scope fixes it. */
+                    "X-Qiita-Stale-Token-Scope"?: string;
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": {
+                        detail: unknown;
+                    };
+                };
+            };
+            /** @description The resource, or one the request names, does not exist or is hidden from the caller. */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": {
+                        detail: unknown;
+                    };
+                };
+            };
+            /** @description The request conflicts with the stored state; detail says how. */
+            409: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": {
+                        detail: unknown;
+                    };
                 };
             };
             /** @description Validation Error */
@@ -13283,13 +13985,74 @@ export interface operations {
                     "application/json": components["schemas"]["ReferenceExclusionMutationResponse"];
                 };
             };
-            /** @description Validation Error */
+            /** @description No credential, or one that is malformed, invalid or revoked. */
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": {
+                        detail: unknown;
+                    };
+                };
+            };
+            /** @description The caller is authenticated but lacks the kind, role, scope or study access this route needs, or does not own the resource. */
+            403: {
+                headers: {
+                    /** @description Present on a missing-scope 403 when the caller's role grants the scope but the token does not carry it; a token minted with that scope fixes it. */
+                    "X-Qiita-Stale-Token-Scope"?: string;
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": {
+                        detail: unknown;
+                    };
+                };
+            };
+            /** @description The resource, or one the request names, does not exist or is hidden from the caller. */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": {
+                        detail: unknown;
+                    };
+                };
+            };
+            /** @description The request failed validation (an HTTPValidationError), or names something this route cannot act on; detail says what. */
             422: {
                 headers: {
                     [name: string]: unknown;
                 };
                 content: {
-                    "application/json": components["schemas"]["HTTPValidationError"];
+                    "application/json": components["schemas"]["HTTPValidationError"] | {
+                        detail: unknown;
+                    };
+                };
+            };
+            /** @description A service this route calls answered with an error. */
+            502: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": {
+                        detail: unknown;
+                    };
+                };
+            };
+            /** @description The service cannot answer now. With a Retry-After header, the identical request can be retried after it; without one, detail says why. */
+            503: {
+                headers: {
+                    /** @description Seconds to wait before retrying the identical request, when it can be. */
+                    "Retry-After"?: string;
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": {
+                        detail: unknown;
+                    };
                 };
             };
         };
@@ -13315,13 +14078,63 @@ export interface operations {
                     "application/json": components["schemas"]["ReferenceExclusionMutationResponse"];
                 };
             };
-            /** @description Validation Error */
+            /** @description No credential, or one that is malformed, invalid or revoked. */
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": {
+                        detail: unknown;
+                    };
+                };
+            };
+            /** @description The caller is authenticated but lacks the kind, role, scope or study access this route needs, or does not own the resource. */
+            403: {
+                headers: {
+                    /** @description Present on a missing-scope 403 when the caller's role grants the scope but the token does not carry it; a token minted with that scope fixes it. */
+                    "X-Qiita-Stale-Token-Scope"?: string;
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": {
+                        detail: unknown;
+                    };
+                };
+            };
+            /** @description The request failed validation (an HTTPValidationError), or names something this route cannot act on; detail says what. */
             422: {
                 headers: {
                     [name: string]: unknown;
                 };
                 content: {
-                    "application/json": components["schemas"]["HTTPValidationError"];
+                    "application/json": components["schemas"]["HTTPValidationError"] | {
+                        detail: unknown;
+                    };
+                };
+            };
+            /** @description A service this route calls answered with an error. */
+            502: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": {
+                        detail: unknown;
+                    };
+                };
+            };
+            /** @description The service cannot answer now. With a Retry-After header, the identical request can be retried after it; without one, detail says why. */
+            503: {
+                headers: {
+                    /** @description Seconds to wait before retrying the identical request, when it can be. */
+                    "Retry-After"?: string;
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": {
+                        detail: unknown;
+                    };
                 };
             };
         };
@@ -13344,6 +14157,54 @@ export interface operations {
                     "application/json": components["schemas"]["ReferenceExclusionSyncResponse"];
                 };
             };
+            /** @description No credential, or one that is malformed, invalid or revoked. */
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": {
+                        detail: unknown;
+                    };
+                };
+            };
+            /** @description The caller is authenticated but lacks the kind, role, scope or study access this route needs, or does not own the resource. */
+            403: {
+                headers: {
+                    /** @description Present on a missing-scope 403 when the caller's role grants the scope but the token does not carry it; a token minted with that scope fixes it. */
+                    "X-Qiita-Stale-Token-Scope"?: string;
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": {
+                        detail: unknown;
+                    };
+                };
+            };
+            /** @description A service this route calls answered with an error. */
+            502: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": {
+                        detail: unknown;
+                    };
+                };
+            };
+            /** @description The service cannot answer now. With a Retry-After header, the identical request can be retried after it; without one, detail says why. */
+            503: {
+                headers: {
+                    /** @description Seconds to wait before retrying the identical request, when it can be. */
+                    "Retry-After"?: string;
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": {
+                        detail: unknown;
+                    };
+                };
+            };
         };
     };
     sync_feature_genome_mirror_api_v1_reference_feature_genome_sync_post: {
@@ -13362,6 +14223,54 @@ export interface operations {
                 };
                 content: {
                     "application/json": components["schemas"]["ReferenceFeatureGenomeSyncResponse"];
+                };
+            };
+            /** @description No credential, or one that is malformed, invalid or revoked. */
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": {
+                        detail: unknown;
+                    };
+                };
+            };
+            /** @description The caller is authenticated but lacks the kind, role, scope or study access this route needs, or does not own the resource. */
+            403: {
+                headers: {
+                    /** @description Present on a missing-scope 403 when the caller's role grants the scope but the token does not carry it; a token minted with that scope fixes it. */
+                    "X-Qiita-Stale-Token-Scope"?: string;
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": {
+                        detail: unknown;
+                    };
+                };
+            };
+            /** @description A service this route calls answered with an error. */
+            502: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": {
+                        detail: unknown;
+                    };
+                };
+            };
+            /** @description The service cannot answer now. With a Retry-After header, the identical request can be retried after it; without one, detail says why. */
+            503: {
+                headers: {
+                    /** @description Seconds to wait before retrying the identical request, when it can be. */
+                    "Retry-After"?: string;
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": {
+                        detail: unknown;
+                    };
                 };
             };
         };
@@ -13386,6 +14295,52 @@ export interface operations {
                     "application/json": components["schemas"]["ReferencePhylogenyEdgeIdMintResponse"];
                 };
             };
+            /** @description No credential, or one that is malformed, invalid or revoked. */
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": {
+                        detail: unknown;
+                    };
+                };
+            };
+            /** @description The caller is authenticated but lacks the kind, role, scope or study access this route needs, or does not own the resource. */
+            403: {
+                headers: {
+                    /** @description Present on a missing-scope 403 when the caller's role grants the scope but the token does not carry it; a token minted with that scope fixes it. */
+                    "X-Qiita-Stale-Token-Scope"?: string;
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": {
+                        detail: unknown;
+                    };
+                };
+            };
+            /** @description The resource, or one the request names, does not exist or is hidden from the caller. */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": {
+                        detail: unknown;
+                    };
+                };
+            };
+            /** @description The request conflicts with the stored state; detail says how. */
+            409: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": {
+                        detail: unknown;
+                    };
+                };
+            };
             /** @description Validation Error */
             422: {
                 headers: {
@@ -13393,6 +14348,17 @@ export interface operations {
                 };
                 content: {
                     "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+            /** @description A service this route calls answered with an error. */
+            502: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": {
+                        detail: unknown;
+                    };
                 };
             };
         };
@@ -13415,6 +14381,41 @@ export interface operations {
                 };
                 content: {
                     "application/json": components["schemas"]["ReferenceExclusionListItem"][];
+                };
+            };
+            /** @description No credential, or one that is malformed, invalid or revoked. */
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": {
+                        detail: unknown;
+                    };
+                };
+            };
+            /** @description The caller is authenticated but lacks the kind, role, scope or study access this route needs, or does not own the resource. */
+            403: {
+                headers: {
+                    /** @description Present on a missing-scope 403 when the caller's role grants the scope but the token does not carry it; a token minted with that scope fixes it. */
+                    "X-Qiita-Stale-Token-Scope"?: string;
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": {
+                        detail: unknown;
+                    };
+                };
+            };
+            /** @description The resource, or one the request names, does not exist or is hidden from the caller. */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": {
+                        detail: unknown;
+                    };
                 };
             };
             /** @description Validation Error */
@@ -13452,13 +14453,61 @@ export interface operations {
                     "application/json": components["schemas"]["DoGetTicketResponse"];
                 };
             };
-            /** @description Validation Error */
+            /** @description No credential, or one that is malformed, invalid or revoked. */
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": {
+                        detail: unknown;
+                    };
+                };
+            };
+            /** @description The caller is authenticated but lacks the kind, role, scope or study access this route needs, or does not own the resource. */
+            403: {
+                headers: {
+                    /** @description Present on a missing-scope 403 when the caller's role grants the scope but the token does not carry it; a token minted with that scope fixes it. */
+                    "X-Qiita-Stale-Token-Scope"?: string;
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": {
+                        detail: unknown;
+                    };
+                };
+            };
+            /** @description The resource, or one the request names, does not exist or is hidden from the caller. */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": {
+                        detail: unknown;
+                    };
+                };
+            };
+            /** @description The request conflicts with the stored state; detail says how. */
+            409: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": {
+                        detail: unknown;
+                    };
+                };
+            };
+            /** @description The request failed validation (an HTTPValidationError), or names something this route cannot act on; detail says what. */
             422: {
                 headers: {
                     [name: string]: unknown;
                 };
                 content: {
-                    "application/json": components["schemas"]["HTTPValidationError"];
+                    "application/json": components["schemas"]["HTTPValidationError"] | {
+                        detail: unknown;
+                    };
                 };
             };
         };
@@ -13483,6 +14532,41 @@ export interface operations {
                 };
                 content: {
                     "application/json": components["schemas"]["HostContigFlag"][];
+                };
+            };
+            /** @description No credential, or one that is malformed, invalid or revoked. */
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": {
+                        detail: unknown;
+                    };
+                };
+            };
+            /** @description The caller is authenticated but lacks the kind, role, scope or study access this route needs, or does not own the resource. */
+            403: {
+                headers: {
+                    /** @description Present on a missing-scope 403 when the caller's role grants the scope but the token does not carry it; a token minted with that scope fixes it. */
+                    "X-Qiita-Stale-Token-Scope"?: string;
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": {
+                        detail: unknown;
+                    };
+                };
+            };
+            /** @description The resource, or one the request names, does not exist or is hidden from the caller. */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": {
+                        detail: unknown;
+                    };
                 };
             };
             /** @description Validation Error */
@@ -13520,13 +14604,61 @@ export interface operations {
                     "application/json": components["schemas"]["HostContigFlagMutationResponse"];
                 };
             };
-            /** @description Validation Error */
+            /** @description No credential, or one that is malformed, invalid or revoked. */
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": {
+                        detail: unknown;
+                    };
+                };
+            };
+            /** @description The caller is authenticated but lacks the kind, role, scope or study access this route needs, or does not own the resource. */
+            403: {
+                headers: {
+                    /** @description Present on a missing-scope 403 when the caller's role grants the scope but the token does not carry it; a token minted with that scope fixes it. */
+                    "X-Qiita-Stale-Token-Scope"?: string;
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": {
+                        detail: unknown;
+                    };
+                };
+            };
+            /** @description The resource, or one the request names, does not exist or is hidden from the caller. */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": {
+                        detail: unknown;
+                    };
+                };
+            };
+            /** @description The request conflicts with the stored state; detail says how. */
+            409: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": {
+                        detail: unknown;
+                    };
+                };
+            };
+            /** @description The request failed validation (an HTTPValidationError), or names something this route cannot act on; detail says what. */
             422: {
                 headers: {
                     [name: string]: unknown;
                 };
                 content: {
-                    "application/json": components["schemas"]["HTTPValidationError"];
+                    "application/json": components["schemas"]["HTTPValidationError"] | {
+                        detail: unknown;
+                    };
                 };
             };
         };
@@ -13555,13 +14687,61 @@ export interface operations {
                     "application/json": components["schemas"]["HostContigFlagMutationResponse"];
                 };
             };
-            /** @description Validation Error */
+            /** @description No credential, or one that is malformed, invalid or revoked. */
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": {
+                        detail: unknown;
+                    };
+                };
+            };
+            /** @description The caller is authenticated but lacks the kind, role, scope or study access this route needs, or does not own the resource. */
+            403: {
+                headers: {
+                    /** @description Present on a missing-scope 403 when the caller's role grants the scope but the token does not carry it; a token minted with that scope fixes it. */
+                    "X-Qiita-Stale-Token-Scope"?: string;
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": {
+                        detail: unknown;
+                    };
+                };
+            };
+            /** @description The resource, or one the request names, does not exist or is hidden from the caller. */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": {
+                        detail: unknown;
+                    };
+                };
+            };
+            /** @description The request conflicts with the stored state; detail says how. */
+            409: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": {
+                        detail: unknown;
+                    };
+                };
+            };
+            /** @description The request failed validation (an HTTPValidationError), or names something this route cannot act on; detail says what. */
             422: {
                 headers: {
                     [name: string]: unknown;
                 };
                 content: {
-                    "application/json": components["schemas"]["HTTPValidationError"];
+                    "application/json": components["schemas"]["HTTPValidationError"] | {
+                        detail: unknown;
+                    };
                 };
             };
         };
@@ -13590,13 +14770,144 @@ export interface operations {
                     "application/json": components["schemas"]["ReferenceDerivation"];
                 };
             };
-            /** @description Validation Error */
+            /** @description No credential, or one that is malformed, invalid or revoked. */
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": {
+                        detail: unknown;
+                    };
+                };
+            };
+            /** @description The caller is authenticated but lacks the kind, role, scope or study access this route needs, or does not own the resource. */
+            403: {
+                headers: {
+                    /** @description Present on a missing-scope 403 when the caller's role grants the scope but the token does not carry it; a token minted with that scope fixes it. */
+                    "X-Qiita-Stale-Token-Scope"?: string;
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": {
+                        detail: unknown;
+                    };
+                };
+            };
+            /** @description The resource, or one the request names, does not exist or is hidden from the caller. */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": {
+                        detail: unknown;
+                    };
+                };
+            };
+            /** @description The request conflicts with the stored state; detail says how. */
+            409: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": {
+                        detail: unknown;
+                    };
+                };
+            };
+            /** @description The request failed validation (an HTTPValidationError), or names something this route cannot act on; detail says what. */
             422: {
                 headers: {
                     [name: string]: unknown;
                 };
                 content: {
-                    "application/json": components["schemas"]["HTTPValidationError"];
+                    "application/json": components["schemas"]["HTTPValidationError"] | {
+                        detail: unknown;
+                    };
+                };
+            };
+        };
+    };
+    derive_genome_subset_reference_api_v1_reference__reference_idx__derive_genome_subset_post: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                reference_idx: number;
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["ReferenceGenomeSubsetDeriveRequest"];
+            };
+        };
+        responses: {
+            /** @description Successful Response */
+            201: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ReferenceDerivation"];
+                };
+            };
+            /** @description No credential, or one that is malformed, invalid or revoked. */
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": {
+                        detail: unknown;
+                    };
+                };
+            };
+            /** @description The caller is authenticated but lacks the kind, role, scope or study access this route needs, or does not own the resource. */
+            403: {
+                headers: {
+                    /** @description Present on a missing-scope 403 when the caller's role grants the scope but the token does not carry it; a token minted with that scope fixes it. */
+                    "X-Qiita-Stale-Token-Scope"?: string;
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": {
+                        detail: unknown;
+                    };
+                };
+            };
+            /** @description The resource, or one the request names, does not exist or is hidden from the caller. */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": {
+                        detail: unknown;
+                    };
+                };
+            };
+            /** @description The request conflicts with the stored state; detail says how. */
+            409: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": {
+                        detail: unknown;
+                    };
+                };
+            };
+            /** @description The request failed validation (an HTTPValidationError), or names something this route cannot act on; detail says what. */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"] | {
+                        detail: unknown;
+                    };
                 };
             };
         };
@@ -13619,6 +14930,41 @@ export interface operations {
                 };
                 content: {
                     "application/json": components["schemas"]["ReferenceDerivation"];
+                };
+            };
+            /** @description No credential, or one that is malformed, invalid or revoked. */
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": {
+                        detail: unknown;
+                    };
+                };
+            };
+            /** @description The caller is authenticated but lacks the kind, role, scope or study access this route needs, or does not own the resource. */
+            403: {
+                headers: {
+                    /** @description Present on a missing-scope 403 when the caller's role grants the scope but the token does not carry it; a token minted with that scope fixes it. */
+                    "X-Qiita-Stale-Token-Scope"?: string;
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": {
+                        detail: unknown;
+                    };
+                };
+            };
+            /** @description The resource, or one the request names, does not exist or is hidden from the caller. */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": {
+                        detail: unknown;
+                    };
                 };
             };
             /** @description Validation Error */
@@ -13650,6 +14996,30 @@ export interface operations {
                 };
                 content: {
                     "application/json": components["schemas"]["HostFilterProfile"][];
+                };
+            };
+            /** @description No credential, or one that is malformed, invalid or revoked. */
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": {
+                        detail: unknown;
+                    };
+                };
+            };
+            /** @description The caller is authenticated but lacks the kind, role, scope or study access this route needs, or does not own the resource. */
+            403: {
+                headers: {
+                    /** @description Present on a missing-scope 403 when the caller's role grants the scope but the token does not carry it; a token minted with that scope fixes it. */
+                    "X-Qiita-Stale-Token-Scope"?: string;
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": {
+                        detail: unknown;
+                    };
                 };
             };
             /** @description Validation Error */
@@ -13687,13 +15057,61 @@ export interface operations {
                     "application/json": components["schemas"]["HostFilterProfileRepointResponse"];
                 };
             };
-            /** @description Validation Error */
+            /** @description No credential, or one that is malformed, invalid or revoked. */
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": {
+                        detail: unknown;
+                    };
+                };
+            };
+            /** @description The caller is authenticated but lacks the kind, role, scope or study access this route needs, or does not own the resource. */
+            403: {
+                headers: {
+                    /** @description Present on a missing-scope 403 when the caller's role grants the scope but the token does not carry it; a token minted with that scope fixes it. */
+                    "X-Qiita-Stale-Token-Scope"?: string;
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": {
+                        detail: unknown;
+                    };
+                };
+            };
+            /** @description The resource, or one the request names, does not exist or is hidden from the caller. */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": {
+                        detail: unknown;
+                    };
+                };
+            };
+            /** @description The request conflicts with the stored state; detail says how. */
+            409: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": {
+                        detail: unknown;
+                    };
+                };
+            };
+            /** @description The request failed validation (an HTTPValidationError), or names something this route cannot act on; detail says what. */
             422: {
                 headers: {
                     [name: string]: unknown;
                 };
                 content: {
-                    "application/json": components["schemas"]["HTTPValidationError"];
+                    "application/json": components["schemas"]["HTTPValidationError"] | {
+                        detail: unknown;
+                    };
                 };
             };
         };
@@ -13716,6 +15134,41 @@ export interface operations {
                 };
                 content: {
                     "application/json": components["schemas"]["HostFilterProfileChange"][];
+                };
+            };
+            /** @description No credential, or one that is malformed, invalid or revoked. */
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": {
+                        detail: unknown;
+                    };
+                };
+            };
+            /** @description The caller is authenticated but lacks the kind, role, scope or study access this route needs, or does not own the resource. */
+            403: {
+                headers: {
+                    /** @description Present on a missing-scope 403 when the caller's role grants the scope but the token does not carry it; a token minted with that scope fixes it. */
+                    "X-Qiita-Stale-Token-Scope"?: string;
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": {
+                        detail: unknown;
+                    };
+                };
+            };
+            /** @description The resource, or one the request names, does not exist or is hidden from the caller. */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": {
+                        detail: unknown;
+                    };
                 };
             };
             /** @description Validation Error */
@@ -13753,13 +15206,74 @@ export interface operations {
                     "application/json": components["schemas"]["BiosampleImportResponse"];
                 };
             };
-            /** @description Validation Error */
+            /** @description No credential, or one that is malformed, invalid or revoked. */
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": {
+                        detail: unknown;
+                    };
+                };
+            };
+            /** @description The caller is authenticated but lacks the kind, role, scope or study access this route needs, or does not own the resource. */
+            403: {
+                headers: {
+                    /** @description Present on a missing-scope 403 when the caller's role grants the scope but the token does not carry it; a token minted with that scope fixes it. */
+                    "X-Qiita-Stale-Token-Scope"?: string;
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": {
+                        detail: unknown;
+                    };
+                };
+            };
+            /** @description The resource, or one the request names, does not exist or is hidden from the caller. */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": {
+                        detail: unknown;
+                    };
+                };
+            };
+            /** @description The request conflicts with the stored state; detail says how. */
+            409: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": {
+                        detail: unknown;
+                    };
+                };
+            };
+            /** @description The request failed validation (an HTTPValidationError), or names something this route cannot act on; detail says what. */
             422: {
                 headers: {
                     [name: string]: unknown;
                 };
                 content: {
-                    "application/json": components["schemas"]["HTTPValidationError"];
+                    "application/json": components["schemas"]["HTTPValidationError"] | {
+                        detail: unknown;
+                    };
+                };
+            };
+            /** @description The service cannot answer now. With a Retry-After header, the identical request can be retried after it; without one, detail says why. */
+            503: {
+                headers: {
+                    /** @description Seconds to wait before retrying the identical request, when it can be. */
+                    "Retry-After"?: string;
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": {
+                        detail: unknown;
+                    };
                 };
             };
         };
@@ -13788,13 +15302,74 @@ export interface operations {
                     "application/json": components["schemas"]["BiosampleBulkImportResponse"];
                 };
             };
-            /** @description Validation Error */
+            /** @description No credential, or one that is malformed, invalid or revoked. */
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": {
+                        detail: unknown;
+                    };
+                };
+            };
+            /** @description The caller is authenticated but lacks the kind, role, scope or study access this route needs, or does not own the resource. */
+            403: {
+                headers: {
+                    /** @description Present on a missing-scope 403 when the caller's role grants the scope but the token does not carry it; a token minted with that scope fixes it. */
+                    "X-Qiita-Stale-Token-Scope"?: string;
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": {
+                        detail: unknown;
+                    };
+                };
+            };
+            /** @description The resource, or one the request names, does not exist or is hidden from the caller. */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": {
+                        detail: unknown;
+                    };
+                };
+            };
+            /** @description The request conflicts with the stored state; detail says how. */
+            409: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": {
+                        detail: unknown;
+                    };
+                };
+            };
+            /** @description The request failed validation (an HTTPValidationError), or names something this route cannot act on; detail says what. */
             422: {
                 headers: {
                     [name: string]: unknown;
                 };
                 content: {
-                    "application/json": components["schemas"]["HTTPValidationError"];
+                    "application/json": components["schemas"]["HTTPValidationError"] | {
+                        detail: unknown;
+                    };
+                };
+            };
+            /** @description The service cannot answer now. With a Retry-After header, the identical request can be retried after it; without one, detail says why. */
+            503: {
+                headers: {
+                    /** @description Seconds to wait before retrying the identical request, when it can be. */
+                    "Retry-After"?: string;
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": {
+                        detail: unknown;
+                    };
                 };
             };
         };
@@ -13817,6 +15392,41 @@ export interface operations {
                 };
                 content: {
                     "application/json": components["schemas"]["BiosampleStudyFieldResponse"][];
+                };
+            };
+            /** @description No credential, or one that is malformed, invalid or revoked. */
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": {
+                        detail: unknown;
+                    };
+                };
+            };
+            /** @description The caller is authenticated but lacks the kind, role, scope or study access this route needs, or does not own the resource. */
+            403: {
+                headers: {
+                    /** @description Present on a missing-scope 403 when the caller's role grants the scope but the token does not carry it; a token minted with that scope fixes it. */
+                    "X-Qiita-Stale-Token-Scope"?: string;
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": {
+                        detail: unknown;
+                    };
+                };
+            };
+            /** @description The resource, or one the request names, does not exist or is hidden from the caller. */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": {
+                        detail: unknown;
+                    };
                 };
             };
             /** @description Validation Error */
@@ -13854,13 +15464,74 @@ export interface operations {
                     "application/json": components["schemas"]["BiosampleStudyFieldResponse"];
                 };
             };
-            /** @description Validation Error */
+            /** @description No credential, or one that is malformed, invalid or revoked. */
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": {
+                        detail: unknown;
+                    };
+                };
+            };
+            /** @description The caller is authenticated but lacks the kind, role, scope or study access this route needs, or does not own the resource. */
+            403: {
+                headers: {
+                    /** @description Present on a missing-scope 403 when the caller's role grants the scope but the token does not carry it; a token minted with that scope fixes it. */
+                    "X-Qiita-Stale-Token-Scope"?: string;
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": {
+                        detail: unknown;
+                    };
+                };
+            };
+            /** @description The resource, or one the request names, does not exist or is hidden from the caller. */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": {
+                        detail: unknown;
+                    };
+                };
+            };
+            /** @description The request conflicts with the stored state; detail says how. */
+            409: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": {
+                        detail: unknown;
+                    };
+                };
+            };
+            /** @description The request failed validation (an HTTPValidationError), or names something this route cannot act on; detail says what. */
             422: {
                 headers: {
                     [name: string]: unknown;
                 };
                 content: {
-                    "application/json": components["schemas"]["HTTPValidationError"];
+                    "application/json": components["schemas"]["HTTPValidationError"] | {
+                        detail: unknown;
+                    };
+                };
+            };
+            /** @description The service cannot answer now. With a Retry-After header, the identical request can be retried after it; without one, detail says why. */
+            503: {
+                headers: {
+                    /** @description Seconds to wait before retrying the identical request, when it can be. */
+                    "Retry-After"?: string;
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": {
+                        detail: unknown;
+                    };
                 };
             };
         };
@@ -13884,6 +15555,41 @@ export interface operations {
                 };
                 content: {
                     "application/json": components["schemas"]["BiosampleStudyFieldResponse"];
+                };
+            };
+            /** @description No credential, or one that is malformed, invalid or revoked. */
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": {
+                        detail: unknown;
+                    };
+                };
+            };
+            /** @description The caller is authenticated but lacks the kind, role, scope or study access this route needs, or does not own the resource. */
+            403: {
+                headers: {
+                    /** @description Present on a missing-scope 403 when the caller's role grants the scope but the token does not carry it; a token minted with that scope fixes it. */
+                    "X-Qiita-Stale-Token-Scope"?: string;
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": {
+                        detail: unknown;
+                    };
+                };
+            };
+            /** @description The resource, or one the request names, does not exist or is hidden from the caller. */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": {
+                        detail: unknown;
+                    };
                 };
             };
             /** @description Validation Error */
@@ -13924,13 +15630,96 @@ export interface operations {
                     "application/json": components["schemas"]["BiosampleStudyFieldResponse"];
                 };
             };
-            /** @description Validation Error */
+            /** @description No credential, or one that is malformed, invalid or revoked. */
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": {
+                        detail: unknown;
+                    };
+                };
+            };
+            /** @description The caller is authenticated but lacks the kind, role, scope or study access this route needs, or does not own the resource. */
+            403: {
+                headers: {
+                    /** @description Present on a missing-scope 403 when the caller's role grants the scope but the token does not carry it; a token minted with that scope fixes it. */
+                    "X-Qiita-Stale-Token-Scope"?: string;
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": {
+                        detail: unknown;
+                    };
+                };
+            };
+            /** @description The resource, or one the request names, does not exist or is hidden from the caller. */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": {
+                        detail: unknown;
+                    };
+                };
+            };
+            /** @description The request conflicts with the stored state; detail says how. */
+            409: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": {
+                        detail: unknown;
+                    };
+                };
+            };
+            /** @description If-Match did not match the resource's current ETag; read it again. */
+            412: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": {
+                        detail: unknown;
+                    };
+                };
+            };
+            /** @description The request failed validation (an HTTPValidationError), or names something this route cannot act on; detail says what. */
             422: {
                 headers: {
                     [name: string]: unknown;
                 };
                 content: {
-                    "application/json": components["schemas"]["HTTPValidationError"];
+                    "application/json": components["schemas"]["HTTPValidationError"] | {
+                        detail: unknown;
+                    };
+                };
+            };
+            /** @description This write requires an If-Match header carrying the resource's ETag. */
+            428: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": {
+                        detail: unknown;
+                    };
+                };
+            };
+            /** @description The service cannot answer now. With a Retry-After header, the identical request can be retried after it; without one, detail says why. */
+            503: {
+                headers: {
+                    /** @description Seconds to wait before retrying the identical request, when it can be. */
+                    "Retry-After"?: string;
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": {
+                        detail: unknown;
+                    };
                 };
             };
         };
@@ -13953,6 +15742,41 @@ export interface operations {
                 };
                 content: {
                     "application/json": components["schemas"]["IdxsListResponse"];
+                };
+            };
+            /** @description No credential, or one that is malformed, invalid or revoked. */
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": {
+                        detail: unknown;
+                    };
+                };
+            };
+            /** @description The caller is authenticated but lacks the kind, role, scope or study access this route needs, or does not own the resource. */
+            403: {
+                headers: {
+                    /** @description Present on a missing-scope 403 when the caller's role grants the scope but the token does not carry it; a token minted with that scope fixes it. */
+                    "X-Qiita-Stale-Token-Scope"?: string;
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": {
+                        detail: unknown;
+                    };
+                };
+            };
+            /** @description The resource, or one the request names, does not exist or is hidden from the caller. */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": {
+                        detail: unknown;
+                    };
                 };
             };
             /** @description Validation Error */
@@ -13990,13 +15814,50 @@ export interface operations {
                     "application/json": components["schemas"]["StudyScopedBiosampleResponse"];
                 };
             };
-            /** @description Validation Error */
+            /** @description No credential, or one that is malformed, invalid or revoked. */
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": {
+                        detail: unknown;
+                    };
+                };
+            };
+            /** @description The caller is authenticated but lacks the kind, role, scope or study access this route needs, or does not own the resource. */
+            403: {
+                headers: {
+                    /** @description Present on a missing-scope 403 when the caller's role grants the scope but the token does not carry it; a token minted with that scope fixes it. */
+                    "X-Qiita-Stale-Token-Scope"?: string;
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": {
+                        detail: unknown;
+                    };
+                };
+            };
+            /** @description The resource, or one the request names, does not exist or is hidden from the caller. */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": {
+                        detail: unknown;
+                    };
+                };
+            };
+            /** @description The request failed validation (an HTTPValidationError), or names something this route cannot act on; detail says what. */
             422: {
                 headers: {
                     [name: string]: unknown;
                 };
                 content: {
-                    "application/json": components["schemas"]["HTTPValidationError"];
+                    "application/json": components["schemas"]["HTTPValidationError"] | {
+                        detail: unknown;
+                    };
                 };
             };
         };
@@ -14023,6 +15884,41 @@ export interface operations {
                 };
                 content: {
                     "application/json": components["schemas"]["NaturalKeyLookupResponse"];
+                };
+            };
+            /** @description No credential, or one that is malformed, invalid or revoked. */
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": {
+                        detail: unknown;
+                    };
+                };
+            };
+            /** @description The caller is authenticated but lacks the kind, role, scope or study access this route needs, or does not own the resource. */
+            403: {
+                headers: {
+                    /** @description Present on a missing-scope 403 when the caller's role grants the scope but the token does not carry it; a token minted with that scope fixes it. */
+                    "X-Qiita-Stale-Token-Scope"?: string;
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": {
+                        detail: unknown;
+                    };
+                };
+            };
+            /** @description The resource, or one the request names, does not exist or is hidden from the caller. */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": {
+                        detail: unknown;
+                    };
                 };
             };
             /** @description Validation Error */
@@ -14057,6 +15953,41 @@ export interface operations {
                     "application/json": components["schemas"]["StudyScopedBiosampleResponse"];
                 };
             };
+            /** @description No credential, or one that is malformed, invalid or revoked. */
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": {
+                        detail: unknown;
+                    };
+                };
+            };
+            /** @description The caller is authenticated but lacks the kind, role, scope or study access this route needs, or does not own the resource. */
+            403: {
+                headers: {
+                    /** @description Present on a missing-scope 403 when the caller's role grants the scope but the token does not carry it; a token minted with that scope fixes it. */
+                    "X-Qiita-Stale-Token-Scope"?: string;
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": {
+                        detail: unknown;
+                    };
+                };
+            };
+            /** @description The resource, or one the request names, does not exist or is hidden from the caller. */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": {
+                        detail: unknown;
+                    };
+                };
+            };
             /** @description Validation Error */
             422: {
                 headers: {
@@ -14089,13 +16020,61 @@ export interface operations {
                     "application/json": components["schemas"]["BiosampleStudyLinkResponse"];
                 };
             };
-            /** @description Validation Error */
+            /** @description No credential, or one that is malformed, invalid or revoked. */
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": {
+                        detail: unknown;
+                    };
+                };
+            };
+            /** @description The caller is authenticated but lacks the kind, role, scope or study access this route needs, or does not own the resource. */
+            403: {
+                headers: {
+                    /** @description Present on a missing-scope 403 when the caller's role grants the scope but the token does not carry it; a token minted with that scope fixes it. */
+                    "X-Qiita-Stale-Token-Scope"?: string;
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": {
+                        detail: unknown;
+                    };
+                };
+            };
+            /** @description The resource, or one the request names, does not exist or is hidden from the caller. */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": {
+                        detail: unknown;
+                    };
+                };
+            };
+            /** @description The request conflicts with the stored state; detail says how. */
+            409: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": {
+                        detail: unknown;
+                    };
+                };
+            };
+            /** @description The request failed validation (an HTTPValidationError), or names something this route cannot act on; detail says what. */
             422: {
                 headers: {
                     [name: string]: unknown;
                 };
                 content: {
-                    "application/json": components["schemas"]["HTTPValidationError"];
+                    "application/json": components["schemas"]["HTTPValidationError"] | {
+                        detail: unknown;
+                    };
                 };
             };
         };
@@ -14124,12 +16103,64 @@ export interface operations {
                     "application/json": components["schemas"]["BiosampleBulkLinkResponse"];
                 };
             };
-            /** @description Values that could not be linked; detail is an AllOrNothingFailure */
+            /** @description No credential, or one that is malformed, invalid or revoked. */
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": {
+                        detail: unknown;
+                    };
+                };
+            };
+            /** @description The caller is authenticated but lacks the kind, role, scope or study access this route needs, or does not own the resource. */
+            403: {
+                headers: {
+                    /** @description Present on a missing-scope 403 when the caller's role grants the scope but the token does not carry it; a token minted with that scope fixes it. */
+                    "X-Qiita-Stale-Token-Scope"?: string;
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": {
+                        detail: unknown;
+                    };
+                };
+            };
+            /** @description The resource, or one the request names, does not exist or is hidden from the caller. */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": {
+                        detail: unknown;
+                    };
+                };
+            };
+            /** @description The request failed validation (an HTTPValidationError), or values could not be linked; detail is an AllOrNothingFailure. */
             422: {
                 headers: {
                     [name: string]: unknown;
                 };
-                content?: never;
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"] | {
+                        detail: unknown;
+                    };
+                };
+            };
+            /** @description The service cannot answer now. With a Retry-After header, the identical request can be retried after it; without one, detail says why. */
+            503: {
+                headers: {
+                    /** @description Seconds to wait before retrying the identical request, when it can be. */
+                    "Retry-After"?: string;
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": {
+                        detail: unknown;
+                    };
+                };
             };
         };
     };
@@ -14157,13 +16188,74 @@ export interface operations {
                     "application/json": components["schemas"]["BiosampleMetadataWriteByUniqueFieldResponse"];
                 };
             };
-            /** @description Validation Error */
+            /** @description No credential, or one that is malformed, invalid or revoked. */
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": {
+                        detail: unknown;
+                    };
+                };
+            };
+            /** @description The caller is authenticated but lacks the kind, role, scope or study access this route needs, or does not own the resource. */
+            403: {
+                headers: {
+                    /** @description Present on a missing-scope 403 when the caller's role grants the scope but the token does not carry it; a token minted with that scope fixes it. */
+                    "X-Qiita-Stale-Token-Scope"?: string;
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": {
+                        detail: unknown;
+                    };
+                };
+            };
+            /** @description The resource, or one the request names, does not exist or is hidden from the caller. */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": {
+                        detail: unknown;
+                    };
+                };
+            };
+            /** @description The request conflicts with the stored state; detail says how. */
+            409: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": {
+                        detail: unknown;
+                    };
+                };
+            };
+            /** @description The request failed validation (an HTTPValidationError), or names something this route cannot act on; detail says what. */
             422: {
                 headers: {
                     [name: string]: unknown;
                 };
                 content: {
-                    "application/json": components["schemas"]["HTTPValidationError"];
+                    "application/json": components["schemas"]["HTTPValidationError"] | {
+                        detail: unknown;
+                    };
+                };
+            };
+            /** @description The service cannot answer now. With a Retry-After header, the identical request can be retried after it; without one, detail says why. */
+            503: {
+                headers: {
+                    /** @description Seconds to wait before retrying the identical request, when it can be. */
+                    "Retry-After"?: string;
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": {
+                        detail: unknown;
+                    };
                 };
             };
         };
@@ -14193,13 +16285,74 @@ export interface operations {
                     "application/json": components["schemas"]["SampleMetadataWriteResponse"];
                 };
             };
-            /** @description Validation Error */
+            /** @description No credential, or one that is malformed, invalid or revoked. */
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": {
+                        detail: unknown;
+                    };
+                };
+            };
+            /** @description The caller is authenticated but lacks the kind, role, scope or study access this route needs, or does not own the resource. */
+            403: {
+                headers: {
+                    /** @description Present on a missing-scope 403 when the caller's role grants the scope but the token does not carry it; a token minted with that scope fixes it. */
+                    "X-Qiita-Stale-Token-Scope"?: string;
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": {
+                        detail: unknown;
+                    };
+                };
+            };
+            /** @description The resource, or one the request names, does not exist or is hidden from the caller. */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": {
+                        detail: unknown;
+                    };
+                };
+            };
+            /** @description The request conflicts with the stored state; detail says how. */
+            409: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": {
+                        detail: unknown;
+                    };
+                };
+            };
+            /** @description The request failed validation (an HTTPValidationError), or names something this route cannot act on; detail says what. */
             422: {
                 headers: {
                     [name: string]: unknown;
                 };
                 content: {
-                    "application/json": components["schemas"]["HTTPValidationError"];
+                    "application/json": components["schemas"]["HTTPValidationError"] | {
+                        detail: unknown;
+                    };
+                };
+            };
+            /** @description The service cannot answer now. With a Retry-After header, the identical request can be retried after it; without one, detail says why. */
+            503: {
+                headers: {
+                    /** @description Seconds to wait before retrying the identical request, when it can be. */
+                    "Retry-After"?: string;
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": {
+                        detail: unknown;
+                    };
                 };
             };
         };
@@ -14224,6 +16377,41 @@ export interface operations {
                 };
                 content: {
                     "application/json": components["schemas"]["SampleFieldExceptionResponse"];
+                };
+            };
+            /** @description No credential, or one that is malformed, invalid or revoked. */
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": {
+                        detail: unknown;
+                    };
+                };
+            };
+            /** @description The caller is authenticated but lacks the kind, role, scope or study access this route needs, or does not own the resource. */
+            403: {
+                headers: {
+                    /** @description Present on a missing-scope 403 when the caller's role grants the scope but the token does not carry it; a token minted with that scope fixes it. */
+                    "X-Qiita-Stale-Token-Scope"?: string;
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": {
+                        detail: unknown;
+                    };
+                };
+            };
+            /** @description The resource, or one the request names, does not exist or is hidden from the caller. */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": {
+                        detail: unknown;
+                    };
                 };
             };
             /** @description Validation Error */
@@ -14265,13 +16453,83 @@ export interface operations {
                     "application/json": components["schemas"]["SampleFieldExceptionResponse"];
                 };
             };
-            /** @description Validation Error */
+            /** @description No credential, or one that is malformed, invalid or revoked. */
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": {
+                        detail: unknown;
+                    };
+                };
+            };
+            /** @description The caller is authenticated but lacks the kind, role, scope or study access this route needs, or does not own the resource. */
+            403: {
+                headers: {
+                    /** @description Present on a missing-scope 403 when the caller's role grants the scope but the token does not carry it; a token minted with that scope fixes it. */
+                    "X-Qiita-Stale-Token-Scope"?: string;
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": {
+                        detail: unknown;
+                    };
+                };
+            };
+            /** @description The resource, or one the request names, does not exist or is hidden from the caller. */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": {
+                        detail: unknown;
+                    };
+                };
+            };
+            /** @description The request conflicts with the stored state; detail says how. */
+            409: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": {
+                        detail: unknown;
+                    };
+                };
+            };
+            /** @description If-Match did not match the resource's current ETag; read it again. */
+            412: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": {
+                        detail: unknown;
+                    };
+                };
+            };
+            /** @description The request failed validation (an HTTPValidationError), or names something this route cannot act on; detail says what. */
             422: {
                 headers: {
                     [name: string]: unknown;
                 };
                 content: {
-                    "application/json": components["schemas"]["HTTPValidationError"];
+                    "application/json": components["schemas"]["HTTPValidationError"] | {
+                        detail: unknown;
+                    };
+                };
+            };
+            /** @description This write requires an If-Match header carrying the resource's ETag. */
+            428: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": {
+                        detail: unknown;
+                    };
                 };
             };
         };
@@ -14298,13 +16556,83 @@ export interface operations {
                 };
                 content?: never;
             };
-            /** @description Validation Error */
+            /** @description No credential, or one that is malformed, invalid or revoked. */
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": {
+                        detail: unknown;
+                    };
+                };
+            };
+            /** @description The caller is authenticated but lacks the kind, role, scope or study access this route needs, or does not own the resource. */
+            403: {
+                headers: {
+                    /** @description Present on a missing-scope 403 when the caller's role grants the scope but the token does not carry it; a token minted with that scope fixes it. */
+                    "X-Qiita-Stale-Token-Scope"?: string;
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": {
+                        detail: unknown;
+                    };
+                };
+            };
+            /** @description The resource, or one the request names, does not exist or is hidden from the caller. */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": {
+                        detail: unknown;
+                    };
+                };
+            };
+            /** @description The request conflicts with the stored state; detail says how. */
+            409: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": {
+                        detail: unknown;
+                    };
+                };
+            };
+            /** @description If-Match did not match the resource's current ETag; read it again. */
+            412: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": {
+                        detail: unknown;
+                    };
+                };
+            };
+            /** @description The request failed validation (an HTTPValidationError), or names something this route cannot act on; detail says what. */
             422: {
                 headers: {
                     [name: string]: unknown;
                 };
                 content: {
-                    "application/json": components["schemas"]["HTTPValidationError"];
+                    "application/json": components["schemas"]["HTTPValidationError"] | {
+                        detail: unknown;
+                    };
+                };
+            };
+            /** @description This write requires an If-Match header carrying the resource's ETag. */
+            428: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": {
+                        detail: unknown;
+                    };
                 };
             };
         };
@@ -14327,6 +16655,41 @@ export interface operations {
                 };
                 content: {
                     "application/json": components["schemas"]["StudyListResponse"];
+                };
+            };
+            /** @description No credential, or one that is malformed, invalid or revoked. */
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": {
+                        detail: unknown;
+                    };
+                };
+            };
+            /** @description The caller is authenticated but lacks the kind, role, scope or study access this route needs, or does not own the resource. */
+            403: {
+                headers: {
+                    /** @description Present on a missing-scope 403 when the caller's role grants the scope but the token does not carry it; a token minted with that scope fixes it. */
+                    "X-Qiita-Stale-Token-Scope"?: string;
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": {
+                        detail: unknown;
+                    };
+                };
+            };
+            /** @description The resource, or one the request names, does not exist or is hidden from the caller. */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": {
+                        detail: unknown;
+                    };
                 };
             };
             /** @description Validation Error */
@@ -14358,6 +16721,41 @@ export interface operations {
                 };
                 content: {
                     "application/json": components["schemas"]["BiosampleResponse"];
+                };
+            };
+            /** @description No credential, or one that is malformed, invalid or revoked. */
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": {
+                        detail: unknown;
+                    };
+                };
+            };
+            /** @description The caller is authenticated but lacks the kind, role, scope or study access this route needs, or does not own the resource. */
+            403: {
+                headers: {
+                    /** @description Present on a missing-scope 403 when the caller's role grants the scope but the token does not carry it; a token minted with that scope fixes it. */
+                    "X-Qiita-Stale-Token-Scope"?: string;
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": {
+                        detail: unknown;
+                    };
+                };
+            };
+            /** @description The resource, or one the request names, does not exist or is hidden from the caller. */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": {
+                        detail: unknown;
+                    };
                 };
             };
             /** @description Validation Error */
@@ -14397,13 +16795,83 @@ export interface operations {
                     "application/json": components["schemas"]["BiosampleResponse"];
                 };
             };
-            /** @description Validation Error */
+            /** @description No credential, or one that is malformed, invalid or revoked. */
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": {
+                        detail: unknown;
+                    };
+                };
+            };
+            /** @description The caller is authenticated but lacks the kind, role, scope or study access this route needs, or does not own the resource. */
+            403: {
+                headers: {
+                    /** @description Present on a missing-scope 403 when the caller's role grants the scope but the token does not carry it; a token minted with that scope fixes it. */
+                    "X-Qiita-Stale-Token-Scope"?: string;
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": {
+                        detail: unknown;
+                    };
+                };
+            };
+            /** @description The resource, or one the request names, does not exist or is hidden from the caller. */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": {
+                        detail: unknown;
+                    };
+                };
+            };
+            /** @description The request conflicts with the stored state; detail says how. */
+            409: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": {
+                        detail: unknown;
+                    };
+                };
+            };
+            /** @description If-Match did not match the resource's current ETag; read it again. */
+            412: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": {
+                        detail: unknown;
+                    };
+                };
+            };
+            /** @description The request failed validation (an HTTPValidationError), or names something this route cannot act on; detail says what. */
             422: {
                 headers: {
                     [name: string]: unknown;
                 };
                 content: {
-                    "application/json": components["schemas"]["HTTPValidationError"];
+                    "application/json": components["schemas"]["HTTPValidationError"] | {
+                        detail: unknown;
+                    };
+                };
+            };
+            /** @description This write requires an If-Match header carrying the resource's ETag. */
+            428: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": {
+                        detail: unknown;
+                    };
                 };
             };
         };
@@ -14430,70 +16898,28 @@ export interface operations {
                     "application/json": components["schemas"]["NaturalKeyLookupResponse"];
                 };
             };
-            /** @description Validation Error */
-            422: {
+            /** @description No credential, or one that is malformed, invalid or revoked. */
+            401: {
                 headers: {
                     [name: string]: unknown;
                 };
                 content: {
-                    "application/json": components["schemas"]["HTTPValidationError"];
+                    "application/json": {
+                        detail: unknown;
+                    };
                 };
             };
-        };
-    };
-    lookup_biosample_by_accession_api_v1_biosample_lookup_by_accession_post: {
-        parameters: {
-            query?: never;
-            header?: never;
-            path?: never;
-            cookie?: never;
-        };
-        requestBody: {
-            content: {
-                "application/json": components["schemas"]["BiosampleLookupByAccessionRequest"];
-            };
-        };
-        responses: {
-            /** @description Successful Response */
-            200: {
+            /** @description The caller is authenticated but lacks the kind, role, scope or study access this route needs, or does not own the resource. */
+            403: {
                 headers: {
+                    /** @description Present on a missing-scope 403 when the caller's role grants the scope but the token does not carry it; a token minted with that scope fixes it. */
+                    "X-Qiita-Stale-Token-Scope"?: string;
                     [name: string]: unknown;
                 };
                 content: {
-                    "application/json": components["schemas"]["NaturalKeyLookupResponse"];
-                };
-            };
-            /** @description Validation Error */
-            422: {
-                headers: {
-                    [name: string]: unknown;
-                };
-                content: {
-                    "application/json": components["schemas"]["HTTPValidationError"];
-                };
-            };
-        };
-    };
-    lookup_biosample_by_matrix_tube_id_api_v1_biosample_lookup_by_matrix_tube_id_post: {
-        parameters: {
-            query?: never;
-            header?: never;
-            path?: never;
-            cookie?: never;
-        };
-        requestBody: {
-            content: {
-                "application/json": components["schemas"]["BiosampleLookupByMatrixTubeIdRequest"];
-            };
-        };
-        responses: {
-            /** @description Successful Response */
-            200: {
-                headers: {
-                    [name: string]: unknown;
-                };
-                content: {
-                    "application/json": components["schemas"]["NaturalKeyLookupResponse"];
+                    "application/json": {
+                        detail: unknown;
+                    };
                 };
             };
             /** @description Validation Error */
@@ -14529,12 +16955,40 @@ export interface operations {
                     "application/json": components["schemas"]["RosterResolveResponse"];
                 };
             };
-            /** @description Rows that did not resolve; detail is an AllOrNothingFailure */
+            /** @description No credential, or one that is malformed, invalid or revoked. */
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": {
+                        detail: unknown;
+                    };
+                };
+            };
+            /** @description The caller is authenticated but lacks the kind, role, scope or study access this route needs, or does not own the resource. */
+            403: {
+                headers: {
+                    /** @description Present on a missing-scope 403 when the caller's role grants the scope but the token does not carry it; a token minted with that scope fixes it. */
+                    "X-Qiita-Stale-Token-Scope"?: string;
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": {
+                        detail: unknown;
+                    };
+                };
+            };
+            /** @description The request failed validation (an HTTPValidationError), or rows did not resolve; detail is an AllOrNothingFailure. */
             422: {
                 headers: {
                     [name: string]: unknown;
                 };
-                content?: never;
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"] | {
+                        detail: unknown;
+                    };
+                };
             };
         };
     };
@@ -14560,12 +17014,64 @@ export interface operations {
                     "application/json": components["schemas"]["PreflightPresubmitResponse"];
                 };
             };
-            /** @description The preflight cannot be presubmitted */
+            /** @description No credential, or one that is malformed, invalid or revoked. */
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": {
+                        detail: unknown;
+                    };
+                };
+            };
+            /** @description The caller is authenticated but lacks the kind, role, scope or study access this route needs, or does not own the resource. */
+            403: {
+                headers: {
+                    /** @description Present on a missing-scope 403 when the caller's role grants the scope but the token does not carry it; a token minted with that scope fixes it. */
+                    "X-Qiita-Stale-Token-Scope"?: string;
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": {
+                        detail: unknown;
+                    };
+                };
+            };
+            /** @description The request conflicts with the stored state; detail says how. */
+            409: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": {
+                        detail: unknown;
+                    };
+                };
+            };
+            /** @description The request failed validation (an HTTPValidationError), or the preflight cannot be presubmitted; detail is an AllOrNothingFailure or a message. */
             422: {
                 headers: {
                     [name: string]: unknown;
                 };
-                content?: never;
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"] | {
+                        detail: unknown;
+                    };
+                };
+            };
+            /** @description The service cannot answer now. With a Retry-After header, the identical request can be retried after it; without one, detail says why. */
+            503: {
+                headers: {
+                    /** @description Seconds to wait before retrying the identical request, when it can be. */
+                    "Retry-After"?: string;
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": {
+                        detail: unknown;
+                    };
+                };
             };
         };
     };
@@ -14585,6 +17091,94 @@ export interface operations {
                 };
                 content: {
                     "application/json": components["schemas"]["BiosampleGlobalFieldResponse"][];
+                };
+            };
+            /** @description No credential, or one that is malformed, invalid or revoked. */
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": {
+                        detail: unknown;
+                    };
+                };
+            };
+            /** @description The caller is authenticated but lacks the kind, role, scope or study access this route needs, or does not own the resource. */
+            403: {
+                headers: {
+                    /** @description Present on a missing-scope 403 when the caller's role grants the scope but the token does not carry it; a token minted with that scope fixes it. */
+                    "X-Qiita-Stale-Token-Scope"?: string;
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": {
+                        detail: unknown;
+                    };
+                };
+            };
+        };
+    };
+    list_biosample_global_field_terms_api_v1_biosample_global_field__internal_name__term_get: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                internal_name: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["TerminologyTermResponse"][];
+                };
+            };
+            /** @description No credential, or one that is malformed, invalid or revoked. */
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": {
+                        detail: unknown;
+                    };
+                };
+            };
+            /** @description The resource, or one the request names, does not exist or is hidden from the caller. */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": {
+                        detail: unknown;
+                    };
+                };
+            };
+            /** @description The field's terms cannot be listed; detail is {detail, reason}, reason one of too_many_terms */
+            409: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": {
+                        detail: unknown;
+                    };
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
                 };
             };
         };
@@ -14611,13 +17205,50 @@ export interface operations {
                     "application/json": components["schemas"]["SequencingRunCreateResponse"];
                 };
             };
-            /** @description Validation Error */
+            /** @description No credential, or one that is malformed, invalid or revoked. */
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": {
+                        detail: unknown;
+                    };
+                };
+            };
+            /** @description The caller is authenticated but lacks the kind, role, scope or study access this route needs, or does not own the resource. */
+            403: {
+                headers: {
+                    /** @description Present on a missing-scope 403 when the caller's role grants the scope but the token does not carry it; a token minted with that scope fixes it. */
+                    "X-Qiita-Stale-Token-Scope"?: string;
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": {
+                        detail: unknown;
+                    };
+                };
+            };
+            /** @description The request conflicts with the stored state; detail says how. */
+            409: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": {
+                        detail: unknown;
+                    };
+                };
+            };
+            /** @description The request failed validation (an HTTPValidationError), or names something this route cannot act on; detail says what. */
             422: {
                 headers: {
                     [name: string]: unknown;
                 };
                 content: {
-                    "application/json": components["schemas"]["HTTPValidationError"];
+                    "application/json": components["schemas"]["HTTPValidationError"] | {
+                        detail: unknown;
+                    };
                 };
             };
         };
@@ -14640,6 +17271,41 @@ export interface operations {
                 };
                 content: {
                     "application/json": components["schemas"]["SequencingRunResponse"];
+                };
+            };
+            /** @description No credential, or one that is malformed, invalid or revoked. */
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": {
+                        detail: unknown;
+                    };
+                };
+            };
+            /** @description The caller is authenticated but lacks the kind, role, scope or study access this route needs, or does not own the resource. */
+            403: {
+                headers: {
+                    /** @description Present on a missing-scope 403 when the caller's role grants the scope but the token does not carry it; a token minted with that scope fixes it. */
+                    "X-Qiita-Stale-Token-Scope"?: string;
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": {
+                        detail: unknown;
+                    };
+                };
+            };
+            /** @description The resource, or one the request names, does not exist or is hidden from the caller. */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": {
+                        detail: unknown;
+                    };
                 };
             };
             /** @description Validation Error */
@@ -14671,6 +17337,41 @@ export interface operations {
                 };
                 content: {
                     "application/json": components["schemas"]["SequencedPoolListResponse"];
+                };
+            };
+            /** @description No credential, or one that is malformed, invalid or revoked. */
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": {
+                        detail: unknown;
+                    };
+                };
+            };
+            /** @description The caller is authenticated but lacks the kind, role, scope or study access this route needs, or does not own the resource. */
+            403: {
+                headers: {
+                    /** @description Present on a missing-scope 403 when the caller's role grants the scope but the token does not carry it; a token minted with that scope fixes it. */
+                    "X-Qiita-Stale-Token-Scope"?: string;
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": {
+                        detail: unknown;
+                    };
+                };
+            };
+            /** @description The resource, or one the request names, does not exist or is hidden from the caller. */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": {
+                        detail: unknown;
+                    };
                 };
             };
             /** @description Validation Error */
@@ -14708,13 +17409,61 @@ export interface operations {
                     "application/json": components["schemas"]["SequencedPoolCreateResponse"];
                 };
             };
-            /** @description Validation Error */
+            /** @description No credential, or one that is malformed, invalid or revoked. */
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": {
+                        detail: unknown;
+                    };
+                };
+            };
+            /** @description The caller is authenticated but lacks the kind, role, scope or study access this route needs, or does not own the resource. */
+            403: {
+                headers: {
+                    /** @description Present on a missing-scope 403 when the caller's role grants the scope but the token does not carry it; a token minted with that scope fixes it. */
+                    "X-Qiita-Stale-Token-Scope"?: string;
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": {
+                        detail: unknown;
+                    };
+                };
+            };
+            /** @description The resource, or one the request names, does not exist or is hidden from the caller. */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": {
+                        detail: unknown;
+                    };
+                };
+            };
+            /** @description The request conflicts with the stored state; detail says how. */
+            409: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": {
+                        detail: unknown;
+                    };
+                };
+            };
+            /** @description The request failed validation (an HTTPValidationError), or names something this route cannot act on; detail says what. */
             422: {
                 headers: {
                     [name: string]: unknown;
                 };
                 content: {
-                    "application/json": components["schemas"]["HTTPValidationError"];
+                    "application/json": components["schemas"]["HTTPValidationError"] | {
+                        detail: unknown;
+                    };
                 };
             };
         };
@@ -14740,13 +17489,50 @@ export interface operations {
                     "application/json": components["schemas"]["SequencedPoolPreflightResponse"];
                 };
             };
-            /** @description Validation Error */
+            /** @description No credential, or one that is malformed, invalid or revoked. */
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": {
+                        detail: unknown;
+                    };
+                };
+            };
+            /** @description The caller is authenticated but lacks the kind, role, scope or study access this route needs, or does not own the resource. */
+            403: {
+                headers: {
+                    /** @description Present on a missing-scope 403 when the caller's role grants the scope but the token does not carry it; a token minted with that scope fixes it. */
+                    "X-Qiita-Stale-Token-Scope"?: string;
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": {
+                        detail: unknown;
+                    };
+                };
+            };
+            /** @description The resource, or one the request names, does not exist or is hidden from the caller. */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": {
+                        detail: unknown;
+                    };
+                };
+            };
+            /** @description The request failed validation (an HTTPValidationError), or names something this route cannot act on; detail says what. */
             422: {
                 headers: {
                     [name: string]: unknown;
                 };
                 content: {
-                    "application/json": components["schemas"]["HTTPValidationError"];
+                    "application/json": components["schemas"]["HTTPValidationError"] | {
+                        detail: unknown;
+                    };
                 };
             };
         };
@@ -14776,13 +17562,61 @@ export interface operations {
                     "application/json": components["schemas"]["SequencedPoolPreflightUpdateLaneResponse"];
                 };
             };
-            /** @description Validation Error */
+            /** @description No credential, or one that is malformed, invalid or revoked. */
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": {
+                        detail: unknown;
+                    };
+                };
+            };
+            /** @description The caller is authenticated but lacks the kind, role, scope or study access this route needs, or does not own the resource. */
+            403: {
+                headers: {
+                    /** @description Present on a missing-scope 403 when the caller's role grants the scope but the token does not carry it; a token minted with that scope fixes it. */
+                    "X-Qiita-Stale-Token-Scope"?: string;
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": {
+                        detail: unknown;
+                    };
+                };
+            };
+            /** @description The resource, or one the request names, does not exist or is hidden from the caller. */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": {
+                        detail: unknown;
+                    };
+                };
+            };
+            /** @description The request conflicts with the stored state; detail says how. */
+            409: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": {
+                        detail: unknown;
+                    };
+                };
+            };
+            /** @description The request failed validation (an HTTPValidationError), or names something this route cannot act on; detail says what. */
             422: {
                 headers: {
                     [name: string]: unknown;
                 };
                 content: {
-                    "application/json": components["schemas"]["HTTPValidationError"];
+                    "application/json": components["schemas"]["HTTPValidationError"] | {
+                        detail: unknown;
+                    };
                 };
             };
         };
@@ -14808,13 +17642,50 @@ export interface operations {
                     "application/json": components["schemas"]["SequencedPoolResponse"];
                 };
             };
-            /** @description Validation Error */
+            /** @description No credential, or one that is malformed, invalid or revoked. */
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": {
+                        detail: unknown;
+                    };
+                };
+            };
+            /** @description The caller is authenticated but lacks the kind, role, scope or study access this route needs, or does not own the resource. */
+            403: {
+                headers: {
+                    /** @description Present on a missing-scope 403 when the caller's role grants the scope but the token does not carry it; a token minted with that scope fixes it. */
+                    "X-Qiita-Stale-Token-Scope"?: string;
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": {
+                        detail: unknown;
+                    };
+                };
+            };
+            /** @description The resource, or one the request names, does not exist or is hidden from the caller. */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": {
+                        detail: unknown;
+                    };
+                };
+            };
+            /** @description The request failed validation (an HTTPValidationError), or names something this route cannot act on; detail says what. */
             422: {
                 headers: {
                     [name: string]: unknown;
                 };
                 content: {
-                    "application/json": components["schemas"]["HTTPValidationError"];
+                    "application/json": components["schemas"]["HTTPValidationError"] | {
+                        detail: unknown;
+                    };
                 };
             };
         };
@@ -14842,13 +17713,72 @@ export interface operations {
                     "application/json": components["schemas"]["SequencedPoolDeleteResponse"];
                 };
             };
-            /** @description Validation Error */
+            /** @description No credential, or one that is malformed, invalid or revoked. */
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": {
+                        detail: unknown;
+                    };
+                };
+            };
+            /** @description The caller is authenticated but lacks the kind, role, scope or study access this route needs, or does not own the resource. */
+            403: {
+                headers: {
+                    /** @description Present on a missing-scope 403 when the caller's role grants the scope but the token does not carry it; a token minted with that scope fixes it. */
+                    "X-Qiita-Stale-Token-Scope"?: string;
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": {
+                        detail: unknown;
+                    };
+                };
+            };
+            /** @description The resource, or one the request names, does not exist or is hidden from the caller. */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": {
+                        detail: unknown;
+                    };
+                };
+            };
+            /** @description The request conflicts with the stored state; detail says how. */
+            409: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": {
+                        detail: unknown;
+                    };
+                };
+            };
+            /** @description The request failed validation (an HTTPValidationError), or names something this route cannot act on; detail says what. */
             422: {
                 headers: {
                     [name: string]: unknown;
                 };
                 content: {
-                    "application/json": components["schemas"]["HTTPValidationError"];
+                    "application/json": components["schemas"]["HTTPValidationError"] | {
+                        detail: unknown;
+                    };
+                };
+            };
+            /** @description A service this route calls answered with an error. */
+            502: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": {
+                        detail: unknown;
+                    };
                 };
             };
         };
@@ -14874,13 +17804,50 @@ export interface operations {
                     "application/json": components["schemas"]["PoolQCReport"];
                 };
             };
-            /** @description Validation Error */
+            /** @description No credential, or one that is malformed, invalid or revoked. */
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": {
+                        detail: unknown;
+                    };
+                };
+            };
+            /** @description The caller is authenticated but lacks the kind, role, scope or study access this route needs, or does not own the resource. */
+            403: {
+                headers: {
+                    /** @description Present on a missing-scope 403 when the caller's role grants the scope but the token does not carry it; a token minted with that scope fixes it. */
+                    "X-Qiita-Stale-Token-Scope"?: string;
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": {
+                        detail: unknown;
+                    };
+                };
+            };
+            /** @description The resource, or one the request names, does not exist or is hidden from the caller. */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": {
+                        detail: unknown;
+                    };
+                };
+            };
+            /** @description The request failed validation (an HTTPValidationError), or names something this route cannot act on; detail says what. */
             422: {
                 headers: {
                     [name: string]: unknown;
                 };
                 content: {
-                    "application/json": components["schemas"]["HTTPValidationError"];
+                    "application/json": components["schemas"]["HTTPValidationError"] | {
+                        detail: unknown;
+                    };
                 };
             };
         };
@@ -14906,13 +17873,50 @@ export interface operations {
                     "application/json": components["schemas"]["PoolAlignmentList"];
                 };
             };
-            /** @description Validation Error */
+            /** @description No credential, or one that is malformed, invalid or revoked. */
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": {
+                        detail: unknown;
+                    };
+                };
+            };
+            /** @description The caller is authenticated but lacks the kind, role, scope or study access this route needs, or does not own the resource. */
+            403: {
+                headers: {
+                    /** @description Present on a missing-scope 403 when the caller's role grants the scope but the token does not carry it; a token minted with that scope fixes it. */
+                    "X-Qiita-Stale-Token-Scope"?: string;
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": {
+                        detail: unknown;
+                    };
+                };
+            };
+            /** @description The resource, or one the request names, does not exist or is hidden from the caller. */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": {
+                        detail: unknown;
+                    };
+                };
+            };
+            /** @description The request failed validation (an HTTPValidationError), or names something this route cannot act on; detail says what. */
             422: {
                 headers: {
                     [name: string]: unknown;
                 };
                 content: {
-                    "application/json": components["schemas"]["HTTPValidationError"];
+                    "application/json": components["schemas"]["HTTPValidationError"] | {
+                        detail: unknown;
+                    };
                 };
             };
         };
@@ -14946,13 +17950,61 @@ export interface operations {
                     "application/json": components["schemas"]["PoolAlignmentCohort"];
                 };
             };
-            /** @description Validation Error */
+            /** @description No credential, or one that is malformed, invalid or revoked. */
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": {
+                        detail: unknown;
+                    };
+                };
+            };
+            /** @description The caller is authenticated but lacks the kind, role, scope or study access this route needs, or does not own the resource. */
+            403: {
+                headers: {
+                    /** @description Present on a missing-scope 403 when the caller's role grants the scope but the token does not carry it; a token minted with that scope fixes it. */
+                    "X-Qiita-Stale-Token-Scope"?: string;
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": {
+                        detail: unknown;
+                    };
+                };
+            };
+            /** @description The resource, or one the request names, does not exist or is hidden from the caller. */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": {
+                        detail: unknown;
+                    };
+                };
+            };
+            /** @description The request conflicts with the stored state; detail says how. */
+            409: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": {
+                        detail: unknown;
+                    };
+                };
+            };
+            /** @description The request failed validation (an HTTPValidationError), or names something this route cannot act on; detail says what. */
             422: {
                 headers: {
                     [name: string]: unknown;
                 };
                 content: {
-                    "application/json": components["schemas"]["HTTPValidationError"];
+                    "application/json": components["schemas"]["HTTPValidationError"] | {
+                        detail: unknown;
+                    };
                 };
             };
         };
@@ -14981,13 +18033,50 @@ export interface operations {
                     "application/json": components["schemas"]["PoolCompletionStatus"];
                 };
             };
-            /** @description Validation Error */
+            /** @description No credential, or one that is malformed, invalid or revoked. */
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": {
+                        detail: unknown;
+                    };
+                };
+            };
+            /** @description The caller is authenticated but lacks the kind, role, scope or study access this route needs, or does not own the resource. */
+            403: {
+                headers: {
+                    /** @description Present on a missing-scope 403 when the caller's role grants the scope but the token does not carry it; a token minted with that scope fixes it. */
+                    "X-Qiita-Stale-Token-Scope"?: string;
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": {
+                        detail: unknown;
+                    };
+                };
+            };
+            /** @description The resource, or one the request names, does not exist or is hidden from the caller. */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": {
+                        detail: unknown;
+                    };
+                };
+            };
+            /** @description The request failed validation (an HTTPValidationError), or names something this route cannot act on; detail says what. */
             422: {
                 headers: {
                     [name: string]: unknown;
                 };
                 content: {
-                    "application/json": components["schemas"]["HTTPValidationError"];
+                    "application/json": components["schemas"]["HTTPValidationError"] | {
+                        detail: unknown;
+                    };
                 };
             };
         };
@@ -15013,13 +18102,50 @@ export interface operations {
                     "application/json": components["schemas"]["PoolExceptionsResponse"];
                 };
             };
-            /** @description Validation Error */
+            /** @description No credential, or one that is malformed, invalid or revoked. */
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": {
+                        detail: unknown;
+                    };
+                };
+            };
+            /** @description The caller is authenticated but lacks the kind, role, scope or study access this route needs, or does not own the resource. */
+            403: {
+                headers: {
+                    /** @description Present on a missing-scope 403 when the caller's role grants the scope but the token does not carry it; a token minted with that scope fixes it. */
+                    "X-Qiita-Stale-Token-Scope"?: string;
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": {
+                        detail: unknown;
+                    };
+                };
+            };
+            /** @description The resource, or one the request names, does not exist or is hidden from the caller. */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": {
+                        detail: unknown;
+                    };
+                };
+            };
+            /** @description The request failed validation (an HTTPValidationError), or names something this route cannot act on; detail says what. */
             422: {
                 headers: {
                     [name: string]: unknown;
                 };
                 content: {
-                    "application/json": components["schemas"]["HTTPValidationError"];
+                    "application/json": components["schemas"]["HTTPValidationError"] | {
+                        detail: unknown;
+                    };
                 };
             };
         };
@@ -15045,13 +18171,50 @@ export interface operations {
                     "application/json": components["schemas"]["PoolWorkTicketSummary"];
                 };
             };
-            /** @description Validation Error */
+            /** @description No credential, or one that is malformed, invalid or revoked. */
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": {
+                        detail: unknown;
+                    };
+                };
+            };
+            /** @description The caller is authenticated but lacks the kind, role, scope or study access this route needs, or does not own the resource. */
+            403: {
+                headers: {
+                    /** @description Present on a missing-scope 403 when the caller's role grants the scope but the token does not carry it; a token minted with that scope fixes it. */
+                    "X-Qiita-Stale-Token-Scope"?: string;
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": {
+                        detail: unknown;
+                    };
+                };
+            };
+            /** @description The resource, or one the request names, does not exist or is hidden from the caller. */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": {
+                        detail: unknown;
+                    };
+                };
+            };
+            /** @description The request failed validation (an HTTPValidationError), or names something this route cannot act on; detail says what. */
             422: {
                 headers: {
                     [name: string]: unknown;
                 };
                 content: {
-                    "application/json": components["schemas"]["HTTPValidationError"];
+                    "application/json": components["schemas"]["HTTPValidationError"] | {
+                        detail: unknown;
+                    };
                 };
             };
         };
@@ -15081,13 +18244,85 @@ export interface operations {
                     "application/json": components["schemas"]["BlockMaskPlanResponse"];
                 };
             };
-            /** @description Validation Error */
+            /** @description No credential, or one that is malformed, invalid or revoked. */
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": {
+                        detail: unknown;
+                    };
+                };
+            };
+            /** @description The caller is authenticated but lacks the kind, role, scope or study access this route needs, or does not own the resource. */
+            403: {
+                headers: {
+                    /** @description Present on a missing-scope 403 when the caller's role grants the scope but the token does not carry it; a token minted with that scope fixes it. */
+                    "X-Qiita-Stale-Token-Scope"?: string;
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": {
+                        detail: unknown;
+                    };
+                };
+            };
+            /** @description The resource, or one the request names, does not exist or is hidden from the caller. */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": {
+                        detail: unknown;
+                    };
+                };
+            };
+            /** @description The request conflicts with the stored state; detail says how. */
+            409: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": {
+                        detail: unknown;
+                    };
+                };
+            };
+            /** @description The action or workflow version the request runs exists but is deprecated. */
+            410: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": {
+                        detail: unknown;
+                    };
+                };
+            };
+            /** @description The request failed validation (an HTTPValidationError), or names something this route cannot act on; detail says what. */
             422: {
                 headers: {
                     [name: string]: unknown;
                 };
                 content: {
-                    "application/json": components["schemas"]["HTTPValidationError"];
+                    "application/json": components["schemas"]["HTTPValidationError"] | {
+                        detail: unknown;
+                    };
+                };
+            };
+            /** @description The service cannot answer now. With a Retry-After header, the identical request can be retried after it; without one, detail says why. */
+            503: {
+                headers: {
+                    /** @description Seconds to wait before retrying the identical request, when it can be. */
+                    "Retry-After"?: string;
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": {
+                        detail: unknown;
+                    };
                 };
             };
         };
@@ -15117,13 +18352,85 @@ export interface operations {
                     "application/json": components["schemas"]["AlignPlanResponse"];
                 };
             };
-            /** @description Validation Error */
+            /** @description No credential, or one that is malformed, invalid or revoked. */
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": {
+                        detail: unknown;
+                    };
+                };
+            };
+            /** @description The caller is authenticated but lacks the kind, role, scope or study access this route needs, or does not own the resource. */
+            403: {
+                headers: {
+                    /** @description Present on a missing-scope 403 when the caller's role grants the scope but the token does not carry it; a token minted with that scope fixes it. */
+                    "X-Qiita-Stale-Token-Scope"?: string;
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": {
+                        detail: unknown;
+                    };
+                };
+            };
+            /** @description The resource, or one the request names, does not exist or is hidden from the caller. */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": {
+                        detail: unknown;
+                    };
+                };
+            };
+            /** @description The request conflicts with the stored state; detail says how. */
+            409: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": {
+                        detail: unknown;
+                    };
+                };
+            };
+            /** @description The action or workflow version the request runs exists but is deprecated. */
+            410: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": {
+                        detail: unknown;
+                    };
+                };
+            };
+            /** @description The request failed validation (an HTTPValidationError), or names something this route cannot act on; detail says what. */
             422: {
                 headers: {
                     [name: string]: unknown;
                 };
                 content: {
-                    "application/json": components["schemas"]["HTTPValidationError"];
+                    "application/json": components["schemas"]["HTTPValidationError"] | {
+                        detail: unknown;
+                    };
+                };
+            };
+            /** @description The service cannot answer now. With a Retry-After header, the identical request can be retried after it; without one, detail says why. */
+            503: {
+                headers: {
+                    /** @description Seconds to wait before retrying the identical request, when it can be. */
+                    "Retry-After"?: string;
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": {
+                        detail: unknown;
+                    };
                 };
             };
         };
@@ -15148,6 +18455,30 @@ export interface operations {
                 };
                 content: {
                     "application/json": components["schemas"]["NaturalKeyLookupResponse"];
+                };
+            };
+            /** @description No credential, or one that is malformed, invalid or revoked. */
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": {
+                        detail: unknown;
+                    };
+                };
+            };
+            /** @description The caller is authenticated but lacks the kind, role, scope or study access this route needs, or does not own the resource. */
+            403: {
+                headers: {
+                    /** @description Present on a missing-scope 403 when the caller's role grants the scope but the token does not carry it; a token minted with that scope fixes it. */
+                    "X-Qiita-Stale-Token-Scope"?: string;
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": {
+                        detail: unknown;
+                    };
                 };
             };
             /** @description Validation Error */
@@ -15186,13 +18517,74 @@ export interface operations {
                     "application/json": components["schemas"]["SequencedSampleCreateResponse"];
                 };
             };
-            /** @description Validation Error */
+            /** @description No credential, or one that is malformed, invalid or revoked. */
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": {
+                        detail: unknown;
+                    };
+                };
+            };
+            /** @description The caller is authenticated but lacks the kind, role, scope or study access this route needs, or does not own the resource. */
+            403: {
+                headers: {
+                    /** @description Present on a missing-scope 403 when the caller's role grants the scope but the token does not carry it; a token minted with that scope fixes it. */
+                    "X-Qiita-Stale-Token-Scope"?: string;
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": {
+                        detail: unknown;
+                    };
+                };
+            };
+            /** @description The resource, or one the request names, does not exist or is hidden from the caller. */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": {
+                        detail: unknown;
+                    };
+                };
+            };
+            /** @description The request conflicts with the stored state; detail says how. */
+            409: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": {
+                        detail: unknown;
+                    };
+                };
+            };
+            /** @description The request failed validation (an HTTPValidationError), or names something this route cannot act on; detail says what. */
             422: {
                 headers: {
                     [name: string]: unknown;
                 };
                 content: {
-                    "application/json": components["schemas"]["HTTPValidationError"];
+                    "application/json": components["schemas"]["HTTPValidationError"] | {
+                        detail: unknown;
+                    };
+                };
+            };
+            /** @description The service cannot answer now. With a Retry-After header, the identical request can be retried after it; without one, detail says why. */
+            503: {
+                headers: {
+                    /** @description Seconds to wait before retrying the identical request, when it can be. */
+                    "Retry-After"?: string;
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": {
+                        detail: unknown;
+                    };
                 };
             };
         };
@@ -15215,6 +18607,41 @@ export interface operations {
                 };
                 content: {
                     "application/json": components["schemas"]["IdxsListResponse"];
+                };
+            };
+            /** @description No credential, or one that is malformed, invalid or revoked. */
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": {
+                        detail: unknown;
+                    };
+                };
+            };
+            /** @description The caller is authenticated but lacks the kind, role, scope or study access this route needs, or does not own the resource. */
+            403: {
+                headers: {
+                    /** @description Present on a missing-scope 403 when the caller's role grants the scope but the token does not carry it; a token minted with that scope fixes it. */
+                    "X-Qiita-Stale-Token-Scope"?: string;
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": {
+                        detail: unknown;
+                    };
+                };
+            };
+            /** @description The resource, or one the request names, does not exist or is hidden from the caller. */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": {
+                        detail: unknown;
+                    };
                 };
             };
             /** @description Validation Error */
@@ -15249,13 +18676,50 @@ export interface operations {
                     "application/json": components["schemas"]["SequencedSampleListResponse"];
                 };
             };
-            /** @description Validation Error */
+            /** @description No credential, or one that is malformed, invalid or revoked. */
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": {
+                        detail: unknown;
+                    };
+                };
+            };
+            /** @description The caller is authenticated but lacks the kind, role, scope or study access this route needs, or does not own the resource. */
+            403: {
+                headers: {
+                    /** @description Present on a missing-scope 403 when the caller's role grants the scope but the token does not carry it; a token minted with that scope fixes it. */
+                    "X-Qiita-Stale-Token-Scope"?: string;
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": {
+                        detail: unknown;
+                    };
+                };
+            };
+            /** @description The resource, or one the request names, does not exist or is hidden from the caller. */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": {
+                        detail: unknown;
+                    };
+                };
+            };
+            /** @description The request failed validation (an HTTPValidationError), or names something this route cannot act on; detail says what. */
             422: {
                 headers: {
                     [name: string]: unknown;
                 };
                 content: {
-                    "application/json": components["schemas"]["HTTPValidationError"];
+                    "application/json": components["schemas"]["HTTPValidationError"] | {
+                        detail: unknown;
+                    };
                 };
             };
         };
@@ -15278,6 +18742,41 @@ export interface operations {
                 };
                 content: {
                     "application/json": components["schemas"]["SequencedSampleListResponse"];
+                };
+            };
+            /** @description No credential, or one that is malformed, invalid or revoked. */
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": {
+                        detail: unknown;
+                    };
+                };
+            };
+            /** @description The caller is authenticated but lacks the kind, role, scope or study access this route needs, or does not own the resource. */
+            403: {
+                headers: {
+                    /** @description Present on a missing-scope 403 when the caller's role grants the scope but the token does not carry it; a token minted with that scope fixes it. */
+                    "X-Qiita-Stale-Token-Scope"?: string;
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": {
+                        detail: unknown;
+                    };
+                };
+            };
+            /** @description The resource, or one the request names, does not exist or is hidden from the caller. */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": {
+                        detail: unknown;
+                    };
                 };
             };
             /** @description Validation Error */
@@ -15311,6 +18810,41 @@ export interface operations {
                     "application/json": components["schemas"]["IdxsListResponse"];
                 };
             };
+            /** @description No credential, or one that is malformed, invalid or revoked. */
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": {
+                        detail: unknown;
+                    };
+                };
+            };
+            /** @description The caller is authenticated but lacks the kind, role, scope or study access this route needs, or does not own the resource. */
+            403: {
+                headers: {
+                    /** @description Present on a missing-scope 403 when the caller's role grants the scope but the token does not carry it; a token minted with that scope fixes it. */
+                    "X-Qiita-Stale-Token-Scope"?: string;
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": {
+                        detail: unknown;
+                    };
+                };
+            };
+            /** @description The resource, or one the request names, does not exist or is hidden from the caller. */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": {
+                        detail: unknown;
+                    };
+                };
+            };
             /** @description Validation Error */
             422: {
                 headers: {
@@ -15340,6 +18874,41 @@ export interface operations {
                 };
                 content: {
                     "application/json": components["schemas"]["StudySequencedPoolListResponse"];
+                };
+            };
+            /** @description No credential, or one that is malformed, invalid or revoked. */
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": {
+                        detail: unknown;
+                    };
+                };
+            };
+            /** @description The caller is authenticated but lacks the kind, role, scope or study access this route needs, or does not own the resource. */
+            403: {
+                headers: {
+                    /** @description Present on a missing-scope 403 when the caller's role grants the scope but the token does not carry it; a token minted with that scope fixes it. */
+                    "X-Qiita-Stale-Token-Scope"?: string;
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": {
+                        detail: unknown;
+                    };
+                };
+            };
+            /** @description The resource, or one the request names, does not exist or is hidden from the caller. */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": {
+                        detail: unknown;
+                    };
                 };
             };
             /** @description Validation Error */
@@ -15372,6 +18941,41 @@ export interface operations {
                 };
                 content: {
                     "application/json": components["schemas"]["StudyScopedSequencedSampleResponse"];
+                };
+            };
+            /** @description No credential, or one that is malformed, invalid or revoked. */
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": {
+                        detail: unknown;
+                    };
+                };
+            };
+            /** @description The caller is authenticated but lacks the kind, role, scope or study access this route needs, or does not own the resource. */
+            403: {
+                headers: {
+                    /** @description Present on a missing-scope 403 when the caller's role grants the scope but the token does not carry it; a token minted with that scope fixes it. */
+                    "X-Qiita-Stale-Token-Scope"?: string;
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": {
+                        detail: unknown;
+                    };
+                };
+            };
+            /** @description The resource, or one the request names, does not exist or is hidden from the caller. */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": {
+                        detail: unknown;
+                    };
                 };
             };
             /** @description Validation Error */
@@ -15410,13 +19014,74 @@ export interface operations {
                     "application/json": components["schemas"]["SampleMetadataWriteResponse"];
                 };
             };
-            /** @description Validation Error */
+            /** @description No credential, or one that is malformed, invalid or revoked. */
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": {
+                        detail: unknown;
+                    };
+                };
+            };
+            /** @description The caller is authenticated but lacks the kind, role, scope or study access this route needs, or does not own the resource. */
+            403: {
+                headers: {
+                    /** @description Present on a missing-scope 403 when the caller's role grants the scope but the token does not carry it; a token minted with that scope fixes it. */
+                    "X-Qiita-Stale-Token-Scope"?: string;
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": {
+                        detail: unknown;
+                    };
+                };
+            };
+            /** @description The resource, or one the request names, does not exist or is hidden from the caller. */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": {
+                        detail: unknown;
+                    };
+                };
+            };
+            /** @description The request conflicts with the stored state; detail says how. */
+            409: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": {
+                        detail: unknown;
+                    };
+                };
+            };
+            /** @description The request failed validation (an HTTPValidationError), or names something this route cannot act on; detail says what. */
             422: {
                 headers: {
                     [name: string]: unknown;
                 };
                 content: {
-                    "application/json": components["schemas"]["HTTPValidationError"];
+                    "application/json": components["schemas"]["HTTPValidationError"] | {
+                        detail: unknown;
+                    };
+                };
+            };
+            /** @description The service cannot answer now. With a Retry-After header, the identical request can be retried after it; without one, detail says why. */
+            503: {
+                headers: {
+                    /** @description Seconds to wait before retrying the identical request, when it can be. */
+                    "Retry-After"?: string;
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": {
+                        detail: unknown;
+                    };
                 };
             };
         };
@@ -15441,6 +19106,41 @@ export interface operations {
                 };
                 content: {
                     "application/json": components["schemas"]["SampleFieldExceptionResponse"];
+                };
+            };
+            /** @description No credential, or one that is malformed, invalid or revoked. */
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": {
+                        detail: unknown;
+                    };
+                };
+            };
+            /** @description The caller is authenticated but lacks the kind, role, scope or study access this route needs, or does not own the resource. */
+            403: {
+                headers: {
+                    /** @description Present on a missing-scope 403 when the caller's role grants the scope but the token does not carry it; a token minted with that scope fixes it. */
+                    "X-Qiita-Stale-Token-Scope"?: string;
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": {
+                        detail: unknown;
+                    };
+                };
+            };
+            /** @description The resource, or one the request names, does not exist or is hidden from the caller. */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": {
+                        detail: unknown;
+                    };
                 };
             };
             /** @description Validation Error */
@@ -15482,13 +19182,83 @@ export interface operations {
                     "application/json": components["schemas"]["SampleFieldExceptionResponse"];
                 };
             };
-            /** @description Validation Error */
+            /** @description No credential, or one that is malformed, invalid or revoked. */
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": {
+                        detail: unknown;
+                    };
+                };
+            };
+            /** @description The caller is authenticated but lacks the kind, role, scope or study access this route needs, or does not own the resource. */
+            403: {
+                headers: {
+                    /** @description Present on a missing-scope 403 when the caller's role grants the scope but the token does not carry it; a token minted with that scope fixes it. */
+                    "X-Qiita-Stale-Token-Scope"?: string;
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": {
+                        detail: unknown;
+                    };
+                };
+            };
+            /** @description The resource, or one the request names, does not exist or is hidden from the caller. */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": {
+                        detail: unknown;
+                    };
+                };
+            };
+            /** @description The request conflicts with the stored state; detail says how. */
+            409: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": {
+                        detail: unknown;
+                    };
+                };
+            };
+            /** @description If-Match did not match the resource's current ETag; read it again. */
+            412: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": {
+                        detail: unknown;
+                    };
+                };
+            };
+            /** @description The request failed validation (an HTTPValidationError), or names something this route cannot act on; detail says what. */
             422: {
                 headers: {
                     [name: string]: unknown;
                 };
                 content: {
-                    "application/json": components["schemas"]["HTTPValidationError"];
+                    "application/json": components["schemas"]["HTTPValidationError"] | {
+                        detail: unknown;
+                    };
+                };
+            };
+            /** @description This write requires an If-Match header carrying the resource's ETag. */
+            428: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": {
+                        detail: unknown;
+                    };
                 };
             };
         };
@@ -15515,13 +19285,83 @@ export interface operations {
                 };
                 content?: never;
             };
-            /** @description Validation Error */
+            /** @description No credential, or one that is malformed, invalid or revoked. */
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": {
+                        detail: unknown;
+                    };
+                };
+            };
+            /** @description The caller is authenticated but lacks the kind, role, scope or study access this route needs, or does not own the resource. */
+            403: {
+                headers: {
+                    /** @description Present on a missing-scope 403 when the caller's role grants the scope but the token does not carry it; a token minted with that scope fixes it. */
+                    "X-Qiita-Stale-Token-Scope"?: string;
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": {
+                        detail: unknown;
+                    };
+                };
+            };
+            /** @description The resource, or one the request names, does not exist or is hidden from the caller. */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": {
+                        detail: unknown;
+                    };
+                };
+            };
+            /** @description The request conflicts with the stored state; detail says how. */
+            409: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": {
+                        detail: unknown;
+                    };
+                };
+            };
+            /** @description If-Match did not match the resource's current ETag; read it again. */
+            412: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": {
+                        detail: unknown;
+                    };
+                };
+            };
+            /** @description The request failed validation (an HTTPValidationError), or names something this route cannot act on; detail says what. */
             422: {
                 headers: {
                     [name: string]: unknown;
                 };
                 content: {
-                    "application/json": components["schemas"]["HTTPValidationError"];
+                    "application/json": components["schemas"]["HTTPValidationError"] | {
+                        detail: unknown;
+                    };
+                };
+            };
+            /** @description This write requires an If-Match header carrying the resource's ETag. */
+            428: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": {
+                        detail: unknown;
+                    };
                 };
             };
         };
@@ -15544,6 +19384,41 @@ export interface operations {
                 };
                 content: {
                     "application/json": components["schemas"]["SequencedSampleResponse"];
+                };
+            };
+            /** @description No credential, or one that is malformed, invalid or revoked. */
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": {
+                        detail: unknown;
+                    };
+                };
+            };
+            /** @description The caller is authenticated but lacks the kind, role, scope or study access this route needs, or does not own the resource. */
+            403: {
+                headers: {
+                    /** @description Present on a missing-scope 403 when the caller's role grants the scope but the token does not carry it; a token minted with that scope fixes it. */
+                    "X-Qiita-Stale-Token-Scope"?: string;
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": {
+                        detail: unknown;
+                    };
+                };
+            };
+            /** @description The resource, or one the request names, does not exist or is hidden from the caller. */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": {
+                        detail: unknown;
+                    };
                 };
             };
             /** @description Validation Error */
@@ -15583,6 +19458,63 @@ export interface operations {
                     "application/json": components["schemas"]["SequencedSampleResponse"];
                 };
             };
+            /** @description No credential, or one that is malformed, invalid or revoked. */
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": {
+                        detail: unknown;
+                    };
+                };
+            };
+            /** @description The caller is authenticated but lacks the kind, role, scope or study access this route needs, or does not own the resource. */
+            403: {
+                headers: {
+                    /** @description Present on a missing-scope 403 when the caller's role grants the scope but the token does not carry it; a token minted with that scope fixes it. */
+                    "X-Qiita-Stale-Token-Scope"?: string;
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": {
+                        detail: unknown;
+                    };
+                };
+            };
+            /** @description The resource, or one the request names, does not exist or is hidden from the caller. */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": {
+                        detail: unknown;
+                    };
+                };
+            };
+            /** @description The request conflicts with the stored state; detail says how. */
+            409: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": {
+                        detail: unknown;
+                    };
+                };
+            };
+            /** @description If-Match did not match the resource's current ETag; read it again. */
+            412: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": {
+                        detail: unknown;
+                    };
+                };
+            };
             /** @description Validation Error */
             422: {
                 headers: {
@@ -15590,6 +19522,30 @@ export interface operations {
                 };
                 content: {
                     "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+            /** @description This write requires an If-Match header carrying the resource's ETag. */
+            428: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": {
+                        detail: unknown;
+                    };
+                };
+            };
+            /** @description The service cannot answer now. With a Retry-After header, the identical request can be retried after it; without one, detail says why. */
+            503: {
+                headers: {
+                    /** @description Seconds to wait before retrying the identical request, when it can be. */
+                    "Retry-After"?: string;
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": {
+                        detail: unknown;
+                    };
                 };
             };
         };
@@ -15614,6 +19570,63 @@ export interface operations {
                 };
                 content: {
                     "application/json": components["schemas"]["SequenceRange"];
+                };
+            };
+            /** @description The request is malformed in a way validation does not catch; detail says how. */
+            400: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": {
+                        detail: unknown;
+                    };
+                };
+            };
+            /** @description No credential, or one that is malformed, invalid or revoked. */
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": {
+                        detail: unknown;
+                    };
+                };
+            };
+            /** @description The caller is authenticated but lacks the kind, role, scope or study access this route needs, or does not own the resource. */
+            403: {
+                headers: {
+                    /** @description Present on a missing-scope 403 when the caller's role grants the scope but the token does not carry it; a token minted with that scope fixes it. */
+                    "X-Qiita-Stale-Token-Scope"?: string;
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": {
+                        detail: unknown;
+                    };
+                };
+            };
+            /** @description The resource, or one the request names, does not exist or is hidden from the caller. */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": {
+                        detail: unknown;
+                    };
+                };
+            };
+            /** @description The request conflicts with the stored state; detail says how. */
+            409: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": {
+                        detail: unknown;
+                    };
                 };
             };
             /** @description Validation Error */
@@ -15647,6 +19660,41 @@ export interface operations {
                     "application/json": components["schemas"]["SequenceRange"];
                 };
             };
+            /** @description No credential, or one that is malformed, invalid or revoked. */
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": {
+                        detail: unknown;
+                    };
+                };
+            };
+            /** @description The caller is authenticated but lacks the kind, role, scope or study access this route needs, or does not own the resource. */
+            403: {
+                headers: {
+                    /** @description Present on a missing-scope 403 when the caller's role grants the scope but the token does not carry it; a token minted with that scope fixes it. */
+                    "X-Qiita-Stale-Token-Scope"?: string;
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": {
+                        detail: unknown;
+                    };
+                };
+            };
+            /** @description The resource, or one the request names, does not exist or is hidden from the caller. */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": {
+                        detail: unknown;
+                    };
+                };
+            };
             /** @description Validation Error */
             422: {
                 headers: {
@@ -15676,6 +19724,41 @@ export interface operations {
                 };
                 content: {
                     "application/json": components["schemas"]["PrepSampleQcCheckResponse"];
+                };
+            };
+            /** @description No credential, or one that is malformed, invalid or revoked. */
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": {
+                        detail: unknown;
+                    };
+                };
+            };
+            /** @description The caller is authenticated but lacks the kind, role, scope or study access this route needs, or does not own the resource. */
+            403: {
+                headers: {
+                    /** @description Present on a missing-scope 403 when the caller's role grants the scope but the token does not carry it; a token minted with that scope fixes it. */
+                    "X-Qiita-Stale-Token-Scope"?: string;
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": {
+                        detail: unknown;
+                    };
+                };
+            };
+            /** @description The resource, or one the request names, does not exist or is hidden from the caller. */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": {
+                        detail: unknown;
+                    };
                 };
             };
             /** @description Validation Error */
@@ -15714,6 +19797,30 @@ export interface operations {
                     "application/json": components["schemas"]["MaskDefinitionListResponse"];
                 };
             };
+            /** @description No credential, or one that is malformed, invalid or revoked. */
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": {
+                        detail: unknown;
+                    };
+                };
+            };
+            /** @description The caller is authenticated but lacks the kind, role, scope or study access this route needs, or does not own the resource. */
+            403: {
+                headers: {
+                    /** @description Present on a missing-scope 403 when the caller's role grants the scope but the token does not carry it; a token minted with that scope fixes it. */
+                    "X-Qiita-Stale-Token-Scope"?: string;
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": {
+                        detail: unknown;
+                    };
+                };
+            };
             /** @description Validation Error */
             422: {
                 headers: {
@@ -15747,6 +19854,52 @@ export interface operations {
                     "application/json": components["schemas"]["MaskDefinition"];
                 };
             };
+            /** @description The request is malformed in a way validation does not catch; detail says how. */
+            400: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": {
+                        detail: unknown;
+                    };
+                };
+            };
+            /** @description No credential, or one that is malformed, invalid or revoked. */
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": {
+                        detail: unknown;
+                    };
+                };
+            };
+            /** @description The caller is authenticated but lacks the kind, role, scope or study access this route needs, or does not own the resource. */
+            403: {
+                headers: {
+                    /** @description Present on a missing-scope 403 when the caller's role grants the scope but the token does not carry it; a token minted with that scope fixes it. */
+                    "X-Qiita-Stale-Token-Scope"?: string;
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": {
+                        detail: unknown;
+                    };
+                };
+            };
+            /** @description The request conflicts with the stored state; detail says how. */
+            409: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": {
+                        detail: unknown;
+                    };
+                };
+            };
             /** @description Validation Error */
             422: {
                 headers: {
@@ -15776,6 +19929,41 @@ export interface operations {
                 };
                 content: {
                     "application/json": components["schemas"]["MaskDefinition"];
+                };
+            };
+            /** @description No credential, or one that is malformed, invalid or revoked. */
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": {
+                        detail: unknown;
+                    };
+                };
+            };
+            /** @description The caller is authenticated but lacks the kind, role, scope or study access this route needs, or does not own the resource. */
+            403: {
+                headers: {
+                    /** @description Present on a missing-scope 403 when the caller's role grants the scope but the token does not carry it; a token minted with that scope fixes it. */
+                    "X-Qiita-Stale-Token-Scope"?: string;
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": {
+                        detail: unknown;
+                    };
+                };
+            };
+            /** @description The resource, or one the request names, does not exist or is hidden from the caller. */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": {
+                        detail: unknown;
+                    };
                 };
             };
             /** @description Validation Error */
@@ -15810,6 +19998,41 @@ export interface operations {
                 };
                 content: {
                     "application/json": components["schemas"]["MaskPrepSampleListResponse"];
+                };
+            };
+            /** @description No credential, or one that is malformed, invalid or revoked. */
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": {
+                        detail: unknown;
+                    };
+                };
+            };
+            /** @description The caller is authenticated but lacks the kind, role, scope or study access this route needs, or does not own the resource. */
+            403: {
+                headers: {
+                    /** @description Present on a missing-scope 403 when the caller's role grants the scope but the token does not carry it; a token minted with that scope fixes it. */
+                    "X-Qiita-Stale-Token-Scope"?: string;
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": {
+                        detail: unknown;
+                    };
+                };
+            };
+            /** @description The resource, or one the request names, does not exist or is hidden from the caller. */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": {
+                        detail: unknown;
+                    };
                 };
             };
             /** @description Validation Error */
@@ -15854,13 +20077,72 @@ export interface operations {
                     "application/json": components["schemas"]["SyndnaReadCountResponse"];
                 };
             };
-            /** @description Validation Error */
+            /** @description No credential, or one that is malformed, invalid or revoked. */
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": {
+                        detail: unknown;
+                    };
+                };
+            };
+            /** @description The caller is authenticated but lacks the kind, role, scope or study access this route needs, or does not own the resource. */
+            403: {
+                headers: {
+                    /** @description Present on a missing-scope 403 when the caller's role grants the scope but the token does not carry it; a token minted with that scope fixes it. */
+                    "X-Qiita-Stale-Token-Scope"?: string;
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": {
+                        detail: unknown;
+                    };
+                };
+            };
+            /** @description The resource, or one the request names, does not exist or is hidden from the caller. */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": {
+                        detail: unknown;
+                    };
+                };
+            };
+            /** @description The request conflicts with the stored state; detail says how. */
+            409: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": {
+                        detail: unknown;
+                    };
+                };
+            };
+            /** @description The request, or a list in it, is larger than this route accepts. */
+            413: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": {
+                        detail: unknown;
+                    };
+                };
+            };
+            /** @description The request failed validation (an HTTPValidationError), or names something this route cannot act on; detail says what. */
             422: {
                 headers: {
                     [name: string]: unknown;
                 };
                 content: {
-                    "application/json": components["schemas"]["HTTPValidationError"];
+                    "application/json": components["schemas"]["HTTPValidationError"] | {
+                        detail: unknown;
+                    };
                 };
             };
         };
@@ -15889,13 +20171,61 @@ export interface operations {
                     "application/json": components["schemas"]["MaskDefinition"];
                 };
             };
-            /** @description Validation Error */
+            /** @description No credential, or one that is malformed, invalid or revoked. */
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": {
+                        detail: unknown;
+                    };
+                };
+            };
+            /** @description The caller is authenticated but lacks the kind, role, scope or study access this route needs, or does not own the resource. */
+            403: {
+                headers: {
+                    /** @description Present on a missing-scope 403 when the caller's role grants the scope but the token does not carry it; a token minted with that scope fixes it. */
+                    "X-Qiita-Stale-Token-Scope"?: string;
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": {
+                        detail: unknown;
+                    };
+                };
+            };
+            /** @description The resource, or one the request names, does not exist or is hidden from the caller. */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": {
+                        detail: unknown;
+                    };
+                };
+            };
+            /** @description The request conflicts with the stored state; detail says how. */
+            409: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": {
+                        detail: unknown;
+                    };
+                };
+            };
+            /** @description The request failed validation (an HTTPValidationError), or names something this route cannot act on; detail says what. */
             422: {
                 headers: {
                     [name: string]: unknown;
                 };
                 content: {
-                    "application/json": components["schemas"]["HTTPValidationError"];
+                    "application/json": components["schemas"]["HTTPValidationError"] | {
+                        detail: unknown;
+                    };
                 };
             };
         };
@@ -15924,13 +20254,61 @@ export interface operations {
                     "application/json": components["schemas"]["MaskDefinition"];
                 };
             };
-            /** @description Validation Error */
+            /** @description No credential, or one that is malformed, invalid or revoked. */
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": {
+                        detail: unknown;
+                    };
+                };
+            };
+            /** @description The caller is authenticated but lacks the kind, role, scope or study access this route needs, or does not own the resource. */
+            403: {
+                headers: {
+                    /** @description Present on a missing-scope 403 when the caller's role grants the scope but the token does not carry it; a token minted with that scope fixes it. */
+                    "X-Qiita-Stale-Token-Scope"?: string;
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": {
+                        detail: unknown;
+                    };
+                };
+            };
+            /** @description The resource, or one the request names, does not exist or is hidden from the caller. */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": {
+                        detail: unknown;
+                    };
+                };
+            };
+            /** @description The request conflicts with the stored state; detail says how. */
+            409: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": {
+                        detail: unknown;
+                    };
+                };
+            };
+            /** @description The request failed validation (an HTTPValidationError), or names something this route cannot act on; detail says what. */
             422: {
                 headers: {
                     [name: string]: unknown;
                 };
                 content: {
-                    "application/json": components["schemas"]["HTTPValidationError"];
+                    "application/json": components["schemas"]["HTTPValidationError"] | {
+                        detail: unknown;
+                    };
                 };
             };
         };
@@ -15957,6 +20335,41 @@ export interface operations {
                 };
                 content: {
                     "application/json": components["schemas"]["MaskSampleStatusUpdateResponse"];
+                };
+            };
+            /** @description No credential, or one that is malformed, invalid or revoked. */
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": {
+                        detail: unknown;
+                    };
+                };
+            };
+            /** @description The caller is authenticated but lacks the kind, role, scope or study access this route needs, or does not own the resource. */
+            403: {
+                headers: {
+                    /** @description Present on a missing-scope 403 when the caller's role grants the scope but the token does not carry it; a token minted with that scope fixes it. */
+                    "X-Qiita-Stale-Token-Scope"?: string;
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": {
+                        detail: unknown;
+                    };
+                };
+            };
+            /** @description The resource, or one the request names, does not exist or is hidden from the caller. */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": {
+                        detail: unknown;
+                    };
                 };
             };
             /** @description Validation Error */
@@ -15992,13 +20405,50 @@ export interface operations {
                     "application/json": components["schemas"]["DoGetTicketResponse"];
                 };
             };
-            /** @description Validation Error */
+            /** @description No credential, or one that is malformed, invalid or revoked. */
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": {
+                        detail: unknown;
+                    };
+                };
+            };
+            /** @description The caller is authenticated but lacks the kind, role, scope or study access this route needs, or does not own the resource. */
+            403: {
+                headers: {
+                    /** @description Present on a missing-scope 403 when the caller's role grants the scope but the token does not carry it; a token minted with that scope fixes it. */
+                    "X-Qiita-Stale-Token-Scope"?: string;
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": {
+                        detail: unknown;
+                    };
+                };
+            };
+            /** @description The request conflicts with the stored state; detail says how. */
+            409: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": {
+                        detail: unknown;
+                    };
+                };
+            };
+            /** @description The request failed validation (an HTTPValidationError), or names something this route cannot act on; detail says what. */
             422: {
                 headers: {
                     [name: string]: unknown;
                 };
                 content: {
-                    "application/json": components["schemas"]["HTTPValidationError"];
+                    "application/json": components["schemas"]["HTTPValidationError"] | {
+                        detail: unknown;
+                    };
                 };
             };
         };
@@ -16025,13 +20475,50 @@ export interface operations {
                     "application/json": components["schemas"]["DoGetTicketResponse"];
                 };
             };
-            /** @description Validation Error */
+            /** @description No credential, or one that is malformed, invalid or revoked. */
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": {
+                        detail: unknown;
+                    };
+                };
+            };
+            /** @description The caller is authenticated but lacks the kind, role, scope or study access this route needs, or does not own the resource. */
+            403: {
+                headers: {
+                    /** @description Present on a missing-scope 403 when the caller's role grants the scope but the token does not carry it; a token minted with that scope fixes it. */
+                    "X-Qiita-Stale-Token-Scope"?: string;
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": {
+                        detail: unknown;
+                    };
+                };
+            };
+            /** @description The resource, or one the request names, does not exist or is hidden from the caller. */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": {
+                        detail: unknown;
+                    };
+                };
+            };
+            /** @description The request failed validation (an HTTPValidationError), or names something this route cannot act on; detail says what. */
             422: {
                 headers: {
                     [name: string]: unknown;
                 };
                 content: {
-                    "application/json": components["schemas"]["HTTPValidationError"];
+                    "application/json": components["schemas"]["HTTPValidationError"] | {
+                        detail: unknown;
+                    };
                 };
             };
         };
@@ -16060,13 +20547,61 @@ export interface operations {
                     "application/json": components["schemas"]["AlignmentDefinition"];
                 };
             };
-            /** @description Validation Error */
+            /** @description No credential, or one that is malformed, invalid or revoked. */
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": {
+                        detail: unknown;
+                    };
+                };
+            };
+            /** @description The caller is authenticated but lacks the kind, role, scope or study access this route needs, or does not own the resource. */
+            403: {
+                headers: {
+                    /** @description Present on a missing-scope 403 when the caller's role grants the scope but the token does not carry it; a token minted with that scope fixes it. */
+                    "X-Qiita-Stale-Token-Scope"?: string;
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": {
+                        detail: unknown;
+                    };
+                };
+            };
+            /** @description The resource, or one the request names, does not exist or is hidden from the caller. */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": {
+                        detail: unknown;
+                    };
+                };
+            };
+            /** @description The request conflicts with the stored state; detail says how. */
+            409: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": {
+                        detail: unknown;
+                    };
+                };
+            };
+            /** @description The request failed validation (an HTTPValidationError), or names something this route cannot act on; detail says what. */
             422: {
                 headers: {
                     [name: string]: unknown;
                 };
                 content: {
-                    "application/json": components["schemas"]["HTTPValidationError"];
+                    "application/json": components["schemas"]["HTTPValidationError"] | {
+                        detail: unknown;
+                    };
                 };
             };
         };
@@ -16093,6 +20628,41 @@ export interface operations {
                 };
                 content: {
                     "application/json": components["schemas"]["AlignmentSampleStatusUpdateResponse"];
+                };
+            };
+            /** @description No credential, or one that is malformed, invalid or revoked. */
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": {
+                        detail: unknown;
+                    };
+                };
+            };
+            /** @description The caller is authenticated but lacks the kind, role, scope or study access this route needs, or does not own the resource. */
+            403: {
+                headers: {
+                    /** @description Present on a missing-scope 403 when the caller's role grants the scope but the token does not carry it; a token minted with that scope fixes it. */
+                    "X-Qiita-Stale-Token-Scope"?: string;
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": {
+                        detail: unknown;
+                    };
+                };
+            };
+            /** @description The resource, or one the request names, does not exist or is hidden from the caller. */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": {
+                        detail: unknown;
+                    };
                 };
             };
             /** @description Validation Error */
@@ -16130,6 +20700,52 @@ export interface operations {
                     "application/json": components["schemas"]["AlignmentPlanAbandonResponse"];
                 };
             };
+            /** @description No credential, or one that is malformed, invalid or revoked. */
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": {
+                        detail: unknown;
+                    };
+                };
+            };
+            /** @description The caller is authenticated but lacks the kind, role, scope or study access this route needs, or does not own the resource. */
+            403: {
+                headers: {
+                    /** @description Present on a missing-scope 403 when the caller's role grants the scope but the token does not carry it; a token minted with that scope fixes it. */
+                    "X-Qiita-Stale-Token-Scope"?: string;
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": {
+                        detail: unknown;
+                    };
+                };
+            };
+            /** @description The resource, or one the request names, does not exist or is hidden from the caller. */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": {
+                        detail: unknown;
+                    };
+                };
+            };
+            /** @description The request conflicts with the stored state; detail says how. */
+            409: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": {
+                        detail: unknown;
+                    };
+                };
+            };
             /** @description Validation Error */
             422: {
                 headers: {
@@ -16137,6 +20753,17 @@ export interface operations {
                 };
                 content: {
                     "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+            /** @description A service this route calls answered with an error. */
+            502: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": {
+                        detail: unknown;
+                    };
                 };
             };
         };
@@ -16165,13 +20792,85 @@ export interface operations {
                     "application/json": components["schemas"]["AlignmentRerunBlockResponse"];
                 };
             };
-            /** @description Validation Error */
+            /** @description No credential, or one that is malformed, invalid or revoked. */
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": {
+                        detail: unknown;
+                    };
+                };
+            };
+            /** @description The caller is authenticated but lacks the kind, role, scope or study access this route needs, or does not own the resource. */
+            403: {
+                headers: {
+                    /** @description Present on a missing-scope 403 when the caller's role grants the scope but the token does not carry it; a token minted with that scope fixes it. */
+                    "X-Qiita-Stale-Token-Scope"?: string;
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": {
+                        detail: unknown;
+                    };
+                };
+            };
+            /** @description The resource, or one the request names, does not exist or is hidden from the caller. */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": {
+                        detail: unknown;
+                    };
+                };
+            };
+            /** @description The request conflicts with the stored state; detail says how. */
+            409: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": {
+                        detail: unknown;
+                    };
+                };
+            };
+            /** @description The action or workflow version the request runs exists but is deprecated. */
+            410: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": {
+                        detail: unknown;
+                    };
+                };
+            };
+            /** @description The request failed validation (an HTTPValidationError), or names something this route cannot act on; detail says what. */
             422: {
                 headers: {
                     [name: string]: unknown;
                 };
                 content: {
-                    "application/json": components["schemas"]["HTTPValidationError"];
+                    "application/json": components["schemas"]["HTTPValidationError"] | {
+                        detail: unknown;
+                    };
+                };
+            };
+            /** @description The service cannot answer now. With a Retry-After header, the identical request can be retried after it; without one, detail says why. */
+            503: {
+                headers: {
+                    /** @description Seconds to wait before retrying the identical request, when it can be. */
+                    "Retry-After"?: string;
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": {
+                        detail: unknown;
+                    };
                 };
             };
         };
@@ -16200,6 +20899,52 @@ export interface operations {
                     "application/json": components["schemas"]["AlignmentPurgeSampleRowsResponse"];
                 };
             };
+            /** @description No credential, or one that is malformed, invalid or revoked. */
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": {
+                        detail: unknown;
+                    };
+                };
+            };
+            /** @description The caller is authenticated but lacks the kind, role, scope or study access this route needs, or does not own the resource. */
+            403: {
+                headers: {
+                    /** @description Present on a missing-scope 403 when the caller's role grants the scope but the token does not carry it; a token minted with that scope fixes it. */
+                    "X-Qiita-Stale-Token-Scope"?: string;
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": {
+                        detail: unknown;
+                    };
+                };
+            };
+            /** @description The resource, or one the request names, does not exist or is hidden from the caller. */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": {
+                        detail: unknown;
+                    };
+                };
+            };
+            /** @description The request conflicts with the stored state; detail says how. */
+            409: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": {
+                        detail: unknown;
+                    };
+                };
+            };
             /** @description Validation Error */
             422: {
                 headers: {
@@ -16207,6 +20952,17 @@ export interface operations {
                 };
                 content: {
                     "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+            /** @description A service this route calls answered with an error. */
+            502: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": {
+                        detail: unknown;
+                    };
                 };
             };
         };
@@ -16233,13 +20989,61 @@ export interface operations {
                     "application/json": components["schemas"]["DoGetTicketResponse"];
                 };
             };
-            /** @description Validation Error */
+            /** @description No credential, or one that is malformed, invalid or revoked. */
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": {
+                        detail: unknown;
+                    };
+                };
+            };
+            /** @description The caller is authenticated but lacks the kind, role, scope or study access this route needs, or does not own the resource. */
+            403: {
+                headers: {
+                    /** @description Present on a missing-scope 403 when the caller's role grants the scope but the token does not carry it; a token minted with that scope fixes it. */
+                    "X-Qiita-Stale-Token-Scope"?: string;
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": {
+                        detail: unknown;
+                    };
+                };
+            };
+            /** @description The resource, or one the request names, does not exist or is hidden from the caller. */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": {
+                        detail: unknown;
+                    };
+                };
+            };
+            /** @description The request conflicts with the stored state; detail says how. */
+            409: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": {
+                        detail: unknown;
+                    };
+                };
+            };
+            /** @description The request failed validation (an HTTPValidationError), or names something this route cannot act on; detail says what. */
             422: {
                 headers: {
                     [name: string]: unknown;
                 };
                 content: {
-                    "application/json": components["schemas"]["HTTPValidationError"];
+                    "application/json": components["schemas"]["HTTPValidationError"] | {
+                        detail: unknown;
+                    };
                 };
             };
         };
@@ -16268,13 +21072,61 @@ export interface operations {
                     "application/json": components["schemas"]["DoGetTicketResponse"];
                 };
             };
-            /** @description Validation Error */
+            /** @description No credential, or one that is malformed, invalid or revoked. */
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": {
+                        detail: unknown;
+                    };
+                };
+            };
+            /** @description The caller is authenticated but lacks the kind, role, scope or study access this route needs, or does not own the resource. */
+            403: {
+                headers: {
+                    /** @description Present on a missing-scope 403 when the caller's role grants the scope but the token does not carry it; a token minted with that scope fixes it. */
+                    "X-Qiita-Stale-Token-Scope"?: string;
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": {
+                        detail: unknown;
+                    };
+                };
+            };
+            /** @description The resource, or one the request names, does not exist or is hidden from the caller. */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": {
+                        detail: unknown;
+                    };
+                };
+            };
+            /** @description The request conflicts with the stored state; detail says how. */
+            409: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": {
+                        detail: unknown;
+                    };
+                };
+            };
+            /** @description The request failed validation (an HTTPValidationError), or names something this route cannot act on; detail says what. */
             422: {
                 headers: {
                     [name: string]: unknown;
                 };
                 content: {
-                    "application/json": components["schemas"]["HTTPValidationError"];
+                    "application/json": components["schemas"]["HTTPValidationError"] | {
+                        detail: unknown;
+                    };
                 };
             };
         };
@@ -16301,13 +21153,50 @@ export interface operations {
                     "application/json": components["schemas"]["DoGetTicketResponse"];
                 };
             };
-            /** @description Validation Error */
+            /** @description No credential, or one that is malformed, invalid or revoked. */
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": {
+                        detail: unknown;
+                    };
+                };
+            };
+            /** @description The caller is authenticated but lacks the kind, role, scope or study access this route needs, or does not own the resource. */
+            403: {
+                headers: {
+                    /** @description Present on a missing-scope 403 when the caller's role grants the scope but the token does not carry it; a token minted with that scope fixes it. */
+                    "X-Qiita-Stale-Token-Scope"?: string;
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": {
+                        detail: unknown;
+                    };
+                };
+            };
+            /** @description The resource, or one the request names, does not exist or is hidden from the caller. */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": {
+                        detail: unknown;
+                    };
+                };
+            };
+            /** @description The request failed validation (an HTTPValidationError), or names something this route cannot act on; detail says what. */
             422: {
                 headers: {
                     [name: string]: unknown;
                 };
                 content: {
-                    "application/json": components["schemas"]["HTTPValidationError"];
+                    "application/json": components["schemas"]["HTTPValidationError"] | {
+                        detail: unknown;
+                    };
                 };
             };
         };
@@ -16337,13 +21226,61 @@ export interface operations {
                     "application/json": components["schemas"]["DoGetTicketResponse"];
                 };
             };
-            /** @description Validation Error */
+            /** @description No credential, or one that is malformed, invalid or revoked. */
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": {
+                        detail: unknown;
+                    };
+                };
+            };
+            /** @description The caller is authenticated but lacks the kind, role, scope or study access this route needs, or does not own the resource. */
+            403: {
+                headers: {
+                    /** @description Present on a missing-scope 403 when the caller's role grants the scope but the token does not carry it; a token minted with that scope fixes it. */
+                    "X-Qiita-Stale-Token-Scope"?: string;
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": {
+                        detail: unknown;
+                    };
+                };
+            };
+            /** @description The resource, or one the request names, does not exist or is hidden from the caller. */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": {
+                        detail: unknown;
+                    };
+                };
+            };
+            /** @description The request conflicts with the stored state; detail says how. */
+            409: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": {
+                        detail: unknown;
+                    };
+                };
+            };
+            /** @description The request failed validation (an HTTPValidationError), or names something this route cannot act on; detail says what. */
             422: {
                 headers: {
                     [name: string]: unknown;
                 };
                 content: {
-                    "application/json": components["schemas"]["HTTPValidationError"];
+                    "application/json": components["schemas"]["HTTPValidationError"] | {
+                        detail: unknown;
+                    };
                 };
             };
         };
@@ -16369,13 +21306,61 @@ export interface operations {
                     "application/json": components["schemas"]["AssemblyGenomeMapTicketResponse"];
                 };
             };
-            /** @description Validation Error */
+            /** @description No credential, or one that is malformed, invalid or revoked. */
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": {
+                        detail: unknown;
+                    };
+                };
+            };
+            /** @description The caller is authenticated but lacks the kind, role, scope or study access this route needs, or does not own the resource. */
+            403: {
+                headers: {
+                    /** @description Present on a missing-scope 403 when the caller's role grants the scope but the token does not carry it; a token minted with that scope fixes it. */
+                    "X-Qiita-Stale-Token-Scope"?: string;
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": {
+                        detail: unknown;
+                    };
+                };
+            };
+            /** @description The resource, or one the request names, does not exist or is hidden from the caller. */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": {
+                        detail: unknown;
+                    };
+                };
+            };
+            /** @description The request conflicts with the stored state; detail says how. */
+            409: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": {
+                        detail: unknown;
+                    };
+                };
+            };
+            /** @description The request failed validation (an HTTPValidationError), or names something this route cannot act on; detail says what. */
             422: {
                 headers: {
                     [name: string]: unknown;
                 };
                 content: {
-                    "application/json": components["schemas"]["HTTPValidationError"];
+                    "application/json": components["schemas"]["HTTPValidationError"] | {
+                        detail: unknown;
+                    };
                 };
             };
         };
@@ -16404,13 +21389,61 @@ export interface operations {
                     "application/json": components["schemas"]["AssemblyPlacementTicketResponse"];
                 };
             };
-            /** @description Validation Error */
+            /** @description No credential, or one that is malformed, invalid or revoked. */
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": {
+                        detail: unknown;
+                    };
+                };
+            };
+            /** @description The caller is authenticated but lacks the kind, role, scope or study access this route needs, or does not own the resource. */
+            403: {
+                headers: {
+                    /** @description Present on a missing-scope 403 when the caller's role grants the scope but the token does not carry it; a token minted with that scope fixes it. */
+                    "X-Qiita-Stale-Token-Scope"?: string;
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": {
+                        detail: unknown;
+                    };
+                };
+            };
+            /** @description The resource, or one the request names, does not exist or is hidden from the caller. */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": {
+                        detail: unknown;
+                    };
+                };
+            };
+            /** @description The request conflicts with the stored state; detail says how. */
+            409: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": {
+                        detail: unknown;
+                    };
+                };
+            };
+            /** @description The request failed validation (an HTTPValidationError), or names something this route cannot act on; detail says what. */
             422: {
                 headers: {
                     [name: string]: unknown;
                 };
                 content: {
-                    "application/json": components["schemas"]["HTTPValidationError"];
+                    "application/json": components["schemas"]["HTTPValidationError"] | {
+                        detail: unknown;
+                    };
                 };
             };
         };
@@ -16436,13 +21469,72 @@ export interface operations {
                     "application/json": components["schemas"]["AssemblyGenomeMapResponse"];
                 };
             };
-            /** @description Validation Error */
+            /** @description No credential, or one that is malformed, invalid or revoked. */
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": {
+                        detail: unknown;
+                    };
+                };
+            };
+            /** @description The caller is authenticated but lacks the kind, role, scope or study access this route needs, or does not own the resource. */
+            403: {
+                headers: {
+                    /** @description Present on a missing-scope 403 when the caller's role grants the scope but the token does not carry it; a token minted with that scope fixes it. */
+                    "X-Qiita-Stale-Token-Scope"?: string;
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": {
+                        detail: unknown;
+                    };
+                };
+            };
+            /** @description The resource, or one the request names, does not exist or is hidden from the caller. */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": {
+                        detail: unknown;
+                    };
+                };
+            };
+            /** @description The request conflicts with the stored state; detail says how. */
+            409: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": {
+                        detail: unknown;
+                    };
+                };
+            };
+            /** @description The request, or a list in it, is larger than this route accepts. */
+            413: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": {
+                        detail: unknown;
+                    };
+                };
+            };
+            /** @description The request failed validation (an HTTPValidationError), or names something this route cannot act on; detail says what. */
             422: {
                 headers: {
                     [name: string]: unknown;
                 };
                 content: {
-                    "application/json": components["schemas"]["HTTPValidationError"];
+                    "application/json": components["schemas"]["HTTPValidationError"] | {
+                        detail: unknown;
+                    };
                 };
             };
         };
@@ -16468,13 +21560,72 @@ export interface operations {
                     "application/json": components["schemas"]["AssemblyMembershipResponse"];
                 };
             };
-            /** @description Validation Error */
+            /** @description No credential, or one that is malformed, invalid or revoked. */
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": {
+                        detail: unknown;
+                    };
+                };
+            };
+            /** @description The caller is authenticated but lacks the kind, role, scope or study access this route needs, or does not own the resource. */
+            403: {
+                headers: {
+                    /** @description Present on a missing-scope 403 when the caller's role grants the scope but the token does not carry it; a token minted with that scope fixes it. */
+                    "X-Qiita-Stale-Token-Scope"?: string;
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": {
+                        detail: unknown;
+                    };
+                };
+            };
+            /** @description The resource, or one the request names, does not exist or is hidden from the caller. */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": {
+                        detail: unknown;
+                    };
+                };
+            };
+            /** @description The request conflicts with the stored state; detail says how. */
+            409: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": {
+                        detail: unknown;
+                    };
+                };
+            };
+            /** @description The request, or a list in it, is larger than this route accepts. */
+            413: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": {
+                        detail: unknown;
+                    };
+                };
+            };
+            /** @description The request failed validation (an HTTPValidationError), or names something this route cannot act on; detail says what. */
             422: {
                 headers: {
                     [name: string]: unknown;
                 };
                 content: {
-                    "application/json": components["schemas"]["HTTPValidationError"];
+                    "application/json": components["schemas"]["HTTPValidationError"] | {
+                        detail: unknown;
+                    };
                 };
             };
         };
@@ -16506,13 +21657,61 @@ export interface operations {
                     "application/json": components["schemas"]["AssemblyExportRosterResponse"];
                 };
             };
-            /** @description Validation Error */
+            /** @description No credential, or one that is malformed, invalid or revoked. */
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": {
+                        detail: unknown;
+                    };
+                };
+            };
+            /** @description The caller is authenticated but lacks the kind, role, scope or study access this route needs, or does not own the resource. */
+            403: {
+                headers: {
+                    /** @description Present on a missing-scope 403 when the caller's role grants the scope but the token does not carry it; a token minted with that scope fixes it. */
+                    "X-Qiita-Stale-Token-Scope"?: string;
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": {
+                        detail: unknown;
+                    };
+                };
+            };
+            /** @description The resource, or one the request names, does not exist or is hidden from the caller. */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": {
+                        detail: unknown;
+                    };
+                };
+            };
+            /** @description The request, or a list in it, is larger than this route accepts. */
+            413: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": {
+                        detail: unknown;
+                    };
+                };
+            };
+            /** @description The request failed validation (an HTTPValidationError), or names something this route cannot act on; detail says what. */
             422: {
                 headers: {
                     [name: string]: unknown;
                 };
                 content: {
-                    "application/json": components["schemas"]["HTTPValidationError"];
+                    "application/json": components["schemas"]["HTTPValidationError"] | {
+                        detail: unknown;
+                    };
                 };
             };
         };
@@ -16540,6 +21739,30 @@ export interface operations {
                 };
                 content: {
                     "application/json": components["schemas"]["ProcessingListResponse"];
+                };
+            };
+            /** @description No credential, or one that is malformed, invalid or revoked. */
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": {
+                        detail: unknown;
+                    };
+                };
+            };
+            /** @description The caller is authenticated but lacks the kind, role, scope or study access this route needs, or does not own the resource. */
+            403: {
+                headers: {
+                    /** @description Present on a missing-scope 403 when the caller's role grants the scope but the token does not carry it; a token minted with that scope fixes it. */
+                    "X-Qiita-Stale-Token-Scope"?: string;
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": {
+                        detail: unknown;
+                    };
                 };
             };
             /** @description Validation Error */
@@ -16571,6 +21794,41 @@ export interface operations {
                 };
                 content: {
                     "application/json": components["schemas"]["Processing"];
+                };
+            };
+            /** @description No credential, or one that is malformed, invalid or revoked. */
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": {
+                        detail: unknown;
+                    };
+                };
+            };
+            /** @description The caller is authenticated but lacks the kind, role, scope or study access this route needs, or does not own the resource. */
+            403: {
+                headers: {
+                    /** @description Present on a missing-scope 403 when the caller's role grants the scope but the token does not carry it; a token minted with that scope fixes it. */
+                    "X-Qiita-Stale-Token-Scope"?: string;
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": {
+                        detail: unknown;
+                    };
+                };
+            };
+            /** @description The resource, or one the request names, does not exist or is hidden from the caller. */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": {
+                        detail: unknown;
+                    };
                 };
             };
             /** @description Validation Error */
@@ -16607,13 +21865,50 @@ export interface operations {
                     "application/json": components["schemas"]["ProcessingPrepSampleListResponse"];
                 };
             };
-            /** @description Validation Error */
+            /** @description No credential, or one that is malformed, invalid or revoked. */
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": {
+                        detail: unknown;
+                    };
+                };
+            };
+            /** @description The caller is authenticated but lacks the kind, role, scope or study access this route needs, or does not own the resource. */
+            403: {
+                headers: {
+                    /** @description Present on a missing-scope 403 when the caller's role grants the scope but the token does not carry it; a token minted with that scope fixes it. */
+                    "X-Qiita-Stale-Token-Scope"?: string;
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": {
+                        detail: unknown;
+                    };
+                };
+            };
+            /** @description The resource, or one the request names, does not exist or is hidden from the caller. */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": {
+                        detail: unknown;
+                    };
+                };
+            };
+            /** @description The request failed validation (an HTTPValidationError), or names something this route cannot act on; detail says what. */
             422: {
                 headers: {
                     [name: string]: unknown;
                 };
                 content: {
-                    "application/json": components["schemas"]["HTTPValidationError"];
+                    "application/json": components["schemas"]["HTTPValidationError"] | {
+                        detail: unknown;
+                    };
                 };
             };
         };
@@ -16642,13 +21937,61 @@ export interface operations {
                     "application/json": components["schemas"]["Processing"];
                 };
             };
-            /** @description Validation Error */
+            /** @description No credential, or one that is malformed, invalid or revoked. */
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": {
+                        detail: unknown;
+                    };
+                };
+            };
+            /** @description The caller is authenticated but lacks the kind, role, scope or study access this route needs, or does not own the resource. */
+            403: {
+                headers: {
+                    /** @description Present on a missing-scope 403 when the caller's role grants the scope but the token does not carry it; a token minted with that scope fixes it. */
+                    "X-Qiita-Stale-Token-Scope"?: string;
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": {
+                        detail: unknown;
+                    };
+                };
+            };
+            /** @description The resource, or one the request names, does not exist or is hidden from the caller. */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": {
+                        detail: unknown;
+                    };
+                };
+            };
+            /** @description The request conflicts with the stored state; detail says how. */
+            409: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": {
+                        detail: unknown;
+                    };
+                };
+            };
+            /** @description The request failed validation (an HTTPValidationError), or names something this route cannot act on; detail says what. */
             422: {
                 headers: {
                     [name: string]: unknown;
                 };
                 content: {
-                    "application/json": components["schemas"]["HTTPValidationError"];
+                    "application/json": components["schemas"]["HTTPValidationError"] | {
+                        detail: unknown;
+                    };
                 };
             };
         };
@@ -16677,13 +22020,50 @@ export interface operations {
                     "application/json": components["schemas"]["AssemblySampleStatusUpdateResponse"];
                 };
             };
-            /** @description Validation Error */
+            /** @description No credential, or one that is malformed, invalid or revoked. */
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": {
+                        detail: unknown;
+                    };
+                };
+            };
+            /** @description The caller is authenticated but lacks the kind, role, scope or study access this route needs, or does not own the resource. */
+            403: {
+                headers: {
+                    /** @description Present on a missing-scope 403 when the caller's role grants the scope but the token does not carry it; a token minted with that scope fixes it. */
+                    "X-Qiita-Stale-Token-Scope"?: string;
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": {
+                        detail: unknown;
+                    };
+                };
+            };
+            /** @description The resource, or one the request names, does not exist or is hidden from the caller. */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": {
+                        detail: unknown;
+                    };
+                };
+            };
+            /** @description The request failed validation (an HTTPValidationError), or names something this route cannot act on; detail says what. */
             422: {
                 headers: {
                     [name: string]: unknown;
                 };
                 content: {
-                    "application/json": components["schemas"]["HTTPValidationError"];
+                    "application/json": components["schemas"]["HTTPValidationError"] | {
+                        detail: unknown;
+                    };
                 };
             };
         };
@@ -16709,6 +22089,17 @@ export interface operations {
                     "application/json": components["schemas"]["PrepProtocolResponse"][];
                 };
             };
+            /** @description No credential, or one that is malformed, invalid or revoked. */
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": {
+                        detail: unknown;
+                    };
+                };
+            };
             /** @description Validation Error */
             422: {
                 headers: {
@@ -16716,6 +22107,37 @@ export interface operations {
                 };
                 content: {
                     "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    list_missing_value_reasons_api_v1_missing_value_reason_get: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["MissingValueReasonResponse"][];
+                };
+            };
+            /** @description No credential, or one that is malformed, invalid or revoked. */
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": {
+                        detail: unknown;
+                    };
                 };
             };
         };
@@ -16738,6 +22160,41 @@ export interface operations {
                 };
                 content: {
                     "application/json": components["schemas"]["StudyListResponse"];
+                };
+            };
+            /** @description No credential, or one that is malformed, invalid or revoked. */
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": {
+                        detail: unknown;
+                    };
+                };
+            };
+            /** @description The caller is authenticated but lacks the kind, role, scope or study access this route needs, or does not own the resource. */
+            403: {
+                headers: {
+                    /** @description Present on a missing-scope 403 when the caller's role grants the scope but the token does not carry it; a token minted with that scope fixes it. */
+                    "X-Qiita-Stale-Token-Scope"?: string;
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": {
+                        detail: unknown;
+                    };
+                };
+            };
+            /** @description The resource, or one the request names, does not exist or is hidden from the caller. */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": {
+                        detail: unknown;
+                    };
                 };
             };
             /** @description Validation Error */
@@ -16773,6 +22230,52 @@ export interface operations {
                 };
                 content?: never;
             };
+            /** @description No credential, or one that is malformed, invalid or revoked. */
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": {
+                        detail: unknown;
+                    };
+                };
+            };
+            /** @description The caller is authenticated but lacks the kind, role, scope or study access this route needs, or does not own the resource. */
+            403: {
+                headers: {
+                    /** @description Present on a missing-scope 403 when the caller's role grants the scope but the token does not carry it; a token minted with that scope fixes it. */
+                    "X-Qiita-Stale-Token-Scope"?: string;
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": {
+                        detail: unknown;
+                    };
+                };
+            };
+            /** @description The resource, or one the request names, does not exist or is hidden from the caller. */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": {
+                        detail: unknown;
+                    };
+                };
+            };
+            /** @description The request conflicts with the stored state; detail says how. */
+            409: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": {
+                        detail: unknown;
+                    };
+                };
+            };
             /** @description Validation Error */
             422: {
                 headers: {
@@ -16802,6 +22305,41 @@ export interface operations {
                 };
                 content: {
                     "application/json": components["schemas"]["PrepSampleStudyFieldResponse"][];
+                };
+            };
+            /** @description No credential, or one that is malformed, invalid or revoked. */
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": {
+                        detail: unknown;
+                    };
+                };
+            };
+            /** @description The caller is authenticated but lacks the kind, role, scope or study access this route needs, or does not own the resource. */
+            403: {
+                headers: {
+                    /** @description Present on a missing-scope 403 when the caller's role grants the scope but the token does not carry it; a token minted with that scope fixes it. */
+                    "X-Qiita-Stale-Token-Scope"?: string;
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": {
+                        detail: unknown;
+                    };
+                };
+            };
+            /** @description The resource, or one the request names, does not exist or is hidden from the caller. */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": {
+                        detail: unknown;
+                    };
                 };
             };
             /** @description Validation Error */
@@ -16839,13 +22377,74 @@ export interface operations {
                     "application/json": components["schemas"]["PrepSampleStudyFieldResponse"];
                 };
             };
-            /** @description Validation Error */
+            /** @description No credential, or one that is malformed, invalid or revoked. */
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": {
+                        detail: unknown;
+                    };
+                };
+            };
+            /** @description The caller is authenticated but lacks the kind, role, scope or study access this route needs, or does not own the resource. */
+            403: {
+                headers: {
+                    /** @description Present on a missing-scope 403 when the caller's role grants the scope but the token does not carry it; a token minted with that scope fixes it. */
+                    "X-Qiita-Stale-Token-Scope"?: string;
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": {
+                        detail: unknown;
+                    };
+                };
+            };
+            /** @description The resource, or one the request names, does not exist or is hidden from the caller. */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": {
+                        detail: unknown;
+                    };
+                };
+            };
+            /** @description The request conflicts with the stored state; detail says how. */
+            409: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": {
+                        detail: unknown;
+                    };
+                };
+            };
+            /** @description The request failed validation (an HTTPValidationError), or names something this route cannot act on; detail says what. */
             422: {
                 headers: {
                     [name: string]: unknown;
                 };
                 content: {
-                    "application/json": components["schemas"]["HTTPValidationError"];
+                    "application/json": components["schemas"]["HTTPValidationError"] | {
+                        detail: unknown;
+                    };
+                };
+            };
+            /** @description The service cannot answer now. With a Retry-After header, the identical request can be retried after it; without one, detail says why. */
+            503: {
+                headers: {
+                    /** @description Seconds to wait before retrying the identical request, when it can be. */
+                    "Retry-After"?: string;
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": {
+                        detail: unknown;
+                    };
                 };
             };
         };
@@ -16869,6 +22468,41 @@ export interface operations {
                 };
                 content: {
                     "application/json": components["schemas"]["PrepSampleStudyFieldResponse"];
+                };
+            };
+            /** @description No credential, or one that is malformed, invalid or revoked. */
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": {
+                        detail: unknown;
+                    };
+                };
+            };
+            /** @description The caller is authenticated but lacks the kind, role, scope or study access this route needs, or does not own the resource. */
+            403: {
+                headers: {
+                    /** @description Present on a missing-scope 403 when the caller's role grants the scope but the token does not carry it; a token minted with that scope fixes it. */
+                    "X-Qiita-Stale-Token-Scope"?: string;
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": {
+                        detail: unknown;
+                    };
+                };
+            };
+            /** @description The resource, or one the request names, does not exist or is hidden from the caller. */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": {
+                        detail: unknown;
+                    };
                 };
             };
             /** @description Validation Error */
@@ -16909,13 +22543,96 @@ export interface operations {
                     "application/json": components["schemas"]["PrepSampleStudyFieldResponse"];
                 };
             };
-            /** @description Validation Error */
+            /** @description No credential, or one that is malformed, invalid or revoked. */
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": {
+                        detail: unknown;
+                    };
+                };
+            };
+            /** @description The caller is authenticated but lacks the kind, role, scope or study access this route needs, or does not own the resource. */
+            403: {
+                headers: {
+                    /** @description Present on a missing-scope 403 when the caller's role grants the scope but the token does not carry it; a token minted with that scope fixes it. */
+                    "X-Qiita-Stale-Token-Scope"?: string;
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": {
+                        detail: unknown;
+                    };
+                };
+            };
+            /** @description The resource, or one the request names, does not exist or is hidden from the caller. */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": {
+                        detail: unknown;
+                    };
+                };
+            };
+            /** @description The request conflicts with the stored state; detail says how. */
+            409: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": {
+                        detail: unknown;
+                    };
+                };
+            };
+            /** @description If-Match did not match the resource's current ETag; read it again. */
+            412: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": {
+                        detail: unknown;
+                    };
+                };
+            };
+            /** @description The request failed validation (an HTTPValidationError), or names something this route cannot act on; detail says what. */
             422: {
                 headers: {
                     [name: string]: unknown;
                 };
                 content: {
-                    "application/json": components["schemas"]["HTTPValidationError"];
+                    "application/json": components["schemas"]["HTTPValidationError"] | {
+                        detail: unknown;
+                    };
+                };
+            };
+            /** @description This write requires an If-Match header carrying the resource's ETag. */
+            428: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": {
+                        detail: unknown;
+                    };
+                };
+            };
+            /** @description The service cannot answer now. With a Retry-After header, the identical request can be retried after it; without one, detail says why. */
+            503: {
+                headers: {
+                    /** @description Seconds to wait before retrying the identical request, when it can be. */
+                    "Retry-After"?: string;
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": {
+                        detail: unknown;
+                    };
                 };
             };
         };
@@ -16936,6 +22653,94 @@ export interface operations {
                 };
                 content: {
                     "application/json": components["schemas"]["PrepSampleGlobalFieldResponse"][];
+                };
+            };
+            /** @description No credential, or one that is malformed, invalid or revoked. */
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": {
+                        detail: unknown;
+                    };
+                };
+            };
+            /** @description The caller is authenticated but lacks the kind, role, scope or study access this route needs, or does not own the resource. */
+            403: {
+                headers: {
+                    /** @description Present on a missing-scope 403 when the caller's role grants the scope but the token does not carry it; a token minted with that scope fixes it. */
+                    "X-Qiita-Stale-Token-Scope"?: string;
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": {
+                        detail: unknown;
+                    };
+                };
+            };
+        };
+    };
+    list_prep_sample_global_field_terms_api_v1_prep_sample_global_field__internal_name__term_get: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                internal_name: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["TerminologyTermResponse"][];
+                };
+            };
+            /** @description No credential, or one that is malformed, invalid or revoked. */
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": {
+                        detail: unknown;
+                    };
+                };
+            };
+            /** @description The resource, or one the request names, does not exist or is hidden from the caller. */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": {
+                        detail: unknown;
+                    };
+                };
+            };
+            /** @description The field's terms cannot be listed; detail is {detail, reason}, reason one of too_many_terms */
+            409: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": {
+                        detail: unknown;
+                    };
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
                 };
             };
         };
@@ -16962,13 +22767,50 @@ export interface operations {
                     "application/json": components["schemas"]["ExportedFeatureResponse"];
                 };
             };
-            /** @description Validation Error */
+            /** @description No credential, or one that is malformed, invalid or revoked. */
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": {
+                        detail: unknown;
+                    };
+                };
+            };
+            /** @description The caller is authenticated but lacks the kind, role, scope or study access this route needs, or does not own the resource. */
+            403: {
+                headers: {
+                    /** @description Present on a missing-scope 403 when the caller's role grants the scope but the token does not carry it; a token minted with that scope fixes it. */
+                    "X-Qiita-Stale-Token-Scope"?: string;
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": {
+                        detail: unknown;
+                    };
+                };
+            };
+            /** @description The resource, or one the request names, does not exist or is hidden from the caller. */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": {
+                        detail: unknown;
+                    };
+                };
+            };
+            /** @description The request failed validation (an HTTPValidationError), or names something this route cannot act on; detail says what. */
             422: {
                 headers: {
                     [name: string]: unknown;
                 };
                 content: {
-                    "application/json": components["schemas"]["HTTPValidationError"];
+                    "application/json": components["schemas"]["HTTPValidationError"] | {
+                        detail: unknown;
+                    };
                 };
             };
         };
@@ -16995,13 +22837,61 @@ export interface operations {
                     "application/json": components["schemas"]["ExportedProcessingResponse"];
                 };
             };
-            /** @description Validation Error */
+            /** @description No credential, or one that is malformed, invalid or revoked. */
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": {
+                        detail: unknown;
+                    };
+                };
+            };
+            /** @description The caller is authenticated but lacks the kind, role, scope or study access this route needs, or does not own the resource. */
+            403: {
+                headers: {
+                    /** @description Present on a missing-scope 403 when the caller's role grants the scope but the token does not carry it; a token minted with that scope fixes it. */
+                    "X-Qiita-Stale-Token-Scope"?: string;
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": {
+                        detail: unknown;
+                    };
+                };
+            };
+            /** @description The resource, or one the request names, does not exist or is hidden from the caller. */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": {
+                        detail: unknown;
+                    };
+                };
+            };
+            /** @description The request conflicts with the stored state; detail says how. */
+            409: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": {
+                        detail: unknown;
+                    };
+                };
+            };
+            /** @description The request failed validation (an HTTPValidationError), or names something this route cannot act on; detail says what. */
             422: {
                 headers: {
                     [name: string]: unknown;
                 };
                 content: {
-                    "application/json": components["schemas"]["HTTPValidationError"];
+                    "application/json": components["schemas"]["HTTPValidationError"] | {
+                        detail: unknown;
+                    };
                 };
             };
         };
@@ -17026,6 +22916,52 @@ export interface operations {
                 };
                 content: {
                     "application/json": components["schemas"]["ExportedMaskProcessingResponse"];
+                };
+            };
+            /** @description No credential, or one that is malformed, invalid or revoked. */
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": {
+                        detail: unknown;
+                    };
+                };
+            };
+            /** @description The caller is authenticated but lacks the kind, role, scope or study access this route needs, or does not own the resource. */
+            403: {
+                headers: {
+                    /** @description Present on a missing-scope 403 when the caller's role grants the scope but the token does not carry it; a token minted with that scope fixes it. */
+                    "X-Qiita-Stale-Token-Scope"?: string;
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": {
+                        detail: unknown;
+                    };
+                };
+            };
+            /** @description The resource, or one the request names, does not exist or is hidden from the caller. */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": {
+                        detail: unknown;
+                    };
+                };
+            };
+            /** @description The request conflicts with the stored state; detail says how. */
+            409: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": {
+                        detail: unknown;
+                    };
                 };
             };
             /** @description Validation Error */
@@ -17061,13 +22997,61 @@ export interface operations {
                     "application/json": components["schemas"]["ExportedIdentifierResponse"];
                 };
             };
-            /** @description Validation Error */
+            /** @description No credential, or one that is malformed, invalid or revoked. */
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": {
+                        detail: unknown;
+                    };
+                };
+            };
+            /** @description The caller is authenticated but lacks the kind, role, scope or study access this route needs, or does not own the resource. */
+            403: {
+                headers: {
+                    /** @description Present on a missing-scope 403 when the caller's role grants the scope but the token does not carry it; a token minted with that scope fixes it. */
+                    "X-Qiita-Stale-Token-Scope"?: string;
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": {
+                        detail: unknown;
+                    };
+                };
+            };
+            /** @description The resource, or one the request names, does not exist or is hidden from the caller. */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": {
+                        detail: unknown;
+                    };
+                };
+            };
+            /** @description The request conflicts with the stored state; detail says how. */
+            409: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": {
+                        detail: unknown;
+                    };
+                };
+            };
+            /** @description The request failed validation (an HTTPValidationError), or names something this route cannot act on; detail says what. */
             422: {
                 headers: {
                     [name: string]: unknown;
                 };
                 content: {
-                    "application/json": components["schemas"]["HTTPValidationError"];
+                    "application/json": components["schemas"]["HTTPValidationError"] | {
+                        detail: unknown;
+                    };
                 };
             };
         };
@@ -17092,6 +23076,52 @@ export interface operations {
                 };
                 content: {
                     "application/json": components["schemas"]["ExportedMaskIdentifierResponse"];
+                };
+            };
+            /** @description No credential, or one that is malformed, invalid or revoked. */
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": {
+                        detail: unknown;
+                    };
+                };
+            };
+            /** @description The caller is authenticated but lacks the kind, role, scope or study access this route needs, or does not own the resource. */
+            403: {
+                headers: {
+                    /** @description Present on a missing-scope 403 when the caller's role grants the scope but the token does not carry it; a token minted with that scope fixes it. */
+                    "X-Qiita-Stale-Token-Scope"?: string;
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": {
+                        detail: unknown;
+                    };
+                };
+            };
+            /** @description The resource, or one the request names, does not exist or is hidden from the caller. */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": {
+                        detail: unknown;
+                    };
+                };
+            };
+            /** @description The request conflicts with the stored state; detail says how. */
+            409: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": {
+                        detail: unknown;
+                    };
                 };
             };
             /** @description Validation Error */
@@ -17131,6 +23161,30 @@ export interface operations {
                     "application/json": components["schemas"]["StudySummaryListResponse"];
                 };
             };
+            /** @description No credential, or one that is malformed, invalid or revoked. */
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": {
+                        detail: unknown;
+                    };
+                };
+            };
+            /** @description The caller is authenticated but lacks the kind, role, scope or study access this route needs, or does not own the resource. */
+            403: {
+                headers: {
+                    /** @description Present on a missing-scope 403 when the caller's role grants the scope but the token does not carry it; a token minted with that scope fixes it. */
+                    "X-Qiita-Stale-Token-Scope"?: string;
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": {
+                        detail: unknown;
+                    };
+                };
+            };
             /** @description Validation Error */
             422: {
                 headers: {
@@ -17164,13 +23218,63 @@ export interface operations {
                     "application/json": components["schemas"]["StudyResponse"];
                 };
             };
-            /** @description Validation Error */
+            /** @description No credential, or one that is malformed, invalid or revoked. */
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": {
+                        detail: unknown;
+                    };
+                };
+            };
+            /** @description The caller is authenticated but lacks the kind, role, scope or study access this route needs, or does not own the resource. */
+            403: {
+                headers: {
+                    /** @description Present on a missing-scope 403 when the caller's role grants the scope but the token does not carry it; a token minted with that scope fixes it. */
+                    "X-Qiita-Stale-Token-Scope"?: string;
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": {
+                        detail: unknown;
+                    };
+                };
+            };
+            /** @description The request conflicts with the stored state; detail says how. */
+            409: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": {
+                        detail: unknown;
+                    };
+                };
+            };
+            /** @description The request failed validation (an HTTPValidationError), or names something this route cannot act on; detail says what. */
             422: {
                 headers: {
                     [name: string]: unknown;
                 };
                 content: {
-                    "application/json": components["schemas"]["HTTPValidationError"];
+                    "application/json": components["schemas"]["HTTPValidationError"] | {
+                        detail: unknown;
+                    };
+                };
+            };
+            /** @description The service cannot answer now. With a Retry-After header, the identical request can be retried after it; without one, detail says why. */
+            503: {
+                headers: {
+                    /** @description Seconds to wait before retrying the identical request, when it can be. */
+                    "Retry-After"?: string;
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": {
+                        detail: unknown;
+                    };
                 };
             };
         };
@@ -17193,6 +23297,41 @@ export interface operations {
                 };
                 content: {
                     "application/json": components["schemas"]["StudyResponse"] | components["schemas"]["StudyRecordSummary"] | components["schemas"]["StudyRecordPublic"];
+                };
+            };
+            /** @description No credential, or one that is malformed, invalid or revoked. */
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": {
+                        detail: unknown;
+                    };
+                };
+            };
+            /** @description The caller is authenticated but lacks the kind, role, scope or study access this route needs, or does not own the resource. */
+            403: {
+                headers: {
+                    /** @description Present on a missing-scope 403 when the caller's role grants the scope but the token does not carry it; a token minted with that scope fixes it. */
+                    "X-Qiita-Stale-Token-Scope"?: string;
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": {
+                        detail: unknown;
+                    };
+                };
+            };
+            /** @description The resource, or one the request names, does not exist or is hidden from the caller. */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": {
+                        detail: unknown;
+                    };
                 };
             };
             /** @description Validation Error */
@@ -17232,13 +23371,96 @@ export interface operations {
                     "application/json": components["schemas"]["StudyResponse"];
                 };
             };
-            /** @description Validation Error */
+            /** @description No credential, or one that is malformed, invalid or revoked. */
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": {
+                        detail: unknown;
+                    };
+                };
+            };
+            /** @description The caller is authenticated but lacks the kind, role, scope or study access this route needs, or does not own the resource. */
+            403: {
+                headers: {
+                    /** @description Present on a missing-scope 403 when the caller's role grants the scope but the token does not carry it; a token minted with that scope fixes it. */
+                    "X-Qiita-Stale-Token-Scope"?: string;
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": {
+                        detail: unknown;
+                    };
+                };
+            };
+            /** @description The resource, or one the request names, does not exist or is hidden from the caller. */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": {
+                        detail: unknown;
+                    };
+                };
+            };
+            /** @description The request conflicts with the stored state; detail says how. */
+            409: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": {
+                        detail: unknown;
+                    };
+                };
+            };
+            /** @description If-Match did not match the resource's current ETag; read it again. */
+            412: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": {
+                        detail: unknown;
+                    };
+                };
+            };
+            /** @description The request failed validation (an HTTPValidationError), or names something this route cannot act on; detail says what. */
             422: {
                 headers: {
                     [name: string]: unknown;
                 };
                 content: {
-                    "application/json": components["schemas"]["HTTPValidationError"];
+                    "application/json": components["schemas"]["HTTPValidationError"] | {
+                        detail: unknown;
+                    };
+                };
+            };
+            /** @description This write requires an If-Match header carrying the resource's ETag. */
+            428: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": {
+                        detail: unknown;
+                    };
+                };
+            };
+            /** @description The service cannot answer now. With a Retry-After header, the identical request can be retried after it; without one, detail says why. */
+            503: {
+                headers: {
+                    /** @description Seconds to wait before retrying the identical request, when it can be. */
+                    "Retry-After"?: string;
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": {
+                        detail: unknown;
+                    };
                 };
             };
         };
@@ -17265,37 +23487,28 @@ export interface operations {
                     "application/json": components["schemas"]["NaturalKeyLookupResponse"];
                 };
             };
-            /** @description Validation Error */
-            422: {
+            /** @description No credential, or one that is malformed, invalid or revoked. */
+            401: {
                 headers: {
                     [name: string]: unknown;
                 };
                 content: {
-                    "application/json": components["schemas"]["HTTPValidationError"];
+                    "application/json": {
+                        detail: unknown;
+                    };
                 };
             };
-        };
-    };
-    lookup_study_by_accession_api_v1_study_lookup_by_accession_post: {
-        parameters: {
-            query?: never;
-            header?: never;
-            path?: never;
-            cookie?: never;
-        };
-        requestBody: {
-            content: {
-                "application/json": components["schemas"]["StudyLookupByAccessionRequest"];
-            };
-        };
-        responses: {
-            /** @description Successful Response */
-            200: {
+            /** @description The caller is authenticated but lacks the kind, role, scope or study access this route needs, or does not own the resource. */
+            403: {
                 headers: {
+                    /** @description Present on a missing-scope 403 when the caller's role grants the scope but the token does not carry it; a token minted with that scope fixes it. */
+                    "X-Qiita-Stale-Token-Scope"?: string;
                     [name: string]: unknown;
                 };
                 content: {
-                    "application/json": components["schemas"]["NaturalKeyLookupResponse"];
+                    "application/json": {
+                        detail: unknown;
+                    };
                 };
             };
             /** @description Validation Error */
@@ -17327,6 +23540,41 @@ export interface operations {
                 };
                 content: {
                     "application/json": components["schemas"]["StudyAccessResponse"][];
+                };
+            };
+            /** @description No credential, or one that is malformed, invalid or revoked. */
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": {
+                        detail: unknown;
+                    };
+                };
+            };
+            /** @description The caller is authenticated but lacks the kind, role, scope or study access this route needs, or does not own the resource. */
+            403: {
+                headers: {
+                    /** @description Present on a missing-scope 403 when the caller's role grants the scope but the token does not carry it; a token minted with that scope fixes it. */
+                    "X-Qiita-Stale-Token-Scope"?: string;
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": {
+                        detail: unknown;
+                    };
+                };
+            };
+            /** @description The resource, or one the request names, does not exist or is hidden from the caller. */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": {
+                        detail: unknown;
+                    };
                 };
             };
             /** @description Validation Error */
@@ -17364,13 +23612,61 @@ export interface operations {
                     "application/json": components["schemas"]["StudyAccessResponse"];
                 };
             };
-            /** @description Validation Error */
+            /** @description No credential, or one that is malformed, invalid or revoked. */
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": {
+                        detail: unknown;
+                    };
+                };
+            };
+            /** @description The caller is authenticated but lacks the kind, role, scope or study access this route needs, or does not own the resource. */
+            403: {
+                headers: {
+                    /** @description Present on a missing-scope 403 when the caller's role grants the scope but the token does not carry it; a token minted with that scope fixes it. */
+                    "X-Qiita-Stale-Token-Scope"?: string;
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": {
+                        detail: unknown;
+                    };
+                };
+            };
+            /** @description The resource, or one the request names, does not exist or is hidden from the caller. */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": {
+                        detail: unknown;
+                    };
+                };
+            };
+            /** @description The request conflicts with the stored state; detail says how. */
+            409: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": {
+                        detail: unknown;
+                    };
+                };
+            };
+            /** @description The request failed validation (an HTTPValidationError), or names something this route cannot act on; detail says what. */
             422: {
                 headers: {
                     [name: string]: unknown;
                 };
                 content: {
-                    "application/json": components["schemas"]["HTTPValidationError"];
+                    "application/json": components["schemas"]["HTTPValidationError"] | {
+                        detail: unknown;
+                    };
                 };
             };
         };
@@ -17394,6 +23690,52 @@ export interface operations {
                 };
                 content: {
                     "application/json": components["schemas"]["StudyAccessResponse"];
+                };
+            };
+            /** @description No credential, or one that is malformed, invalid or revoked. */
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": {
+                        detail: unknown;
+                    };
+                };
+            };
+            /** @description The caller is authenticated but lacks the kind, role, scope or study access this route needs, or does not own the resource. */
+            403: {
+                headers: {
+                    /** @description Present on a missing-scope 403 when the caller's role grants the scope but the token does not carry it; a token minted with that scope fixes it. */
+                    "X-Qiita-Stale-Token-Scope"?: string;
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": {
+                        detail: unknown;
+                    };
+                };
+            };
+            /** @description The resource, or one the request names, does not exist or is hidden from the caller. */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": {
+                        detail: unknown;
+                    };
+                };
+            };
+            /** @description The request conflicts with the stored state; detail says how. */
+            409: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": {
+                        detail: unknown;
+                    };
                 };
             };
             /** @description Validation Error */
@@ -17432,6 +23774,52 @@ export interface operations {
                     "application/json": components["schemas"]["StudyAccessResponse"];
                 };
             };
+            /** @description No credential, or one that is malformed, invalid or revoked. */
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": {
+                        detail: unknown;
+                    };
+                };
+            };
+            /** @description The caller is authenticated but lacks the kind, role, scope or study access this route needs, or does not own the resource. */
+            403: {
+                headers: {
+                    /** @description Present on a missing-scope 403 when the caller's role grants the scope but the token does not carry it; a token minted with that scope fixes it. */
+                    "X-Qiita-Stale-Token-Scope"?: string;
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": {
+                        detail: unknown;
+                    };
+                };
+            };
+            /** @description The resource, or one the request names, does not exist or is hidden from the caller. */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": {
+                        detail: unknown;
+                    };
+                };
+            };
+            /** @description The request conflicts with the stored state; detail says how. */
+            409: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": {
+                        detail: unknown;
+                    };
+                };
+            };
             /** @description Validation Error */
             422: {
                 headers: {
@@ -17465,13 +23853,83 @@ export interface operations {
                     "application/vnd.apache.arrow.stream": unknown;
                 };
             };
-            /** @description Validation Error */
+            /** @description No credential, or one that is malformed, invalid or revoked. */
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": {
+                        detail: unknown;
+                    };
+                };
+            };
+            /** @description The caller is authenticated but lacks the kind, role, scope or study access this route needs, or does not own the resource. */
+            403: {
+                headers: {
+                    /** @description Present on a missing-scope 403 when the caller's role grants the scope but the token does not carry it; a token minted with that scope fixes it. */
+                    "X-Qiita-Stale-Token-Scope"?: string;
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": {
+                        detail: unknown;
+                    };
+                };
+            };
+            /** @description The resource, or one the request names, does not exist or is hidden from the caller. */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": {
+                        detail: unknown;
+                    };
+                };
+            };
+            /** @description The request conflicts with the stored state; detail says how. */
+            409: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": {
+                        detail: unknown;
+                    };
+                };
+            };
+            /** @description The request, or a list in it, is larger than this route accepts. */
+            413: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": {
+                        detail: unknown;
+                    };
+                };
+            };
+            /** @description The request failed validation (an HTTPValidationError), or names something this route cannot act on; detail says what. */
             422: {
                 headers: {
                     [name: string]: unknown;
                 };
                 content: {
-                    "application/json": components["schemas"]["HTTPValidationError"];
+                    "application/json": components["schemas"]["HTTPValidationError"] | {
+                        detail: unknown;
+                    };
+                };
+            };
+            /** @description A service this route calls answered with an error. */
+            502: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": {
+                        detail: unknown;
+                    };
                 };
             };
         };
@@ -17498,13 +23956,39 @@ export interface operations {
                     "application/json": components["schemas"]["RunFolderInspectResponse"];
                 };
             };
-            /** @description Validation Error */
+            /** @description No credential, or one that is malformed, invalid or revoked. */
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": {
+                        detail: unknown;
+                    };
+                };
+            };
+            /** @description The caller is authenticated but lacks the kind, role, scope or study access this route needs, or does not own the resource. */
+            403: {
+                headers: {
+                    /** @description Present on a missing-scope 403 when the caller's role grants the scope but the token does not carry it; a token minted with that scope fixes it. */
+                    "X-Qiita-Stale-Token-Scope"?: string;
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": {
+                        detail: unknown;
+                    };
+                };
+            };
+            /** @description The request failed validation (an HTTPValidationError), or names something this route cannot act on; detail says what. */
             422: {
                 headers: {
                     [name: string]: unknown;
                 };
                 content: {
-                    "application/json": components["schemas"]["HTTPValidationError"];
+                    "application/json": components["schemas"]["HTTPValidationError"] | {
+                        detail: unknown;
+                    };
                 };
             };
         };
@@ -17529,6 +24013,30 @@ export interface operations {
                 };
                 content: {
                     "application/json": components["schemas"]["UploadCreateResponse"];
+                };
+            };
+            /** @description No credential, or one that is malformed, invalid or revoked. */
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": {
+                        detail: unknown;
+                    };
+                };
+            };
+            /** @description The caller is authenticated but lacks the kind, role, scope or study access this route needs, or does not own the resource. */
+            403: {
+                headers: {
+                    /** @description Present on a missing-scope 403 when the caller's role grants the scope but the token does not carry it; a token minted with that scope fixes it. */
+                    "X-Qiita-Stale-Token-Scope"?: string;
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": {
+                        detail: unknown;
+                    };
                 };
             };
             /** @description Validation Error */
@@ -17566,6 +24074,52 @@ export interface operations {
                     "application/json": components["schemas"]["UploadResponse"];
                 };
             };
+            /** @description No credential, or one that is malformed, invalid or revoked. */
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": {
+                        detail: unknown;
+                    };
+                };
+            };
+            /** @description The caller is authenticated but lacks the kind, role, scope or study access this route needs, or does not own the resource. */
+            403: {
+                headers: {
+                    /** @description Present on a missing-scope 403 when the caller's role grants the scope but the token does not carry it; a token minted with that scope fixes it. */
+                    "X-Qiita-Stale-Token-Scope"?: string;
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": {
+                        detail: unknown;
+                    };
+                };
+            };
+            /** @description The resource, or one the request names, does not exist or is hidden from the caller. */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": {
+                        detail: unknown;
+                    };
+                };
+            };
+            /** @description The request conflicts with the stored state; detail says how. */
+            409: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": {
+                        detail: unknown;
+                    };
+                };
+            };
             /** @description Validation Error */
             422: {
                 headers: {
@@ -17595,6 +24149,41 @@ export interface operations {
                 };
                 content: {
                     "application/json": components["schemas"]["UploadResponse"];
+                };
+            };
+            /** @description No credential, or one that is malformed, invalid or revoked. */
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": {
+                        detail: unknown;
+                    };
+                };
+            };
+            /** @description The caller is authenticated but lacks the kind, role, scope or study access this route needs, or does not own the resource. */
+            403: {
+                headers: {
+                    /** @description Present on a missing-scope 403 when the caller's role grants the scope but the token does not carry it; a token minted with that scope fixes it. */
+                    "X-Qiita-Stale-Token-Scope"?: string;
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": {
+                        detail: unknown;
+                    };
+                };
+            };
+            /** @description The resource, or one the request names, does not exist or is hidden from the caller. */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": {
+                        detail: unknown;
+                    };
                 };
             };
             /** @description Validation Error */
@@ -17630,6 +24219,41 @@ export interface operations {
                     "application/json": components["schemas"]["UserResponse"];
                 };
             };
+            /** @description No credential, or one that is malformed, invalid or revoked. */
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": {
+                        detail: unknown;
+                    };
+                };
+            };
+            /** @description The caller is authenticated but lacks the kind, role, scope or study access this route needs, or does not own the resource. */
+            403: {
+                headers: {
+                    /** @description Present on a missing-scope 403 when the caller's role grants the scope but the token does not carry it; a token minted with that scope fixes it. */
+                    "X-Qiita-Stale-Token-Scope"?: string;
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": {
+                        detail: unknown;
+                    };
+                };
+            };
+            /** @description The request conflicts with the stored state; detail says how. */
+            409: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": {
+                        detail: unknown;
+                    };
+                };
+            };
             /** @description Validation Error */
             422: {
                 headers: {
@@ -17659,6 +24283,41 @@ export interface operations {
                     "application/json": components["schemas"]["UserResponse"];
                 };
             };
+            /** @description No credential, or one that is malformed, invalid or revoked. */
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": {
+                        detail: unknown;
+                    };
+                };
+            };
+            /** @description The caller is authenticated but lacks the kind, role, scope or study access this route needs, or does not own the resource. */
+            403: {
+                headers: {
+                    /** @description Present on a missing-scope 403 when the caller's role grants the scope but the token does not carry it; a token minted with that scope fixes it. */
+                    "X-Qiita-Stale-Token-Scope"?: string;
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": {
+                        detail: unknown;
+                    };
+                };
+            };
+            /** @description The resource, or one the request names, does not exist or is hidden from the caller. */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": {
+                        detail: unknown;
+                    };
+                };
+            };
         };
     };
     patch_me_api_v1_user_me_patch: {
@@ -17681,6 +24340,41 @@ export interface operations {
                 };
                 content: {
                     "application/json": components["schemas"]["UserResponse"];
+                };
+            };
+            /** @description No credential, or one that is malformed, invalid or revoked. */
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": {
+                        detail: unknown;
+                    };
+                };
+            };
+            /** @description The caller is authenticated but lacks the kind, role, scope or study access this route needs, or does not own the resource. */
+            403: {
+                headers: {
+                    /** @description Present on a missing-scope 403 when the caller's role grants the scope but the token does not carry it; a token minted with that scope fixes it. */
+                    "X-Qiita-Stale-Token-Scope"?: string;
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": {
+                        detail: unknown;
+                    };
+                };
+            };
+            /** @description The resource, or one the request names, does not exist or is hidden from the caller. */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": {
+                        detail: unknown;
+                    };
                 };
             };
             /** @description Validation Error */
@@ -17712,6 +24406,17 @@ export interface operations {
                     "application/json": components["schemas"]["WhoAmIHumanResponse"] | components["schemas"]["WhoAmIServiceResponse"] | components["schemas"]["WhoAmIAnonymousResponse"];
                 };
             };
+            /** @description No credential, or one that is malformed, invalid or revoked. */
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": {
+                        detail: unknown;
+                    };
+                };
+            };
         };
     };
     mint_pat_api_v1_auth_pat_post: {
@@ -17736,13 +24441,39 @@ export interface operations {
                     "application/json": components["schemas"]["ApiTokenMintResponse"];
                 };
             };
-            /** @description Validation Error */
+            /** @description No credential, or one that is malformed, invalid or revoked. */
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": {
+                        detail: unknown;
+                    };
+                };
+            };
+            /** @description The request failed validation (an HTTPValidationError), or the profile is incomplete (reason, missing_fields) or a requested scope is unknown or above your role (rejected_scopes). */
             422: {
                 headers: {
                     [name: string]: unknown;
                 };
                 content: {
-                    "application/json": components["schemas"]["HTTPValidationError"];
+                    "application/json": components["schemas"]["HTTPValidationError"] | {
+                        detail: unknown;
+                    };
+                };
+            };
+            /** @description The service cannot answer now. With a Retry-After header, the identical request can be retried after it; without one, detail says why. */
+            503: {
+                headers: {
+                    /** @description Seconds to wait before retrying the identical request, when it can be. */
+                    "Retry-After"?: string;
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": {
+                        detail: unknown;
+                    };
                 };
             };
         };
@@ -17765,6 +24496,30 @@ export interface operations {
                     "application/json": components["schemas"]["ApiTokenSummary"][];
                 };
             };
+            /** @description No credential, or one that is malformed, invalid or revoked. */
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": {
+                        detail: unknown;
+                    };
+                };
+            };
+            /** @description The caller is authenticated but lacks the kind, role, scope or study access this route needs, or does not own the resource. */
+            403: {
+                headers: {
+                    /** @description Present on a missing-scope 403 when the caller's role grants the scope but the token does not carry it; a token minted with that scope fixes it. */
+                    "X-Qiita-Stale-Token-Scope"?: string;
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": {
+                        detail: unknown;
+                    };
+                };
+            };
         };
     };
     revoke_own_token_api_v1_auth_token__token_idx__delete: {
@@ -17784,6 +24539,41 @@ export interface operations {
                     [name: string]: unknown;
                 };
                 content?: never;
+            };
+            /** @description No credential, or one that is malformed, invalid or revoked. */
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": {
+                        detail: unknown;
+                    };
+                };
+            };
+            /** @description The caller is authenticated but lacks the kind, role, scope or study access this route needs, or does not own the resource. */
+            403: {
+                headers: {
+                    /** @description Present on a missing-scope 403 when the caller's role grants the scope but the token does not carry it; a token minted with that scope fixes it. */
+                    "X-Qiita-Stale-Token-Scope"?: string;
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": {
+                        detail: unknown;
+                    };
+                };
+            };
+            /** @description The resource, or one the request names, does not exist or is hidden from the caller. */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": {
+                        detail: unknown;
+                    };
+                };
             };
             /** @description Validation Error */
             422: {
@@ -17817,6 +24607,17 @@ export interface operations {
                     "application/json": unknown;
                 };
             };
+            /** @description The request is malformed in a way validation does not catch; detail says how. */
+            400: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": {
+                        detail: unknown;
+                    };
+                };
+            };
             /** @description Validation Error */
             422: {
                 headers: {
@@ -17824,6 +24625,19 @@ export interface operations {
                 };
                 content: {
                     "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+            /** @description The service cannot answer now. With a Retry-After header, the identical request can be retried after it; without one, detail says why. */
+            503: {
+                headers: {
+                    /** @description Seconds to wait before retrying the identical request, when it can be. */
+                    "Retry-After"?: string;
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": {
+                        detail: unknown;
+                    };
                 };
             };
         };
@@ -17848,6 +24662,39 @@ export interface operations {
                     "application/json": unknown;
                 };
             };
+            /** @description The request is malformed in a way validation does not catch; detail says how. */
+            400: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": {
+                        detail: unknown;
+                    };
+                };
+            };
+            /** @description No credential, or one that is malformed, invalid or revoked. */
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": {
+                        detail: unknown;
+                    };
+                };
+            };
+            /** @description The request conflicts with the stored state; detail says how. */
+            409: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": {
+                        detail: unknown;
+                    };
+                };
+            };
             /** @description Validation Error */
             422: {
                 headers: {
@@ -17855,6 +24702,19 @@ export interface operations {
                 };
                 content: {
                     "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+            /** @description The service cannot answer now. With a Retry-After header, the identical request can be retried after it; without one, detail says why. */
+            503: {
+                headers: {
+                    /** @description Seconds to wait before retrying the identical request, when it can be. */
+                    "Retry-After"?: string;
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": {
+                        detail: unknown;
+                    };
                 };
             };
         };
@@ -17879,6 +24739,17 @@ export interface operations {
                 };
                 content: {
                     "application/json": components["schemas"]["ApiTokenMintResponse"];
+                };
+            };
+            /** @description The resource, or one the request names, does not exist or is hidden from the caller. */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": {
+                        detail: unknown;
+                    };
                 };
             };
             /** @description Validation Error */
@@ -17914,13 +24785,50 @@ export interface operations {
                     "application/json": components["schemas"]["ServiceAccountCreateResponse"];
                 };
             };
-            /** @description Validation Error */
+            /** @description No credential, or one that is malformed, invalid or revoked. */
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": {
+                        detail: unknown;
+                    };
+                };
+            };
+            /** @description The caller is authenticated but lacks the kind, role, scope or study access this route needs, or does not own the resource. */
+            403: {
+                headers: {
+                    /** @description Present on a missing-scope 403 when the caller's role grants the scope but the token does not carry it; a token minted with that scope fixes it. */
+                    "X-Qiita-Stale-Token-Scope"?: string;
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": {
+                        detail: unknown;
+                    };
+                };
+            };
+            /** @description The request conflicts with the stored state; detail says how. */
+            409: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": {
+                        detail: unknown;
+                    };
+                };
+            };
+            /** @description The request failed validation (an HTTPValidationError), or a requested scope is unknown or not granted to service accounts (rejected_scopes). */
             422: {
                 headers: {
                     [name: string]: unknown;
                 };
                 content: {
-                    "application/json": components["schemas"]["HTTPValidationError"];
+                    "application/json": components["schemas"]["HTTPValidationError"] | {
+                        detail: unknown;
+                    };
                 };
             };
         };
@@ -17945,6 +24853,41 @@ export interface operations {
                 };
                 content: {
                     "application/json": components["schemas"]["PrincipalLookupResponse"];
+                };
+            };
+            /** @description No credential, or one that is malformed, invalid or revoked. */
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": {
+                        detail: unknown;
+                    };
+                };
+            };
+            /** @description The caller is authenticated but lacks the kind, role, scope or study access this route needs, or does not own the resource. */
+            403: {
+                headers: {
+                    /** @description Present on a missing-scope 403 when the caller's role grants the scope but the token does not carry it; a token minted with that scope fixes it. */
+                    "X-Qiita-Stale-Token-Scope"?: string;
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": {
+                        detail: unknown;
+                    };
+                };
+            };
+            /** @description The resource, or one the request names, does not exist or is hidden from the caller. */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": {
+                        detail: unknown;
+                    };
                 };
             };
             /** @description Validation Error */
@@ -17980,13 +24923,61 @@ export interface operations {
                 };
                 content?: never;
             };
-            /** @description Validation Error */
+            /** @description No credential, or one that is malformed, invalid or revoked. */
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": {
+                        detail: unknown;
+                    };
+                };
+            };
+            /** @description The caller is authenticated but lacks the kind, role, scope or study access this route needs, or does not own the resource. */
+            403: {
+                headers: {
+                    /** @description Present on a missing-scope 403 when the caller's role grants the scope but the token does not carry it; a token minted with that scope fixes it. */
+                    "X-Qiita-Stale-Token-Scope"?: string;
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": {
+                        detail: unknown;
+                    };
+                };
+            };
+            /** @description The resource, or one the request names, does not exist or is hidden from the caller. */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": {
+                        detail: unknown;
+                    };
+                };
+            };
+            /** @description The request conflicts with the stored state; detail says how. */
+            409: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": {
+                        detail: unknown;
+                    };
+                };
+            };
+            /** @description The request failed validation (an HTTPValidationError), or names something this route cannot act on; detail says what. */
             422: {
                 headers: {
                     [name: string]: unknown;
                 };
                 content: {
-                    "application/json": components["schemas"]["HTTPValidationError"];
+                    "application/json": components["schemas"]["HTTPValidationError"] | {
+                        detail: unknown;
+                    };
                 };
             };
         };
@@ -18012,6 +25003,52 @@ export interface operations {
                     [name: string]: unknown;
                 };
                 content?: never;
+            };
+            /** @description No credential, or one that is malformed, invalid or revoked. */
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": {
+                        detail: unknown;
+                    };
+                };
+            };
+            /** @description The caller is authenticated but lacks the kind, role, scope or study access this route needs, or does not own the resource. */
+            403: {
+                headers: {
+                    /** @description Present on a missing-scope 403 when the caller's role grants the scope but the token does not carry it; a token minted with that scope fixes it. */
+                    "X-Qiita-Stale-Token-Scope"?: string;
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": {
+                        detail: unknown;
+                    };
+                };
+            };
+            /** @description The resource, or one the request names, does not exist or is hidden from the caller. */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": {
+                        detail: unknown;
+                    };
+                };
+            };
+            /** @description The request conflicts with the stored state; detail says how. */
+            409: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": {
+                        detail: unknown;
+                    };
+                };
             };
             /** @description Validation Error */
             422: {
@@ -18046,6 +25083,41 @@ export interface operations {
                 };
                 content?: never;
             };
+            /** @description No credential, or one that is malformed, invalid or revoked. */
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": {
+                        detail: unknown;
+                    };
+                };
+            };
+            /** @description The caller is authenticated but lacks the kind, role, scope or study access this route needs, or does not own the resource. */
+            403: {
+                headers: {
+                    /** @description Present on a missing-scope 403 when the caller's role grants the scope but the token does not carry it; a token minted with that scope fixes it. */
+                    "X-Qiita-Stale-Token-Scope"?: string;
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": {
+                        detail: unknown;
+                    };
+                };
+            };
+            /** @description The resource, or one the request names, does not exist or is hidden from the caller. */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": {
+                        detail: unknown;
+                    };
+                };
+            };
             /** @description Validation Error */
             422: {
                 headers: {
@@ -18079,6 +25151,30 @@ export interface operations {
                     "application/json": components["schemas"]["AuthEventResponse"][];
                 };
             };
+            /** @description No credential, or one that is malformed, invalid or revoked. */
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": {
+                        detail: unknown;
+                    };
+                };
+            };
+            /** @description The caller is authenticated but lacks the kind, role, scope or study access this route needs, or does not own the resource. */
+            403: {
+                headers: {
+                    /** @description Present on a missing-scope 403 when the caller's role grants the scope but the token does not carry it; a token minted with that scope fixes it. */
+                    "X-Qiita-Stale-Token-Scope"?: string;
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": {
+                        detail: unknown;
+                    };
+                };
+            };
             /** @description Validation Error */
             422: {
                 headers: {
@@ -18108,6 +25204,41 @@ export interface operations {
                 };
                 content: {
                     "application/json": components["schemas"]["RevokeAllTokensResponse"];
+                };
+            };
+            /** @description No credential, or one that is malformed, invalid or revoked. */
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": {
+                        detail: unknown;
+                    };
+                };
+            };
+            /** @description The caller is authenticated but lacks the kind, role, scope or study access this route needs, or does not own the resource. */
+            403: {
+                headers: {
+                    /** @description Present on a missing-scope 403 when the caller's role grants the scope but the token does not carry it; a token minted with that scope fixes it. */
+                    "X-Qiita-Stale-Token-Scope"?: string;
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": {
+                        detail: unknown;
+                    };
+                };
+            };
+            /** @description The resource, or one the request names, does not exist or is hidden from the caller. */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": {
+                        detail: unknown;
+                    };
                 };
             };
             /** @description Validation Error */
@@ -18141,6 +25272,41 @@ export interface operations {
                 };
                 content: {
                     "application/json": components["schemas"]["OwnerBiosampleIdExportResponse"];
+                };
+            };
+            /** @description No credential, or one that is malformed, invalid or revoked. */
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": {
+                        detail: unknown;
+                    };
+                };
+            };
+            /** @description The caller is authenticated but lacks the kind, role, scope or study access this route needs, or does not own the resource. */
+            403: {
+                headers: {
+                    /** @description Present on a missing-scope 403 when the caller's role grants the scope but the token does not carry it; a token minted with that scope fixes it. */
+                    "X-Qiita-Stale-Token-Scope"?: string;
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": {
+                        detail: unknown;
+                    };
+                };
+            };
+            /** @description The resource, or one the request names, does not exist or is hidden from the caller. */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": {
+                        detail: unknown;
+                    };
                 };
             };
             /** @description Validation Error */
@@ -18180,13 +25346,61 @@ export interface operations {
                     "application/json": components["schemas"]["MaskedReadExportManifest"];
                 };
             };
-            /** @description Validation Error */
+            /** @description No credential, or one that is malformed, invalid or revoked. */
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": {
+                        detail: unknown;
+                    };
+                };
+            };
+            /** @description The caller is authenticated but lacks the kind, role, scope or study access this route needs, or does not own the resource. */
+            403: {
+                headers: {
+                    /** @description Present on a missing-scope 403 when the caller's role grants the scope but the token does not carry it; a token minted with that scope fixes it. */
+                    "X-Qiita-Stale-Token-Scope"?: string;
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": {
+                        detail: unknown;
+                    };
+                };
+            };
+            /** @description The resource, or one the request names, does not exist or is hidden from the caller. */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": {
+                        detail: unknown;
+                    };
+                };
+            };
+            /** @description The request conflicts with the stored state; detail says how. */
+            409: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": {
+                        detail: unknown;
+                    };
+                };
+            };
+            /** @description The request failed validation (an HTTPValidationError), or names something this route cannot act on; detail says what. */
             422: {
                 headers: {
                     [name: string]: unknown;
                 };
                 content: {
-                    "application/json": components["schemas"]["HTTPValidationError"];
+                    "application/json": components["schemas"]["HTTPValidationError"] | {
+                        detail: unknown;
+                    };
                 };
             };
         };
@@ -18213,13 +25427,50 @@ export interface operations {
                     "application/json": components["schemas"]["DoGetTicketResponse"];
                 };
             };
-            /** @description Validation Error */
+            /** @description No credential, or one that is malformed, invalid or revoked. */
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": {
+                        detail: unknown;
+                    };
+                };
+            };
+            /** @description The caller is authenticated but lacks the kind, role, scope or study access this route needs, or does not own the resource. */
+            403: {
+                headers: {
+                    /** @description Present on a missing-scope 403 when the caller's role grants the scope but the token does not carry it; a token minted with that scope fixes it. */
+                    "X-Qiita-Stale-Token-Scope"?: string;
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": {
+                        detail: unknown;
+                    };
+                };
+            };
+            /** @description The request conflicts with the stored state; detail says how. */
+            409: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": {
+                        detail: unknown;
+                    };
+                };
+            };
+            /** @description The request failed validation (an HTTPValidationError), or names something this route cannot act on; detail says what. */
             422: {
                 headers: {
                     [name: string]: unknown;
                 };
                 content: {
-                    "application/json": components["schemas"]["HTTPValidationError"];
+                    "application/json": components["schemas"]["HTTPValidationError"] | {
+                        detail: unknown;
+                    };
                 };
             };
         };
@@ -18246,6 +25497,30 @@ export interface operations {
                 };
                 content: {
                     "application/json": components["schemas"]["OutputEquivalenceListResponse"];
+                };
+            };
+            /** @description No credential, or one that is malformed, invalid or revoked. */
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": {
+                        detail: unknown;
+                    };
+                };
+            };
+            /** @description The caller is authenticated but lacks the kind, role, scope or study access this route needs, or does not own the resource. */
+            403: {
+                headers: {
+                    /** @description Present on a missing-scope 403 when the caller's role grants the scope but the token does not carry it; a token minted with that scope fixes it. */
+                    "X-Qiita-Stale-Token-Scope"?: string;
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": {
+                        detail: unknown;
+                    };
                 };
             };
             /** @description Validation Error */
@@ -18281,13 +25556,61 @@ export interface operations {
                     "application/json": components["schemas"]["OutputEquivalence"];
                 };
             };
-            /** @description Validation Error */
+            /** @description No credential, or one that is malformed, invalid or revoked. */
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": {
+                        detail: unknown;
+                    };
+                };
+            };
+            /** @description The caller is authenticated but lacks the kind, role, scope or study access this route needs, or does not own the resource. */
+            403: {
+                headers: {
+                    /** @description Present on a missing-scope 403 when the caller's role grants the scope but the token does not carry it; a token minted with that scope fixes it. */
+                    "X-Qiita-Stale-Token-Scope"?: string;
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": {
+                        detail: unknown;
+                    };
+                };
+            };
+            /** @description The resource, or one the request names, does not exist or is hidden from the caller. */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": {
+                        detail: unknown;
+                    };
+                };
+            };
+            /** @description The request conflicts with the stored state; detail says how. */
+            409: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": {
+                        detail: unknown;
+                    };
+                };
+            };
+            /** @description The request failed validation (an HTTPValidationError), or names something this route cannot act on; detail says what. */
             422: {
                 headers: {
                     [name: string]: unknown;
                 };
                 content: {
-                    "application/json": components["schemas"]["HTTPValidationError"];
+                    "application/json": components["schemas"]["HTTPValidationError"] | {
+                        detail: unknown;
+                    };
                 };
             };
         };
@@ -18310,6 +25633,41 @@ export interface operations {
                 };
                 content: {
                     "application/json": components["schemas"]["OutputEquivalenceDetail"];
+                };
+            };
+            /** @description No credential, or one that is malformed, invalid or revoked. */
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": {
+                        detail: unknown;
+                    };
+                };
+            };
+            /** @description The caller is authenticated but lacks the kind, role, scope or study access this route needs, or does not own the resource. */
+            403: {
+                headers: {
+                    /** @description Present on a missing-scope 403 when the caller's role grants the scope but the token does not carry it; a token minted with that scope fixes it. */
+                    "X-Qiita-Stale-Token-Scope"?: string;
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": {
+                        detail: unknown;
+                    };
+                };
+            };
+            /** @description The resource, or one the request names, does not exist or is hidden from the caller. */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": {
+                        detail: unknown;
+                    };
                 };
             };
             /** @description Validation Error */
@@ -18347,13 +25705,74 @@ export interface operations {
                     "application/json": components["schemas"]["OutputEquivalence"];
                 };
             };
-            /** @description Validation Error */
+            /** @description No credential, or one that is malformed, invalid or revoked. */
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": {
+                        detail: unknown;
+                    };
+                };
+            };
+            /** @description The caller is authenticated but lacks the kind, role, scope or study access this route needs, or does not own the resource. */
+            403: {
+                headers: {
+                    /** @description Present on a missing-scope 403 when the caller's role grants the scope but the token does not carry it; a token minted with that scope fixes it. */
+                    "X-Qiita-Stale-Token-Scope"?: string;
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": {
+                        detail: unknown;
+                    };
+                };
+            };
+            /** @description The resource, or one the request names, does not exist or is hidden from the caller. */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": {
+                        detail: unknown;
+                    };
+                };
+            };
+            /** @description The request conflicts with the stored state; detail says how. */
+            409: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": {
+                        detail: unknown;
+                    };
+                };
+            };
+            /** @description The request failed validation (an HTTPValidationError), or names something this route cannot act on; detail says what. */
             422: {
                 headers: {
                     [name: string]: unknown;
                 };
                 content: {
-                    "application/json": components["schemas"]["HTTPValidationError"];
+                    "application/json": components["schemas"]["HTTPValidationError"] | {
+                        detail: unknown;
+                    };
+                };
+            };
+            /** @description The service cannot answer now. With a Retry-After header, the identical request can be retried after it; without one, detail says why. */
+            503: {
+                headers: {
+                    /** @description Seconds to wait before retrying the identical request, when it can be. */
+                    "Retry-After"?: string;
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": {
+                        detail: unknown;
+                    };
                 };
             };
         };
@@ -18382,6 +25801,52 @@ export interface operations {
                     "application/json": components["schemas"]["OutputEquivalence"];
                 };
             };
+            /** @description No credential, or one that is malformed, invalid or revoked. */
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": {
+                        detail: unknown;
+                    };
+                };
+            };
+            /** @description The caller is authenticated but lacks the kind, role, scope or study access this route needs, or does not own the resource. */
+            403: {
+                headers: {
+                    /** @description Present on a missing-scope 403 when the caller's role grants the scope but the token does not carry it; a token minted with that scope fixes it. */
+                    "X-Qiita-Stale-Token-Scope"?: string;
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": {
+                        detail: unknown;
+                    };
+                };
+            };
+            /** @description The resource, or one the request names, does not exist or is hidden from the caller. */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": {
+                        detail: unknown;
+                    };
+                };
+            };
+            /** @description The request conflicts with the stored state; detail says how. */
+            409: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": {
+                        detail: unknown;
+                    };
+                };
+            };
             /** @description Validation Error */
             422: {
                 headers: {
@@ -18389,6 +25854,19 @@ export interface operations {
                 };
                 content: {
                     "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+            /** @description The service cannot answer now. With a Retry-After header, the identical request can be retried after it; without one, detail says why. */
+            503: {
+                headers: {
+                    /** @description Seconds to wait before retrying the identical request, when it can be. */
+                    "Retry-After"?: string;
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": {
+                        detail: unknown;
+                    };
                 };
             };
         };
@@ -18415,13 +25893,50 @@ export interface operations {
                     "application/json": components["schemas"]["DefinitionGroupResolveResponse"];
                 };
             };
-            /** @description Validation Error */
+            /** @description No credential, or one that is malformed, invalid or revoked. */
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": {
+                        detail: unknown;
+                    };
+                };
+            };
+            /** @description The caller is authenticated but lacks the kind, role, scope or study access this route needs, or does not own the resource. */
+            403: {
+                headers: {
+                    /** @description Present on a missing-scope 403 when the caller's role grants the scope but the token does not carry it; a token minted with that scope fixes it. */
+                    "X-Qiita-Stale-Token-Scope"?: string;
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": {
+                        detail: unknown;
+                    };
+                };
+            };
+            /** @description The resource, or one the request names, does not exist or is hidden from the caller. */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": {
+                        detail: unknown;
+                    };
+                };
+            };
+            /** @description The request failed validation (an HTTPValidationError), or names something this route cannot act on; detail says what. */
             422: {
                 headers: {
                     [name: string]: unknown;
                 };
                 content: {
-                    "application/json": components["schemas"]["HTTPValidationError"];
+                    "application/json": components["schemas"]["HTTPValidationError"] | {
+                        detail: unknown;
+                    };
                 };
             };
         };
@@ -18451,13 +25966,74 @@ export interface operations {
                     "application/json": components["schemas"]["DefinitionSettingsEdit"];
                 };
             };
-            /** @description Validation Error */
+            /** @description No credential, or one that is malformed, invalid or revoked. */
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": {
+                        detail: unknown;
+                    };
+                };
+            };
+            /** @description The caller is authenticated but lacks the kind, role, scope or study access this route needs, or does not own the resource. */
+            403: {
+                headers: {
+                    /** @description Present on a missing-scope 403 when the caller's role grants the scope but the token does not carry it; a token minted with that scope fixes it. */
+                    "X-Qiita-Stale-Token-Scope"?: string;
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": {
+                        detail: unknown;
+                    };
+                };
+            };
+            /** @description The resource, or one the request names, does not exist or is hidden from the caller. */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": {
+                        detail: unknown;
+                    };
+                };
+            };
+            /** @description The request conflicts with the stored state; detail says how. */
+            409: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": {
+                        detail: unknown;
+                    };
+                };
+            };
+            /** @description The request failed validation (an HTTPValidationError), or names something this route cannot act on; detail says what. */
             422: {
                 headers: {
                     [name: string]: unknown;
                 };
                 content: {
-                    "application/json": components["schemas"]["HTTPValidationError"];
+                    "application/json": components["schemas"]["HTTPValidationError"] | {
+                        detail: unknown;
+                    };
+                };
+            };
+            /** @description The service cannot answer now. With a Retry-After header, the identical request can be retried after it; without one, detail says why. */
+            503: {
+                headers: {
+                    /** @description Seconds to wait before retrying the identical request, when it can be. */
+                    "Retry-After"?: string;
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": {
+                        detail: unknown;
+                    };
                 };
             };
         };
@@ -18496,6 +26072,30 @@ export interface operations {
                     "application/json": components["schemas"]["WorkTicketListResponse"];
                 };
             };
+            /** @description No credential, or one that is malformed, invalid or revoked. */
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": {
+                        detail: unknown;
+                    };
+                };
+            };
+            /** @description The caller is authenticated but lacks the kind, role, scope or study access this route needs, or does not own the resource. */
+            403: {
+                headers: {
+                    /** @description Present on a missing-scope 403 when the caller's role grants the scope but the token does not carry it; a token minted with that scope fixes it. */
+                    "X-Qiita-Stale-Token-Scope"?: string;
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": {
+                        detail: unknown;
+                    };
+                };
+            };
             /** @description Validation Error */
             422: {
                 headers: {
@@ -18529,13 +26129,96 @@ export interface operations {
                     "application/json": components["schemas"]["WorkTicketResponse"];
                 };
             };
-            /** @description Validation Error */
+            /** @description The request is malformed in a way validation does not catch; detail says how. */
+            400: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": {
+                        detail: unknown;
+                    };
+                };
+            };
+            /** @description No credential, or one that is malformed, invalid or revoked. */
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": {
+                        detail: unknown;
+                    };
+                };
+            };
+            /** @description The caller is authenticated but lacks the kind, role, scope or study access this route needs, or does not own the resource. */
+            403: {
+                headers: {
+                    /** @description Present on a missing-scope 403 when the caller's role grants the scope but the token does not carry it; a token minted with that scope fixes it. */
+                    "X-Qiita-Stale-Token-Scope"?: string;
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": {
+                        detail: unknown;
+                    };
+                };
+            };
+            /** @description The resource, or one the request names, does not exist or is hidden from the caller. */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": {
+                        detail: unknown;
+                    };
+                };
+            };
+            /** @description The request conflicts with the stored state; detail says how. */
+            409: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": {
+                        detail: unknown;
+                    };
+                };
+            };
+            /** @description The action or workflow version the request runs exists but is deprecated. */
+            410: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": {
+                        detail: unknown;
+                    };
+                };
+            };
+            /** @description The request failed validation (an HTTPValidationError), or names something this route cannot act on; detail says what. */
             422: {
                 headers: {
                     [name: string]: unknown;
                 };
                 content: {
-                    "application/json": components["schemas"]["HTTPValidationError"];
+                    "application/json": components["schemas"]["HTTPValidationError"] | {
+                        detail: unknown;
+                    };
+                };
+            };
+            /** @description The service cannot answer now. With a Retry-After header, the identical request can be retried after it; without one, detail says why. */
+            503: {
+                headers: {
+                    /** @description Seconds to wait before retrying the identical request, when it can be. */
+                    "Retry-After"?: string;
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": {
+                        detail: unknown;
+                    };
                 };
             };
         };
@@ -18556,6 +26239,30 @@ export interface operations {
                 };
                 content: {
                     "application/json": components["schemas"]["FanoutListResponse"];
+                };
+            };
+            /** @description No credential, or one that is malformed, invalid or revoked. */
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": {
+                        detail: unknown;
+                    };
+                };
+            };
+            /** @description The caller is authenticated but lacks the kind, role, scope or study access this route needs, or does not own the resource. */
+            403: {
+                headers: {
+                    /** @description Present on a missing-scope 403 when the caller's role grants the scope but the token does not carry it; a token minted with that scope fixes it. */
+                    "X-Qiita-Stale-Token-Scope"?: string;
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": {
+                        detail: unknown;
+                    };
                 };
             };
         };
@@ -18585,6 +26292,41 @@ export interface operations {
                     "application/json": components["schemas"]["FanoutPumpResponse"];
                 };
             };
+            /** @description No credential, or one that is malformed, invalid or revoked. */
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": {
+                        detail: unknown;
+                    };
+                };
+            };
+            /** @description The caller is authenticated but lacks the kind, role, scope or study access this route needs, or does not own the resource. */
+            403: {
+                headers: {
+                    /** @description Present on a missing-scope 403 when the caller's role grants the scope but the token does not carry it; a token minted with that scope fixes it. */
+                    "X-Qiita-Stale-Token-Scope"?: string;
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": {
+                        detail: unknown;
+                    };
+                };
+            };
+            /** @description The resource, or one the request names, does not exist or is hidden from the caller. */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": {
+                        detail: unknown;
+                    };
+                };
+            };
             /** @description Validation Error */
             422: {
                 headers: {
@@ -18592,6 +26334,19 @@ export interface operations {
                 };
                 content: {
                     "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+            /** @description The service cannot answer now. With a Retry-After header, the identical request can be retried after it; without one, detail says why. */
+            503: {
+                headers: {
+                    /** @description Seconds to wait before retrying the identical request, when it can be. */
+                    "Retry-After"?: string;
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": {
+                        detail: unknown;
+                    };
                 };
             };
         };
@@ -18617,6 +26372,41 @@ export interface operations {
                     "application/json": components["schemas"]["FanoutPumpResponse"];
                 };
             };
+            /** @description No credential, or one that is malformed, invalid or revoked. */
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": {
+                        detail: unknown;
+                    };
+                };
+            };
+            /** @description The caller is authenticated but lacks the kind, role, scope or study access this route needs, or does not own the resource. */
+            403: {
+                headers: {
+                    /** @description Present on a missing-scope 403 when the caller's role grants the scope but the token does not carry it; a token minted with that scope fixes it. */
+                    "X-Qiita-Stale-Token-Scope"?: string;
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": {
+                        detail: unknown;
+                    };
+                };
+            };
+            /** @description The resource, or one the request names, does not exist or is hidden from the caller. */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": {
+                        detail: unknown;
+                    };
+                };
+            };
             /** @description Validation Error */
             422: {
                 headers: {
@@ -18624,6 +26414,19 @@ export interface operations {
                 };
                 content: {
                     "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+            /** @description The service cannot answer now. With a Retry-After header, the identical request can be retried after it; without one, detail says why. */
+            503: {
+                headers: {
+                    /** @description Seconds to wait before retrying the identical request, when it can be. */
+                    "Retry-After"?: string;
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": {
+                        detail: unknown;
+                    };
                 };
             };
         };
@@ -18644,6 +26447,30 @@ export interface operations {
                 };
                 content: {
                     "application/json": components["schemas"]["DispatchCapStatus"];
+                };
+            };
+            /** @description No credential, or one that is malformed, invalid or revoked. */
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": {
+                        detail: unknown;
+                    };
+                };
+            };
+            /** @description The caller is authenticated but lacks the kind, role, scope or study access this route needs, or does not own the resource. */
+            403: {
+                headers: {
+                    /** @description Present on a missing-scope 403 when the caller's role grants the scope but the token does not carry it; a token minted with that scope fixes it. */
+                    "X-Qiita-Stale-Token-Scope"?: string;
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": {
+                        detail: unknown;
+                    };
                 };
             };
         };
@@ -18670,13 +26497,39 @@ export interface operations {
                     "application/json": components["schemas"]["DispatchCapStatus"];
                 };
             };
-            /** @description Validation Error */
+            /** @description No credential, or one that is malformed, invalid or revoked. */
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": {
+                        detail: unknown;
+                    };
+                };
+            };
+            /** @description The caller is authenticated but lacks the kind, role, scope or study access this route needs, or does not own the resource. */
+            403: {
+                headers: {
+                    /** @description Present on a missing-scope 403 when the caller's role grants the scope but the token does not carry it; a token minted with that scope fixes it. */
+                    "X-Qiita-Stale-Token-Scope"?: string;
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": {
+                        detail: unknown;
+                    };
+                };
+            };
+            /** @description The request failed validation (an HTTPValidationError), or names something this route cannot act on; detail says what. */
             422: {
                 headers: {
                     [name: string]: unknown;
                 };
                 content: {
-                    "application/json": components["schemas"]["HTTPValidationError"];
+                    "application/json": components["schemas"]["HTTPValidationError"] | {
+                        detail: unknown;
+                    };
                 };
             };
         };
@@ -18699,6 +26552,28 @@ export interface operations {
                 };
                 content: {
                     "application/json": components["schemas"]["WorkTicket"];
+                };
+            };
+            /** @description No credential, or one that is malformed, invalid or revoked. */
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": {
+                        detail: unknown;
+                    };
+                };
+            };
+            /** @description The resource, or one the request names, does not exist or is hidden from the caller. */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": {
+                        detail: unknown;
+                    };
                 };
             };
             /** @description Validation Error */
@@ -18738,6 +26613,28 @@ export interface operations {
                     "application/json": components["schemas"]["WorkTicketStepLogs"];
                 };
             };
+            /** @description No credential, or one that is malformed, invalid or revoked. */
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": {
+                        detail: unknown;
+                    };
+                };
+            };
+            /** @description The resource, or one the request names, does not exist or is hidden from the caller. */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": {
+                        detail: unknown;
+                    };
+                };
+            };
             /** @description Validation Error */
             422: {
                 headers: {
@@ -18769,13 +26666,85 @@ export interface operations {
                     "application/json": components["schemas"]["WorkTicketResponse"];
                 };
             };
-            /** @description Validation Error */
+            /** @description No credential, or one that is malformed, invalid or revoked. */
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": {
+                        detail: unknown;
+                    };
+                };
+            };
+            /** @description The caller is authenticated but lacks the kind, role, scope or study access this route needs, or does not own the resource. */
+            403: {
+                headers: {
+                    /** @description Present on a missing-scope 403 when the caller's role grants the scope but the token does not carry it; a token minted with that scope fixes it. */
+                    "X-Qiita-Stale-Token-Scope"?: string;
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": {
+                        detail: unknown;
+                    };
+                };
+            };
+            /** @description The resource, or one the request names, does not exist or is hidden from the caller. */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": {
+                        detail: unknown;
+                    };
+                };
+            };
+            /** @description The request conflicts with the stored state; detail says how. */
+            409: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": {
+                        detail: unknown;
+                    };
+                };
+            };
+            /** @description The action or workflow version the request runs exists but is deprecated. */
+            410: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": {
+                        detail: unknown;
+                    };
+                };
+            };
+            /** @description The request failed validation (an HTTPValidationError), or names something this route cannot act on; detail says what. */
             422: {
                 headers: {
                     [name: string]: unknown;
                 };
                 content: {
-                    "application/json": components["schemas"]["HTTPValidationError"];
+                    "application/json": components["schemas"]["HTTPValidationError"] | {
+                        detail: unknown;
+                    };
+                };
+            };
+            /** @description The service cannot answer now. With a Retry-After header, the identical request can be retried after it; without one, detail says why. */
+            503: {
+                headers: {
+                    /** @description Seconds to wait before retrying the identical request, when it can be. */
+                    "Retry-After"?: string;
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": {
+                        detail: unknown;
+                    };
                 };
             };
         };
@@ -18802,6 +26771,30 @@ export interface operations {
                     "application/json": components["schemas"]["WorkTicketCancelResponse"];
                 };
             };
+            /** @description No credential, or one that is malformed, invalid or revoked. */
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": {
+                        detail: unknown;
+                    };
+                };
+            };
+            /** @description The caller is authenticated but lacks the kind, role, scope or study access this route needs, or does not own the resource. */
+            403: {
+                headers: {
+                    /** @description Present on a missing-scope 403 when the caller's role grants the scope but the token does not carry it; a token minted with that scope fixes it. */
+                    "X-Qiita-Stale-Token-Scope"?: string;
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": {
+                        detail: unknown;
+                    };
+                };
+            };
             /** @description Validation Error */
             422: {
                 headers: {
@@ -18809,6 +26802,19 @@ export interface operations {
                 };
                 content: {
                     "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+            /** @description The service cannot answer now. With a Retry-After header, the identical request can be retried after it; without one, detail says why. */
+            503: {
+                headers: {
+                    /** @description Seconds to wait before retrying the identical request, when it can be. */
+                    "Retry-After"?: string;
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": {
+                        detail: unknown;
+                    };
                 };
             };
         };
@@ -18833,6 +26839,30 @@ export interface operations {
                 };
                 content: {
                     "application/json": components["schemas"]["BatchImportListResponse"];
+                };
+            };
+            /** @description No credential, or one that is malformed, invalid or revoked. */
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": {
+                        detail: unknown;
+                    };
+                };
+            };
+            /** @description The caller is authenticated but lacks the kind, role, scope or study access this route needs, or does not own the resource. */
+            403: {
+                headers: {
+                    /** @description Present on a missing-scope 403 when the caller's role grants the scope but the token does not carry it; a token minted with that scope fixes it. */
+                    "X-Qiita-Stale-Token-Scope"?: string;
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": {
+                        detail: unknown;
+                    };
                 };
             };
             /** @description Validation Error */
@@ -18868,13 +26898,52 @@ export interface operations {
                     "application/json": components["schemas"]["BatchImportResponse"];
                 };
             };
-            /** @description Validation Error */
+            /** @description No credential, or one that is malformed, invalid or revoked. */
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": {
+                        detail: unknown;
+                    };
+                };
+            };
+            /** @description The caller is authenticated but lacks the kind, role, scope or study access this route needs, or does not own the resource. */
+            403: {
+                headers: {
+                    /** @description Present on a missing-scope 403 when the caller's role grants the scope but the token does not carry it; a token minted with that scope fixes it. */
+                    "X-Qiita-Stale-Token-Scope"?: string;
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": {
+                        detail: unknown;
+                    };
+                };
+            };
+            /** @description The request failed validation (an HTTPValidationError), or names something this route cannot act on; detail says what. */
             422: {
                 headers: {
                     [name: string]: unknown;
                 };
                 content: {
-                    "application/json": components["schemas"]["HTTPValidationError"];
+                    "application/json": components["schemas"]["HTTPValidationError"] | {
+                        detail: unknown;
+                    };
+                };
+            };
+            /** @description The service cannot answer now. With a Retry-After header, the identical request can be retried after it; without one, detail says why. */
+            503: {
+                headers: {
+                    /** @description Seconds to wait before retrying the identical request, when it can be. */
+                    "Retry-After"?: string;
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": {
+                        detail: unknown;
+                    };
                 };
             };
         };
@@ -18897,6 +26966,41 @@ export interface operations {
                 };
                 content: {
                     "application/json": components["schemas"]["BatchImportStatus"];
+                };
+            };
+            /** @description No credential, or one that is malformed, invalid or revoked. */
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": {
+                        detail: unknown;
+                    };
+                };
+            };
+            /** @description The caller is authenticated but lacks the kind, role, scope or study access this route needs, or does not own the resource. */
+            403: {
+                headers: {
+                    /** @description Present on a missing-scope 403 when the caller's role grants the scope but the token does not carry it; a token minted with that scope fixes it. */
+                    "X-Qiita-Stale-Token-Scope"?: string;
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": {
+                        detail: unknown;
+                    };
+                };
+            };
+            /** @description The resource, or one the request names, does not exist or is hidden from the caller. */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": {
+                        detail: unknown;
+                    };
                 };
             };
             /** @description Validation Error */

@@ -49,7 +49,7 @@ function stub(api: FakeApi) {
     })
     .on('get', '/api/v1/biosample/{biosample_idx}/study/list', ({ params }) => {
       const studies = [...DB.values()].find((d) => d[0] === Number(params.biosample_idx))![2];
-      return { studies: studies.map((study_idx) => ({ study_idx, bioproject_accession: null, ena_study_accession: null })), count: studies.length, truncated: false, caller_system_role: 'wet_lab_admin' as const };
+      return { studies: studies.map((study_idx) => ({ study_idx, export_entity_id: `QS${study_idx}`, title: `Study ${study_idx}`, bioproject_accession: null, ena_study_accession: null, record_view: 'full' as const })), count: studies.length, truncated: false, caller_system_role: 'wet_lab_admin' as const };
     })
     .on('get', '/api/v1/study/{study_idx}', ({ params }) => {
       const s = STUDY[Number(params.study_idx)];

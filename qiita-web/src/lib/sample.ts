@@ -39,12 +39,5 @@ export async function resolveSample(handle: string): Promise<ApiResult<number>> 
 export async function sampleStudies(biosample_idx: number): Promise<ApiResult<SampleStudy[]>> {
   const r = await api.biosampleStudies(biosample_idx);
   if (!r.ok) return r;
-  // Every view of a study record (full, summary, public) carries its handle and title.
-  const recs = await Promise.all(r.data.studies.map((s) => api.studyRecord(s.study_idx)));
-  const studies: SampleStudy[] = [];
-  for (const x of recs) {
-    if (!x.ok) return x;
-    studies.push({ handle: x.data.export_entity_id, title: x.data.title });
-  }
-  return { ok: true, status: 200, data: studies };
+  return { ok: true, status: 200, data: r.data.studies.map((s) => ({ handle: s.export_entity_id, title: s.title })) };
 }

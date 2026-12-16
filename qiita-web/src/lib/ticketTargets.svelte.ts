@@ -28,7 +28,7 @@ async function resolve(t: ScopeTarget): Promise<TargetName | null> {
     case 'prep_sample': {
       const r = await api.prepSampleStudies(t.prep_sample_idx);
       const s = r.ok ? r.data.studies[0] : undefined;
-      return s ? study(s.study_idx) : null;
+      return s && 'study_idx' in s ? study(s.study_idx) : null;
     }
     case 'study_prep':
       return study(t.study_idx);

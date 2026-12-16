@@ -204,7 +204,8 @@ const NO_READS: Record<PoolDemuxState, LineageState> = {
   no_data: 'completed',
   in_flight: 'processing',
   failed: 'failed',
-  not_submitted: 'not_started'
+  not_submitted: 'not_started',
+  not_applicable: 'not_started'
 };
 
 const MASK_STATE: Record<MaskPrepSample['mask_state'], LineageState> = {

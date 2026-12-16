@@ -179,6 +179,14 @@ export const poolCompletion = (o: Partial<S['PoolCompletionStatus']> = {}): S['P
   reference_idx: null,
   demux_state: 'completed',
   sample_count: 2,
+  ingest_completed: 2,
+  ingest_in_flight: 0,
+  ingest_no_data: 0,
+  ingest_cancelled: 0,
+  ingest_failed: 0,
+  ingest_not_submitted: 0,
+  ingest_complete: true,
+  samples_processed: 0,
   samples_completed: 0,
   samples_invalidated: 0,
   samples_in_flight: 0,
@@ -285,7 +293,7 @@ export function stubSamples(api: FakeApi, links: Record<number, number[]> = { 2:
     .on('get', '/api/v1/biosample/{biosample_idx}/study/list', ({ params }) => {
       const ids = links[Number(params.biosample_idx)] ?? [];
       return {
-        studies: ids.map((study_idx) => ({ study_idx, bioproject_accession: null, ena_study_accession: null })),
+        studies: ids.map((study_idx) => ({ study_idx, export_entity_id: STUDIES[study_idx as keyof typeof STUDIES], title: TITLES[study_idx as keyof typeof TITLES], bioproject_accession: null, ena_study_accession: null, record_view: 'full' as const })),
         count: ids.length,
         truncated: false,
         caller_system_role: 'system_admin' as const

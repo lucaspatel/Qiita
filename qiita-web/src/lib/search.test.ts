@@ -22,7 +22,7 @@ vi.mock('./api', () => ({
     biosample: async (idx: number) => (world.handles[idx] ? ok({ export_entity_id: world.handles[idx] }) : err(403)),
     biosampleStudies: async (idx: number) => {
       const l = world.links[idx] ?? [];
-      return typeof l === 'number' ? err(l) : ok({ studies: l.map((study_idx) => ({ study_idx })) });
+      return typeof l === 'number' ? err(l) : ok({ studies: l.map((study_idx) => ({ study_idx, export_entity_id: world.studies[study_idx], title: `Study ${world.studies[study_idx]}` })) });
     },
     studyRecord: async (idx: number) => ok({ export_entity_id: world.studies[idx], title: `Study ${world.studies[idx]}` })
   }
