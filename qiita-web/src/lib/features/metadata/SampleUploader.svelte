@@ -114,6 +114,7 @@
     fileName = f.name;
     result = null;
     submitErr = '';
+    refused = [];
     parse(await f.text());
   }
 
@@ -134,26 +135,27 @@
   let submitErr = $state('');
   // A 409: some sample is already in the study, which no fix to the sheet's values cures.
   let submitConflict = $state(false);
-  // The rows the server refused, as findings on their cells; an edit or a new sheet clears them.
+  // The rows the server refused, as findings on their cells, until a new sheet. A refusal
+  // goes once its cell is edited: the server hasn't seen the new value.
   let refused = $state.raw<Problem[]>([]);
   $effect(() => {
-    void [sheet, changes, idFieldName];
+    void [sheet, idFieldName];
     refused = [];
   });
+  const refusedLeft = $derived(refused.filter((p) => !p.at || !changes.has(`${p.at.row}:${p.at.column}`)));
   /** A refused row's error on the sheet's cell. The request's row `i` is sheet row `toSend[i]`. */
   function onSheet(e: RowError): Problem {
     const row = toSend[e.row];
     const value = (c: string) => sheet.rows[row]?.[c] ?? '';
     if (e.field === 'matrix_tube_id' && tubeColumn) {
       const v = value(tubeColumn);
+      const at = { row, column: tubeColumn, label: sheet.names[row], value: v };
       // A spreadsheet reads a tube ID as a number and drops its leading zero; a cell with no
       // digits at all (a blank's "control sample") names no tube.
-      const fix = /^[0-9]{9}$/.test(v)
-        ? { value: `0${v}`, label: `0${v} (leading zero restored)`, source: 'suggested' as const }
-        : /^[^0-9]*$/.test(v)
-          ? { value: '', label: 'cleared: not a tube ID', source: 'suggested' as const }
-          : undefined;
-      return { level: 'error', message: 'not a 10-digit tube ID', at: { row, column: tubeColumn, label: sheet.names[row], value: v }, ...(fix && { fix }) };
+      if (/^[0-9]{9}$/.test(v))
+        return { level: 'error', message: 'tube ID missing its leading zero', at, fix: { value: `0${v}`, label: `0${v}`, source: 'suggested' } };
+      if (/^[^0-9]*$/.test(v)) return { level: 'error', message: 'not a tube ID', at, fix: { value: '', label: 'cleared', source: 'suggested' } };
+      return { level: 'error', message: 'not a 10-digit tube ID', at };
     }
     const name = e.field?.startsWith('metadata.') ? e.field.slice('metadata.'.length) : null;
     const column = (name && (metadataColumns.find((c) => c.name === name)?.key ?? name)) || SAMPLE_NAME;
@@ -253,9 +255,8 @@
       loaded = false;
       fileName = '';
     } else if ('refused' in r) {
+      // Listed with the sheet's other findings, on their cells: no banner to repeat them.
       refused = r.refused.map(onSheet);
-      const n = new Set(r.refused.map((e) => e.row)).size;
-      submitErr = `Qiita refused ${n} row${n === 1 ? '' : 's'}: see the problems below.`;
     } else {
       submitErr = errorText(r);
     }
@@ -393,7 +394,7 @@
         {columns}
         names={sheet.names}
         rows={sheet.rows}
-        {refused}
+        refused={refusedLeft}
         idColumn={{ label: SAMPLE_NAME, values: sheet.names }}
         bind:changes
         editable

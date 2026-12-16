@@ -111,7 +111,8 @@ test("a units field's only allowed value is offered for every bad cell, Apply to
 
   const group = (text: string) => findings(page).locator('li', { hasText: text });
   const height = group("'not provided' is not an allowed value. Allowed: cm.");
-  await expect(height.getByText("'not provided' → 'cm'")).toBeVisible();
+  // Each bad cell shows its own change.
+  await expect(height.getByText("'not provided' → 'cm'")).toHaveCount(3);
   await expect(height.getByRole('button', { name: 'Apply to 3' })).toBeVisible();
   // One bad cell is one Apply; a list of several allowed values proposes none of them.
   await expect(group("'inches' is not an allowed value").getByRole('button', { name: /^Apply/ })).toHaveCount(1);

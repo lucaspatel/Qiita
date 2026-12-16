@@ -397,9 +397,11 @@ test("the server's refusal of rows is listed and marked on their cells, not dump
   }));
   await load(page, tsv(humans(3).map((r, i) => ({ ...r, tube_id: i < 2 ? `36438970${i}` : '0364389709' }))));
   await uploadButton(page).click();
-  await expect(dialog.getByText('Qiita refused 2 rows: see the problems below.')).toBeVisible();
+  const item = findings(page).locator('li', { hasText: 'tube ID missing its leading zero' });
+  await expect(item).toBeVisible();
+  // Listed on the sheet, not repeated in a banner or as the server's pattern.
+  await expect(dialog.getByText('No samples were created')).toHaveCount(0);
   await expect(dialog.getByText(tube)).toHaveCount(0);
-  const item = findings(page).locator('li', { hasText: 'not a 10-digit tube ID' });
   await expect(item.getByRole('button', { name: 'gut.1' })).toBeVisible();
   await expect(item.getByRole('button', { name: 'gut.2' })).toBeVisible();
   await flagged(await cell(page, 'tube_id', 0));
@@ -421,7 +423,11 @@ test('refused tube IDs, a lost leading zero or a note in place of a tube, are fi
   // A blank's tube cell holds a note, not a tube.
   await load(page, tsv(humans(3).map((r, i) => ({ ...r, tube_id: i < 2 ? `36438970${i}` : 'control sample' }))));
   await uploadButton(page).click();
-  await findings(page).getByRole('button', { name: 'Apply all 3' }).click();
+  // Two kinds, each line showing its own change.
+  await expect(findings(page).locator('li', { hasText: 'tube ID missing its leading zero' }).getByText("'364389701' → '0364389701'")).toBeVisible();
+  await expect(findings(page).locator('li', { hasText: 'not a tube ID' }).getByText("'control sample' →")).toBeVisible();
+  await findings(page).getByRole('button', { name: 'Apply all 2' }).click();
+  await findings(page).getByRole('button', { name: 'Apply' }).click();
   expect(await columnValues(page, 'tube_id')).toEqual(['0364389700', '0364389701', '']);
   await uploadButton(page).click();
   await expect(dialog.getByText(/✓ Created 3 biosamples/)).toBeVisible();

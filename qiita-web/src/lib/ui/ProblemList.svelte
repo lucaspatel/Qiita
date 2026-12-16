@@ -158,7 +158,7 @@
                   {@const f = p.fix!}
                   {@render chip(p)}
                   <span class="truncate font-mono text-gray-600" title={f.label}>
-                    {#if run}{quote(p.at!.value)} → <span class="text-gray-900">{quote(f.value)}</span>{/if}
+                    {quote(p.at!.value)} → <span class="text-gray-900">{quote(f.value)}</span>
                   </span>
                   <span class="flex items-center gap-1.5">
                     <Button size="xs" variant="outline" title={f.label} onclick={() => onfix?.([p])}
