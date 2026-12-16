@@ -27,10 +27,9 @@ from qiita_common.api_paths import (
     PATH_BIOSAMPLE_FIELD_EXCEPTION,
     PATH_BIOSAMPLE_GLOBAL_FIELD_PREFIX,
     PATH_BIOSAMPLE_GLOBAL_FIELD_ROOT,
+    PATH_BIOSAMPLE_GLOBAL_FIELD_TERM,
     PATH_BIOSAMPLE_LIST_BY_STUDY,
     PATH_BIOSAMPLE_LOOKUP,
-    PATH_BIOSAMPLE_LOOKUP_BY_ACCESSION,
-    PATH_BIOSAMPLE_LOOKUP_BY_MATRIX_TUBE_ID,
     PATH_BIOSAMPLE_LOOKUP_BY_STUDY,
     PATH_BIOSAMPLE_METADATA_BY_STUDY,
     PATH_BIOSAMPLE_METADATA_BY_STUDY_UNIQUE_FIELD,
@@ -47,7 +46,6 @@ from qiita_common.auth_constants import Scope, SystemRole
 from qiita_common.hashing import canonical_json
 from qiita_common.http_headers import ETAG_HEADER, IF_MATCH_HEADER
 from qiita_common.models import (
-    IDX_KEY,
     UNIQUE_FIELD_KEY,
     BiosampleBulkImportBlankCells,
     BiosampleBulkImportGlobalFieldColumn,
@@ -62,8 +60,6 @@ from qiita_common.models import (
     BiosampleGlobalFieldResponse,
     BiosampleImportRequest,
     BiosampleImportResponse,
-    BiosampleLookupByAccessionRequest,
-    BiosampleLookupByMatrixTubeIdRequest,
     BiosampleLookupRequest,
     BiosampleMetadataWriteByUniqueFieldResponse,
     BiosamplePatchRequest,
@@ -90,9 +86,10 @@ from qiita_common.models import (
     SampleMetadataWriteResponse,
     SampleStudyFieldPatchRequest,
     SampleUniqueFieldRef,
-    StudyListItem,
     StudyListResponse,
+    StudyRecordView,
     StudyScopedBiosampleResponse,
+    TerminologyTermResponse,
     Tier,
 )
 from qiita_common.models.biosample import (
@@ -107,8 +104,8 @@ from ..auth.guards import (
     caller_metadata_tiers,
     classify_owned_resource_refusal,
     filter_studies_caller_can_read,
+    no_read_path_detail,
     raise_for_owned_resource_refusal,
-    require_biosample_exists,
     require_complete_profile,
     require_eligible_owner,
     require_human,
@@ -118,9 +115,11 @@ from ..auth.guards import (
     require_study_exists,
     resource_not_found_detail,
     resource_retired_detail,
+    study_record_view,
 )
-from ..auth.principal import HumanUser, Principal
+from ..auth.principal import HumanUser, Principal, get_current_principal
 from ..deps import TxConnFactory, get_db_pool, get_snapshot_conn_factory, get_tx_conn_factory
+from ..error_responses import error_responses, unprocessable_or
 from ..natural_key_resolution import classify_roster, fetch_roster_facts
 from ..preflight_presubmit import (
     LegacySampleNameFieldError,
@@ -172,7 +171,7 @@ from ..repositories.exported_entity import (
     fetch_exported_entities,
     require_export_entity_id,
 )
-from ..repositories.study_access import CallerMetadataTiers
+from ..repositories.study_access import CallerMetadataTiers, fetch_caller_study_access_batch
 from ._field_exception import (
     delete_field_exception_or_raise,
     put_and_map_field_exception,
@@ -181,11 +180,12 @@ from ._field_exception import (
 from ._helpers import (
     GENERIC_CHECK_VIOLATION,
     GENERIC_FK_VIOLATION,
+    GLOBAL_FIELD_TERMS_RESPONSES,
     SAMPLE_METADATA_WRITE_ERRORS,
     SAMPLE_STUDIES_HARD_CAP,
     UNIQUE_FIELD_LOOKUP_ERRORS,
     build_idxs_list_response,
-    cap_rows,
+    build_study_list_response,
     create_and_map_study_field,
     detail_for_retired_link,
     detail_for_retired_unique_field_entity,
@@ -201,6 +201,7 @@ from ._helpers import (
     raise_http_for_unique_field_lookup_error,
     raise_transient_retry,
     read_and_map_study_field,
+    read_global_field_terms,
     read_study_scoped_entity,
     representation_etag,
     require_etag_match,
@@ -297,7 +298,7 @@ _PRESUBMIT_OWNER_FIELD_WORDING = _OwnerFieldWording(
 )
 
 
-@router.post(PATH_BIOSAMPLE_BY_STUDY, status_code=201)
+@router.post(PATH_BIOSAMPLE_BY_STUDY, status_code=201, responses=error_responses(409, 503))
 async def import_biosample(
     study_idx: Annotated[int, Field(gt=0)],
     body: BiosampleImportRequest,
@@ -757,7 +758,7 @@ async def _create_new_column_fields(
         )
 
 
-@router.post(PATH_BIOSAMPLE_BULK_BY_STUDY, status_code=201)
+@router.post(PATH_BIOSAMPLE_BULK_BY_STUDY, status_code=201, responses=error_responses(409, 503))
 async def import_biosamples_bulk(
     study_idx: Annotated[int, Field(gt=0)],
     body: BiosampleBulkImportRequest,
@@ -881,7 +882,9 @@ async def import_biosamples_bulk(
     return BiosampleBulkImportResponse(results=results)
 
 
-@router.post(PATH_BIOSAMPLE_STUDY_FIELD_BY_STUDY, status_code=201)
+@router.post(
+    PATH_BIOSAMPLE_STUDY_FIELD_BY_STUDY, status_code=201, responses=error_responses(409, 503)
+)
 async def create_biosample_field(
     study_idx: Annotated[int, Field(gt=0)],
     body: BiosampleStudyFieldCreateRequest,
@@ -1036,6 +1039,23 @@ async def list_biosample_global_fields(
     return fields
 
 
+# same-pattern-ok: cross-entity twin of list_prep_sample_global_field_terms; the
+# spec is the declaration, over the shared read_global_field_terms.
+@global_field_router.get(PATH_BIOSAMPLE_GLOBAL_FIELD_TERM, responses=GLOBAL_FIELD_TERMS_RESPONSES)
+async def list_biosample_global_field_terms(
+    internal_name: str,
+    snapshot: TxConnFactory = Depends(get_snapshot_conn_factory),
+    _principal: Principal = Depends(get_current_principal),
+) -> list[TerminologyTermResponse]:
+    """List the terms a global biosample field accepts.
+
+    Anonymous-OK: terms are vocabulary, not study data.
+    """
+    return await read_global_field_terms(
+        snapshot, spec=BIOSAMPLE_METADATA_SPEC, internal_name=internal_name
+    )
+
+
 # Hard cap on the bulk-id read. Sized to comfortably cover any single
 # study's biosample roster while bounding per-response payload size.
 # The sequencing-run roster cap happens to share this numeric value, but
@@ -1127,7 +1147,7 @@ async def _read_study_scoped_biosample(
     )
 
 
-@router.post(PATH_BIOSAMPLE_BY_STUDY_UNIQUE_FIELD)
+@router.post(PATH_BIOSAMPLE_BY_STUDY_UNIQUE_FIELD, responses=error_responses(422))
 async def lookup_biosample_in_study_by_unique_field(
     study_idx: Annotated[int, Field(gt=0)],
     body: SampleUniqueFieldRef,
@@ -1353,7 +1373,7 @@ async def get_biosample_in_study(
         )
 
 
-@router.post(PATH_BIOSAMPLE_STUDY_LINK, status_code=201)
+@router.post(PATH_BIOSAMPLE_STUDY_LINK, status_code=201, responses=error_responses(409))
 async def create_biosample_study_link(
     study_idx: Annotated[int, Field(gt=0)],
     biosample_idx: Annotated[int, Field(gt=0)],
@@ -1446,9 +1466,8 @@ def _biosample_named_by(key: str, value: str) -> str:
 @router.post(
     PATH_BIOSAMPLE_BULK_LINK_BY_STUDY,
     status_code=201,
-    responses={
-        422: {"description": "Values that could not be linked; detail is an AllOrNothingFailure"}
-    },
+    responses=error_responses(503)
+    | {422: unprocessable_or("values could not be linked; detail is an AllOrNothingFailure")},
 )
 async def link_biosamples_bulk(
     study_idx: Annotated[int, Field(gt=0)],
@@ -1577,7 +1596,7 @@ async def link_biosamples_bulk(
 # Keep this ahead of the {biosample_idx} form below: both are PATCH on the same
 # path shape, and the literal segment is unreachable once the parameterized one
 # is registered first.
-@router.patch(PATH_BIOSAMPLE_METADATA_BY_STUDY_UNIQUE_FIELD)
+@router.patch(PATH_BIOSAMPLE_METADATA_BY_STUDY_UNIQUE_FIELD, responses=error_responses(409, 503))
 async def patch_biosample_metadata_by_unique_field(
     study_idx: Annotated[int, Field(gt=0)],
     body: SampleMetadataWriteByUniqueFieldRequest,
@@ -1662,7 +1681,7 @@ async def patch_biosample_metadata_by_unique_field(
     )
 
 
-@router.patch(PATH_BIOSAMPLE_METADATA_BY_STUDY)
+@router.patch(PATH_BIOSAMPLE_METADATA_BY_STUDY, responses=error_responses(409, 503))
 async def patch_biosample_metadata(
     study_idx: Annotated[int, Field(gt=0)],
     biosample_idx: Annotated[int, Field(gt=0)],
@@ -1766,7 +1785,7 @@ async def get_biosample_field_exception(
     return exception
 
 
-@router.put(PATH_BIOSAMPLE_FIELD_EXCEPTION)
+@router.put(PATH_BIOSAMPLE_FIELD_EXCEPTION, responses=error_responses(409, 412, 428))
 async def put_biosample_field_exception(
     study_idx: Annotated[int, Field(gt=0)],
     biosample_idx: Annotated[int, Field(gt=0)],
@@ -1810,7 +1829,9 @@ async def put_biosample_field_exception(
     return exception
 
 
-@router.delete(PATH_BIOSAMPLE_FIELD_EXCEPTION, status_code=204)
+@router.delete(
+    PATH_BIOSAMPLE_FIELD_EXCEPTION, status_code=204, responses=error_responses(409, 412, 428)
+)
 async def delete_biosample_field_exception(
     study_idx: Annotated[int, Field(gt=0)],
     biosample_idx: Annotated[int, Field(gt=0)],
@@ -1912,42 +1933,93 @@ def _study_scoped_response_from_row(
     return StudyScopedBiosampleResponse.model_validate(payload)
 
 
-# same-pattern-ok: cross-entity twin of list_studies_for_prep_sample.
-@biosample_router.get(PATH_BIOSAMPLE_STUDY_LIST)
+@biosample_router.get(PATH_BIOSAMPLE_STUDY_LIST, responses=error_responses(404))
 async def list_studies_for_biosample(
     biosample_idx: Annotated[int, Field(gt=0)],
-    pool: asyncpg.Pool = Depends(get_db_pool),
+    snapshot: TxConnFactory = Depends(get_snapshot_conn_factory),
     user: HumanUser = Depends(require_human),
     _scope: Principal = Depends(require_scope(Scope.BIOSAMPLE_READ)),
-    _role: Principal = Depends(require_role_at_least(SystemRole.WET_LAB_ADMIN)),
-    _exists: None = Depends(require_biosample_exists),
 ) -> StudyListResponse:
-    """List the studies that this biosample is actively linked to, ascending by
-    study_idx, each with its BioProject and ENA study accessions.
+    """List the studies that this biosample is actively linked to and the caller
+    may read, ascending by study_idx, each with its export_entity_id, title,
+    BioProject and ENA study accessions, and record_view.
 
-    Caller must be a HumanUser with Scope.BIOSAMPLE_READ and system_role at
-    least wet_lab_admin. require_biosample_exists fires a 404 before the read
-    runs. Retired biosample_to_study links are excluded. The `truncated` flag
-    indicates the underlying set exceeded the hard cap.
+    Admits the callers that GET /biosample/{biosample_idx} admits
+    (`_admit_biosample_reader`), with its 401, 403 and 404s. METADATA_BYPASS_ROLE
+    and above see every linked study; anyone else sees only the linked studies
+    they may read (docs/architecture/data-model.md, "Who reads a study's data"),
+    so the biosample's owner, admitted by ownership, can get an empty list.
+    A study that the caller can read only through its public default is
+    listed without its study_idx (`StudyListPublicItem`). Retired biosample_to_study links are
+    excluded. The `truncated` flag indicates the underlying set exceeded the
+    hard cap.
     """
-    # Over-fetch by one so cap_rows can tell a full page from a cut one.
-    rows = await fetch_active_studies_for_entity(
-        pool,
-        spec=BIOSAMPLE_METADATA_SPEC,
-        entity_idx=biosample_idx,
-        limit=SAMPLE_STUDIES_HARD_CAP + 1,
+    # One snapshot, so the biosample row, the read filter and the study rows agree.
+    record_views: dict[int, StudyRecordView] | None = None
+    async with snapshot() as conn:
+        _, readable = await _admit_biosample_reader(conn, user, biosample_idx)
+        if readable is not None:
+            access = await fetch_caller_study_access_batch(
+                conn, principal_idx=user.principal_idx, study_idxs=list(readable)
+            )
+            record_views = {
+                idx: study_record_view(row, caller=user, bypass_role=METADATA_BYPASS_ROLE)
+                for idx, row in access.items()
+            }
+        # Over-fetch by one so the cap can tell a full page from a cut one.
+        rows = await fetch_active_studies_for_entity(
+            conn,
+            spec=BIOSAMPLE_METADATA_SPEC,
+            entity_idx=biosample_idx,
+            limit=SAMPLE_STUDIES_HARD_CAP + 1,
+            among_study_idxs=None if readable is None else list(readable),
+        )
+    return build_study_list_response(
+        rows, caller_system_role=user.system_role, record_views=record_views
     )
-    rows, truncated = cap_rows(rows, SAMPLE_STUDIES_HARD_CAP)
-    study_list = StudyListResponse(
-        studies=[StudyListItem.model_validate(dict(r)) for r in rows],
-        count=len(rows),
-        truncated=truncated,
-        caller_system_role=user.system_role,
-    )
-    return study_list
 
 
-@biosample_router.get(PATH_BIOSAMPLE_BY_IDX)
+async def _admit_biosample_reader(
+    conn: asyncpg.Connection, user: HumanUser, biosample_idx: int
+) -> tuple[asyncpg.Record, set[int] | None]:
+    """Admit `user` to read biosample_idx, and return its row with the linked
+    studies they may read: None for METADATA_BYPASS_ROLE and above, who read
+    every one.
+
+    A caller is admitted at or above the bypass role, as the biosample's owner,
+    or through an active link to a study they may read at Tier.VIEWER. 404 on a
+    missing biosample, and on a retired one for every role, admins included. 403 when
+    no read path admits the caller; the 404 comes first, so a missing row is
+    not answered as "no access".
+    """
+    row = await fetch_biosample(conn, biosample_idx)
+    if row is None or row["retired"]:
+        raise HTTPException(
+            status_code=404,
+            detail=resource_not_found_detail(BIOSAMPLE_METADATA_SPEC.entity_kind, biosample_idx),
+        )
+    if user.has_role_at_least(METADATA_BYPASS_ROLE):
+        return row, None
+
+    # The links come from biosample_to_study, whose study_idx references
+    # qiita.study, so every study they name exists.
+    links = await fetch_active_study_idxs_by_biosample_idx(conn, [biosample_idx])
+    readable = await filter_studies_caller_can_read(
+        conn,
+        caller=user,
+        study_idxs=links.get(biosample_idx, []),
+        min_tier=Tier.VIEWER,
+        bypass_role=METADATA_BYPASS_ROLE,
+    )
+    if not readable and row["owner_idx"] != user.principal_idx:
+        raise HTTPException(
+            status_code=403,
+            detail=no_read_path_detail(BIOSAMPLE_METADATA_SPEC.entity_kind, biosample_idx),
+        )
+    return row, readable
+
+
+@biosample_router.get(PATH_BIOSAMPLE_BY_IDX, responses=error_responses(404))
 async def get_biosample(
     biosample_idx: Annotated[int, Field(gt=0)],
     response: Response,
@@ -1957,21 +2029,12 @@ async def get_biosample(
 ) -> BiosampleResponse:
     """Return the qiita.biosample row plus its globally-linked metadata.
 
-    Access policy: any wet_lab_admin or higher passes; otherwise the
-    caller needs a read path: owning the biosample, or an active link to a
-    study whose data they may read (docs/architecture/data-model.md, "Who
-    reads a study's data"). 401 on Anonymous, 403 on missing scope or no read
-    path, 404 on a missing biosample.
+    Admits the callers that `_admit_biosample_reader` admits, with its 403 and
+    404s; 401 on Anonymous, 403 on a missing scope.
 
     Which values global_metadata carries is defined in
     docs/architecture/data-model.md, "Metadata visibility tiers"; owning the
     biosample admits a caller here but confers no tier.
-
-    Retired biosamples currently 404 unconditionally. A future change
-    will let wet_lab_admin and system_admin retrieve retired rows so
-    the audit-trail surface is reachable from the API; until then the
-    404 keeps callers (including admins) from seeing partially-revoked
-    rows by accident.
 
     last_metadata_change_at and the `ETag` header (`representation_etag`) come
     from the values this response carries; PATCH /biosample/{biosample_idx}
@@ -1982,49 +2045,7 @@ async def get_biosample(
     # the access predicate, and the metadata read cannot disagree about a
     # concurrent writer's commit.
     async with snapshot() as conn:
-        # Fetch the row first so 404 fires before the access predicate runs;
-        # the predicate is defined for any biosample_idx but emitting 404 here
-        # avoids a confusing "no access" 403 on a row that does not exist.
-        row = await fetch_biosample(conn, biosample_idx)
-        if row is None:
-            raise HTTPException(
-                status_code=404,
-                detail=resource_not_found_detail(SampleEntityKind.BIOSAMPLE, biosample_idx),
-            )
-
-        # Retired-row carve-out (see docstring): treat as not found until the
-        # planned wet-lab+ retired-retrieval surface lands. Applied uniformly
-        # across roles so the 404 contract is unconditional in the meantime.
-        if row["retired"]:
-            raise HTTPException(
-                status_code=404,
-                detail=resource_not_found_detail(SampleEntityKind.BIOSAMPLE, biosample_idx),
-            )
-
-        # METADATA_BYPASS_ROLE and above are admitted, as is the biosample's
-        # owner; anyone else needs one active link to a study whose data the
-        # read rule lets them read. The links come from biosample_to_study in
-        # this snapshot, whose study_idx references qiita.study, so every study
-        # they name exists.
-        authorized = (
-            user.has_role_at_least(METADATA_BYPASS_ROLE) or row["owner_idx"] == user.principal_idx
-        )
-        if not authorized:
-            links = await fetch_active_study_idxs_by_biosample_idx(conn, [biosample_idx])
-            authorized = bool(
-                await filter_studies_caller_can_read(
-                    conn,
-                    caller=user,
-                    study_idxs=links.get(biosample_idx, []),
-                    min_tier=Tier.VIEWER,
-                    bypass_role=METADATA_BYPASS_ROLE,
-                )
-            )
-        if not authorized:
-            raise HTTPException(
-                status_code=403,
-                detail=f"caller has no read path to biosample {biosample_idx}",
-            )
+        row, _ = await _admit_biosample_reader(conn, user, biosample_idx)
 
         # Pull the globally-linked metadata once access has been resolved, at
         # the caller's tier on each value's study.
@@ -2083,45 +2104,9 @@ async def lookup_biosample(
     return lookup_response
 
 
-@biosample_router.post(PATH_BIOSAMPLE_LOOKUP_BY_ACCESSION, deprecated=True)
-async def lookup_biosample_by_accession(
-    body: BiosampleLookupByAccessionRequest,
-    pool: asyncpg.Pool = Depends(get_db_pool),
-    user: HumanUser = Depends(require_human),
-    _scope: Principal = Depends(require_scope(Scope.BIOSAMPLE_READ)),
-) -> NaturalKeyLookupResponse:
-    """Deprecated in favor of POST /biosample/lookup: the same resolution,
-    keyed on the accession column named by `body.accession_field` (default
-    biosample_accession)."""
-    _ = user
-    lookup_response = await resolve_natural_keys(
-        values=body.accessions,
-        fetcher=partial(fetch_biosample_idxs_by_natural_key, pool, key=body.accession_field),
-        return_key=IDX_KEY,
-    )
-    return lookup_response
-
-
-@biosample_router.post(PATH_BIOSAMPLE_LOOKUP_BY_MATRIX_TUBE_ID, deprecated=True)
-async def lookup_biosample_by_matrix_tube_id(
-    body: BiosampleLookupByMatrixTubeIdRequest,
-    pool: asyncpg.Pool = Depends(get_db_pool),
-    user: HumanUser = Depends(require_human),
-    _scope: Principal = Depends(require_scope(Scope.BIOSAMPLE_READ)),
-) -> NaturalKeyLookupResponse:
-    """Deprecated in favor of POST /biosample/lookup with key matrix_tube_id."""
-    _ = user
-    lookup_response = await resolve_natural_keys(
-        values=body.matrix_tube_ids,
-        fetcher=partial(fetch_biosample_idxs_by_natural_key, pool, key="matrix_tube_id"),
-        return_key=IDX_KEY,
-    )
-    return lookup_response
-
-
 @biosample_router.post(
     PATH_BIOSAMPLE_RESOLVE_ROSTER,
-    responses={422: {"description": "Rows that did not resolve; detail is an AllOrNothingFailure"}},
+    responses={422: unprocessable_or("rows did not resolve; detail is an AllOrNothingFailure")},
 )
 async def resolve_biosample_roster(
     body: RosterResolveRequest,
@@ -2139,7 +2124,7 @@ async def resolve_biosample_roster(
     submitter fixes the sheet once rather than one miss per attempt.
 
     Auth: `biosample:read` and `study:read`, since the answer names both. No
-    per-row access predicate runs, as in lookup_biosample_by_accession: the
+    per-row access predicate runs, as in lookup_biosample: the
     response carries only idxs, and creating a prep_sample on a resolved study
     still passes that route's own study-access check. The facts are read in one
     read-only snapshot, so a concurrent retire cannot mix two states.
@@ -2157,7 +2142,12 @@ async def resolve_biosample_roster(
 
 @biosample_router.post(
     PATH_BIOSAMPLE_PRESUBMIT_PREFLIGHT,
-    responses={422: {"description": "The preflight cannot be presubmitted"}},
+    responses=error_responses(409, 503)
+    | {
+        422: unprocessable_or(
+            "the preflight cannot be presubmitted; detail is an AllOrNothingFailure or a message"
+        )
+    },
 )
 async def presubmit_preflight_route(
     body: PreflightPresubmitRequest,
@@ -2247,7 +2237,7 @@ async def presubmit_preflight_route(
 _OWNER_TRIGGER_RAISE_MARKER = "user-kind principal"
 
 
-@biosample_router.patch(PATH_BIOSAMPLE_BY_IDX)
+@biosample_router.patch(PATH_BIOSAMPLE_BY_IDX, responses=error_responses(404, 409, 412, 422, 428))
 async def patch_biosample(
     biosample_idx: Annotated[int, Field(gt=0)],
     body: BiosamplePatchRequest,
@@ -2419,7 +2409,7 @@ async def patch_biosample(
 # same-pattern-ok: cross-entity twin of patch_prep_sample_field. The decorator, path
 # constant, scope, spec, and response model are the whole per-entity
 # declaration, over a shared helper that carries the contract.
-@router.patch(PATH_BIOSAMPLE_STUDY_FIELD_BY_IDX)
+@router.patch(PATH_BIOSAMPLE_STUDY_FIELD_BY_IDX, responses=error_responses(409, 412, 428, 503))
 async def patch_biosample_field(
     study_idx: Annotated[int, Field(gt=0)],
     study_field_idx: Annotated[int, Field(gt=0)],

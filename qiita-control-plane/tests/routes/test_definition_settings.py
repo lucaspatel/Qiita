@@ -237,12 +237,12 @@ async def test_an_edit_keeps_a_deleted_reference_the_settings_already_name(
         (
             DefinitionKind.MASK,
             {"resolved_syndna": {"reference_idx": "abc"}},
-            "resolved_syndna.reference_idx",
+            'resolved_syndna["reference_idx"]',
         ),
         (
             DefinitionKind.MASK,
             {"resolved_syndna": {"reference_idx": None}},
-            "resolved_syndna.reference_idx",
+            'resolved_syndna["reference_idx"]',
         ),
         (DefinitionKind.MASK, {"resolved_syndna": "x"}, "resolved_syndna"),
         (DefinitionKind.MASK, {"resolved_syndna": 7}, "resolved_syndna"),
@@ -334,6 +334,32 @@ async def test_an_edit_moving_a_deleted_reference_to_another_key_adds_it(
     assert resp.status_code == 409, resp.text
     assert resp.json()["detail"]["reason"] == DefinitionSettingsRefusal.REFERENCE_MISSING
     assert await _params(postgres_pool, DefinitionKind.MASK, idx) == params
+
+
+async def test_a_top_level_key_spelled_like_the_syndna_path_is_its_own_setting(
+    postgres_pool, clients, defs
+):
+    """A top-level `"resolved_syndna.reference_idx"` key is not the SynDNA reference, so
+    moving the deleted reference it names into `resolved_syndna` is adding it."""
+    deleted = await _deleted_reference(postgres_pool)
+    idx = await defs["make"](DefinitionKind.MASK, **{"resolved_syndna.reference_idx": deleted})
+    status_url, deprecated = _DEPRECATE[DefinitionKind.MASK]
+    resp = await clients["admin"].patch(
+        status_url(idx), json={"status": deprecated.value, "reason": _REASON}
+    )
+    assert resp.status_code == 200, resp.text
+    params = await _params(postgres_pool, DefinitionKind.MASK, idx)
+
+    resp = await clients["admin"].patch(
+        _url(DefinitionKind.MASK, idx),
+        json={
+            "params": {**params, "resolved_syndna": {"reference_idx": deleted}},
+            "reason": _REASON,
+        },
+    )
+
+    assert resp.status_code == 409, resp.text
+    assert resp.json()["detail"]["reason"] == DefinitionSettingsRefusal.REFERENCE_MISSING
 
 
 async def test_an_edit_rechecks_references_another_edit_changed_meanwhile(

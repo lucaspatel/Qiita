@@ -27,6 +27,7 @@ from qiita_common.models import (
     ReferenceResponse,
     ReferenceStatus,
 )
+from qiita_common.sylph_constants import SYLPH_REFERENCE_IDX_BINDING
 
 from ..definition_similarity import (
     is_definition_ref,
@@ -53,14 +54,30 @@ class ReferenceNotFound(Exception):
 # `resolved_syndna`. A suffix rather than a list of keys, so a reference setting a
 # workflow adds is gated without a change here.
 _REFERENCE_SETTING_SUFFIX = "reference_idx"
+
+
+def _names_reference_sql(value_text: str) -> str:
+    """A SQL predicate: true when `value_text` reads as a number equal to `$1`, NULL when it
+    does not read as one. It counts every spelling `::bigint` accepts ("17", " 17", "+17",
+    "0x11", "1_7"), as the readers' casts do (`SYNDNA_REFERENCE_SQL`, the host-key reads in
+    `repositories/sequencing_run.py`), and any equal number (17.0, "1.7e1"), which is more
+    than those resolve. The sylph readers, which read a ticket's `action_context`, cast
+    nothing: they take a JSON number with a whole value (17, 17.0). A value of any other
+    shape, or one too long for `numeric`, is skipped rather than a cast error for every
+    delete. `pg_input_is_valid`, and `numeric`'s non-decimal spellings, need Postgres 16 or
+    later."""
+    return (
+        f"CASE WHEN pg_input_is_valid({value_text}, 'numeric')"
+        f" THEN ({value_text})::numeric = $1::bigint END"
+    )
+
+
 _SETTING_NAMES_REFERENCE_SQL = (
-    "EXISTS (SELECT 1 FROM jsonb_each(params) s"
-    " WHERE right(s.key, length($2)) = $2 AND s.value = to_jsonb($1::bigint))"
+    "EXISTS (SELECT 1 FROM jsonb_each(params) s WHERE right(s.key, length($2)) = $2"
+    f" AND {_names_reference_sql("s.value #>> '{}'")})"
 )
-# Compared as jsonb rather than cast, so a mask storing another shape there is not a
-# cast error for every delete.
-_NAMES_SYNDNA_REFERENCE_SQL = (
-    f"params->'{RESOLVED_SYNDNA_KEY}'->'{SYNDNA_REFERENCE_IDX_KEY}' = to_jsonb($1::bigint)"
+_NAMES_SYNDNA_REFERENCE_SQL = _names_reference_sql(
+    f"params->'{RESOLVED_SYNDNA_KEY}'->>'{SYNDNA_REFERENCE_IDX_KEY}'"
 )
 
 
@@ -75,20 +92,29 @@ class NamedReferenceMissing(ValueError):
 class MalformedReferenceSetting(ValueError):
     """Settings name a reference by something other than a reference_idx."""
 
-    def __init__(self, malformed: Mapping[str, Any]) -> None:
-        self.malformed = dict(malformed)
+    def __init__(self, malformed: Mapping[str | tuple[str, str], Any]) -> None:
+        self.malformed = {_setting_name(k): v for k, v in malformed.items()}
         super().__init__(
             "the settings name references by values that are not reference_idxs: "
             + ", ".join(f"{k}={v!r}" for k, v in sorted(self.malformed.items()))
         )
 
 
-def named_reference_settings(params: Mapping[str, Any]) -> dict[str, Any]:
+def _setting_name(key: str | tuple[str, str]) -> str:
+    """A `named_reference_settings` key as text. A path reads `resolved_syndna["reference_idx"]`,
+    which no top-level key's name can equal."""
+    if isinstance(key, tuple):
+        head, leaf = key
+        return f'{head}["{leaf}"]'
+    return key
+
+
+def named_reference_settings(params: Mapping[str, Any]) -> dict[str | tuple[str, str], Any]:
     """Each setting of a run's, mask's or alignment's settings that names a reference, by
     key, with its value as stored, whatever its shape. A top-level key set to None names
     no reference and is left out. A mask's SynDNA reference is keyed as
     `mask_syndna_setting` gives it."""
-    named = {
+    named: dict[str | tuple[str, str], Any] = {
         k: v for k, v in params.items() if k.endswith(_REFERENCE_SETTING_SUFFIX) and v is not None
     }
     syndna = mask_syndna_setting(params)
@@ -146,8 +172,9 @@ _WORK_TICKET_TERMINAL_STATES = TERMINAL_WORK_TICKET_STATES
 class ReferenceDeleteBlocked(Exception):
     """Raised when a reference cannot be deleted. `alignment_definitions`,
     `genome_derivations`, `derived_references`, `host_filter_profiles`,
-    `krepp_builds` (krepp builds not yet removed), `processing_runs`, `read_masks` and
-    `syndna_masks` block unconditionally (even with force); `in_flight` work tickets always block;
+    `krepp_builds` (krepp builds not yet removed), `sylph_profiles`, `processing_runs`,
+    `read_masks` and `syndna_masks` block unconditionally (even with force); `in_flight`
+    work tickets always block;
     `terminal` work tickets block only when the caller did not pass force=True."""
 
     def __init__(
@@ -161,6 +188,7 @@ class ReferenceDeleteBlocked(Exception):
         derived_references: int = 0,
         host_filter_profiles: int = 0,
         krepp_builds: int = 0,
+        sylph_profiles: int = 0,
         processing_runs: int = 0,
         read_masks: int = 0,
         syndna_masks: int = 0,
@@ -173,6 +201,7 @@ class ReferenceDeleteBlocked(Exception):
         self.derived_references = derived_references
         self.host_filter_profiles = host_filter_profiles
         self.krepp_builds = krepp_builds
+        self.sylph_profiles = sylph_profiles
         self.processing_runs = processing_runs
         self.read_masks = read_masks
         self.syndna_masks = syndna_masks
@@ -200,7 +229,7 @@ class ReferenceDeleteBlocked(Exception):
         elif derived_references:
             reason = (
                 f"{derived_references} reference(s) derived from it name it as their"
-                " source, and their snapshots hold its host contig flags; delete those"
+                " source, and their derivation snapshots refer to it; delete those"
                 " first. Force does not override this"
             )
         elif host_filter_profiles:
@@ -215,6 +244,15 @@ class ReferenceDeleteBlocked(Exception):
                 "take the master copy under PATH_DERIVED with it, and Qiita cannot rebuild "
                 "a krepp index. Force does not override this; remove each build first "
                 "(`qiita-admin krepp-index remove`)"
+            )
+        elif sylph_profiles:
+            # Ahead of processing_runs, which also counts a sylph run: that reason says
+            # deprecating a run lifts its block, which is not so for a sylph run.
+            reason = (
+                f"{sylph_profiles} sylph profile run(s) name it; their DuckLake"
+                " `sylph_profile` rows are keyed on its genomes, which this delete removes"
+                " when no other reference holds them, so a reference a sylph run names"
+                " cannot be deleted, with or without force"
             )
         elif processing_runs or read_masks or syndna_masks:
             parts = []
@@ -271,7 +309,8 @@ async def assert_reference_deletable(
     tickets reference it (in-flight always; terminal unless force), if any
     alignment definition aligns against it, if it asserts any genome derivation, if
     any reference was derived from it, if a host-filter profile or profile change
-    names it, or if an active processing run or read mask or a deprecated run with an
+    names it, if a krepp build of it is not removed, if a sylph profile run's params name
+    it, or if an active processing run or read mask or a deprecated run with an
     unfinished ticket names it in its settings, or any mask names it as its SynDNA
     reference (all always, even with force). Run this *before* any destructive step so a
     blocked delete touches nothing.
@@ -285,8 +324,8 @@ async def assert_reference_deletable(
     its row, and one that starts later waits for the delete. So does a write that reads the
     reference through `routes._helpers.share_reference_row` first (a contig flag or unflag,
     a derive, a profile repoint). A write that leaves no such lock is not held out: a change
-    to an existing ticket's state, an alignment definition's mint, whose reference is JSON,
-    or a mask minted through `POST /mask-definition`."""
+    to an existing ticket's state, or an alignment definition's mint, whose reference is
+    JSON."""
     lock = row_lock_clause(conn, "update" if hold else None)
     status = await conn.fetchval(
         f"SELECT status FROM qiita.reference WHERE reference_idx = $1{lock}", reference_idx
@@ -347,6 +386,16 @@ async def assert_reference_deletable(
         INDEX_TYPE_KREPP,
         ReferenceIndexState.REMOVED.value,
     )
+    # A sylph-profile ticket is prep_sample-scoped, so the reference_idx gate above
+    # cannot see it; the processing params name the reference, as an alignment
+    # definition's do. Blocks even with force, for the same reason. The processing-run count
+    # below also counts a sylph run (its key ends in `reference_idx`) that is active, or
+    # deprecated with an unfinished ticket.
+    sylph_profiles = await conn.fetchval(
+        f"SELECT count(*) FROM qiita.processing WHERE {_names_reference_sql('params->>$2')}",
+        reference_idx,
+        SYLPH_REFERENCE_IDX_BINDING,
+    )
     # A deprecated run counts while a ticket of it is unfinished: an amplicon ticket
     # leaves work_ticket.reference_idx NULL, so the ticket gate above cannot see it.
     processing_runs = await conn.fetchval(
@@ -375,6 +424,7 @@ async def assert_reference_deletable(
     read_masks, syndna_masks = mask_counts["other"], mask_counts["syndna"]
     if (
         alignment_definitions
+        or sylph_profiles
         or genome_derivations
         or derived_references
         or host_filter_profiles
@@ -394,6 +444,7 @@ async def assert_reference_deletable(
             derived_references=derived_references,
             host_filter_profiles=host_filter_profiles,
             krepp_builds=krepp_builds,
+            sylph_profiles=sylph_profiles,
             processing_runs=processing_runs,
             read_masks=read_masks,
             syndna_masks=syndna_masks,
@@ -501,6 +552,10 @@ async def delete_reference_cascade(
     # derivation row. A reference derived FROM this one is refused by the gate.
     await conn.execute(
         "DELETE FROM qiita.reference_derivation_to_host_contig_flag WHERE reference_idx = $1",
+        reference_idx,
+    )
+    await conn.execute(
+        "DELETE FROM qiita.reference_derivation_to_genome WHERE reference_idx = $1",
         reference_idx,
     )
     await conn.execute(

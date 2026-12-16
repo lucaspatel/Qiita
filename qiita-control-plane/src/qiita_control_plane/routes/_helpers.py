@@ -7,7 +7,7 @@ endpoints — same input shape, same on-the-wire output.
 from collections.abc import Awaitable, Callable, Iterable, Mapping
 from dataclasses import dataclass
 from datetime import datetime
-from typing import NoReturn
+from typing import Literal, NoReturn, get_args
 
 import asyncpg
 from fastapi import HTTPException
@@ -24,6 +24,7 @@ from qiita_common.models import (
     DefinitionKind,
     DeprecatedUpstream,
     DeprecationRefusal,
+    GlobalFieldTermsRefusal,
     IdxsListResponse,
     LookupReturnKey,
     MaskDefinitionStatus,
@@ -39,7 +40,12 @@ from qiita_common.models import (
     SampleStudyFieldCreateRequest,
     SampleStudyFieldPatchRequest,
     SampleStudyFieldResponse,
+    StudyListItem,
+    StudyListPublicItem,
+    StudyListResponse,
+    StudyRecordView,
     TerminologyTermRef,
+    TerminologyTermResponse,
     Tier,
     admitted_deprecated_upstream_kinds,
     deprecated_read_refusal,
@@ -66,6 +72,8 @@ from ..definition_similarity import (
     deprecated_upstreams,
     load_groups,
 )
+from ..deps import TxConnFactory
+from ..error_responses import error_response, error_responses, raises
 from ..repositories._sample_helpers import (
     ConflictingValueDifferentStudyError,
     ConflictingValueSameStudyError,
@@ -73,6 +81,7 @@ from ..repositories._sample_helpers import (
     DuplicateValueDifferentStudyError,
     DuplicateValueSameStudyError,
     EntityMetadataSpec,
+    GlobalFieldTermsRefused,
     MetadataChecklistUnknownError,
     MetadataFieldTierError,
     MetadataParseError,
@@ -89,12 +98,14 @@ from ..repositories._sample_helpers import (
     StudyFieldConflictError,
     StudyFieldNotUniqueInStudyError,
     StudyUniqueValueConflictError,
+    TerminologyGlobalFieldNotFoundError,
     TransientWriteRaceError,
     UniqueInStudyViolation,
     ValueRewriteOnUniqueFieldError,
     classify_unique_in_study_violation,
     create_study_field_and_read_back,
     fetch_entity_is_linked_to_study,
+    fetch_global_field_terms,
     fetch_global_metadata,
     fetch_local_metadata,
     fetch_metadata_checklist_idx_by_name,
@@ -112,7 +123,11 @@ from ..repositories.alignment_definition import (
     fetch_alignment_definition_by_idx,
 )
 from ..repositories.block import list_incomplete_alignment_samples
-from ..repositories.exported_entity import EntityKind, fetch_export_entity_ids_by_idx
+from ..repositories.exported_entity import (
+    EntityKind,
+    fetch_export_entity_ids_by_idx,
+    require_export_entity_id,
+)
 from ..repositories.mask_definition import MaskHasLiveWork, fetch_mask_definition_by_idx
 from ..repositories.processing import fetch_processing_by_idx
 from ..repositories.study_access import CallerMetadataTiers
@@ -690,6 +705,11 @@ def detail_for_retired_unique_field_entity(
     return f"the {clause} is retired"
 
 
+RetiredStatus = Literal[404, 409]
+RETIRED_STATUSES = get_args(RetiredStatus)
+
+
+@raises(*RETIRED_STATUSES)
 async def resolve_linked_study_entity(
     conn: asyncpg.Connection,
     *,
@@ -699,7 +719,7 @@ async def resolve_linked_study_entity(
     metadata_idx_column: str,
     study_idx: int,
     noun: str,
-    retired_status: int,
+    retired_status: RetiredStatus,
     retired_detail: str,
     unlinked_detail: str,
 ) -> tuple[asyncpg.Record, int]:
@@ -716,6 +736,8 @@ async def resolve_linked_study_entity(
     resolved the entity from something else must not report an idx its caller
     never sent. Returns the (non-None) row plus its metadata/link idx.
     """
+    if retired_status not in RETIRED_STATUSES:
+        raise ValueError(f"retired_status {retired_status} not in {RETIRED_STATUSES}")
     row = await fetch_row(conn, entity_idx)
     metadata_entity_idx = None if row is None else row[metadata_idx_column]
     linked = metadata_entity_idx is not None and await fetch_entity_is_linked_to_study(
@@ -728,6 +750,7 @@ async def resolve_linked_study_entity(
     return row, metadata_entity_idx
 
 
+@raises(404)
 async def read_study_scoped_entity(
     conn: asyncpg.Connection,
     *,
@@ -1732,6 +1755,36 @@ def map_global_field_row[T: SampleGlobalFieldResponse](
     return validated
 
 
+GLOBAL_FIELD_TERMS_RESPONSES = error_responses(404, 409) | {
+    409: error_response(409)
+    | {
+        "description": (
+            "The field's terms cannot be listed; detail is {detail, reason}, reason"
+            f" one of {', '.join(r.value for r in GlobalFieldTermsRefusal)}"
+        )
+    }
+}
+
+
+async def read_global_field_terms(
+    snapshot: TxConnFactory, *, spec: EntityMetadataSpec, internal_name: str
+) -> list[TerminologyTermResponse]:
+    """Read a global field's terms in one snapshot; map not-found to 404 and a
+    refusal to 409 `{detail, reason}`. A field that is not terminology-typed gets
+    the unknown-field 404, so the 404 does not tell an anonymous caller whether a
+    field exists with another data type."""
+    try:
+        async with snapshot() as conn:
+            rows = await fetch_global_field_terms(conn, spec=spec, internal_name=internal_name)
+    except TerminologyGlobalFieldNotFoundError as exc:
+        raise HTTPException(status_code=404, detail=str(exc)) from exc
+    except GlobalFieldTermsRefused as exc:
+        raise HTTPException(
+            status_code=409, detail={"detail": str(exc), "reason": exc.reason.value}
+        ) from exc
+    return [TerminologyTermResponse.model_validate(dict(r)) for r in rows]
+
+
 def raise_for_unique_violation(
     exc: asyncpg.UniqueViolationError,
     *,
@@ -2252,6 +2305,38 @@ def build_idxs_list_response(
     return IdxsListResponse(
         idxs=kept,
         count=len(kept),
+        truncated=truncated,
+        caller_system_role=caller_system_role,
+    )
+
+
+def build_study_list_response(
+    rows: list[asyncpg.Record],
+    *,
+    caller_system_role: SystemRole,
+    record_views: Mapping[int, StudyRecordView] | None,
+) -> StudyListResponse:
+    """Build a sample's capped StudyListResponse from
+    `fetch_active_studies_for_entity` rows, fetched with
+    `limit=SAMPLE_STUDIES_HARD_CAP + 1`. `record_views` gives each study's
+    `study_record_view`, or is None when the caller reads every study in full.
+    A study at the public view is a `StudyListPublicItem`, without its study_idx."""
+    kept, truncated = cap_rows(rows, SAMPLE_STUDIES_HARD_CAP)
+    studies: list[StudyListItem | StudyListPublicItem] = []
+    for row in kept:
+        view = StudyRecordView.FULL if record_views is None else record_views[row["idx"]]
+        fields = {
+            **dict(row),
+            "export_entity_id": require_export_entity_id(row, kind=EntityKind.STUDY),
+            "record_view": view,
+        }
+        if view is StudyRecordView.PUBLIC:
+            studies.append(StudyListPublicItem.model_validate(fields))
+        else:
+            studies.append(StudyListItem.model_validate({**fields, "study_idx": row["idx"]}))
+    return StudyListResponse(
+        studies=studies,
+        count=len(studies),
         truncated=truncated,
         caller_system_role=caller_system_role,
     )

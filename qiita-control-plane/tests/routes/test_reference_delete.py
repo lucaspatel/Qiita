@@ -12,6 +12,7 @@ import uuid
 
 import pytest
 from httpx import ASGITransport, AsyncClient
+from qiita_common.actions import SYLPH_PROFILE_ACTION_ID
 from qiita_common.api_paths import (
     URL_ADMIN_DEFINITION_SETTINGS,
     URL_HOST_FILTER_PROFILE_BY_IDX,
@@ -31,6 +32,7 @@ from qiita_common.models import (
     WorkTicketState,
 )
 from qiita_common.models.reference import GenomeSource, ReferenceStatus
+from qiita_common.sylph_constants import SYLPH_REFERENCE_IDX_BINDING
 
 from qiita_control_plane.actions.reference import assert_reference_deletable
 from qiita_control_plane.backfill.wol_genome_repair import DERIVATION_METHOD
@@ -39,15 +41,19 @@ from qiita_control_plane.repositories.host_filter_profile import (
     lock_host_filter_profile,
     repoint_host_filter_profile,
 )
-from qiita_control_plane.repositories.reference_derivation import create_derived_reference
+from qiita_control_plane.repositories.reference_derivation import (
+    create_derived_reference,
+    create_genome_subset_derived_reference,
+)
 from qiita_control_plane.testing.db_seeds import (
+    delete_derived_reference_graph,
     delete_host_filter_profile,
-    delete_host_reference_graph,
     flag_contigs_committed,
     seed_genome,
     seed_host_filter_profile,
     seed_host_reference_with_members,
     seed_ready_host_reference,
+    seed_reference_with_genomes,
     seed_unclaimed_host_term,
 )
 from qiita_control_plane.testing.db_teardown import teardown_entity_graph
@@ -1010,7 +1016,7 @@ async def test_delete_reference_blocked_by_its_derived_reference_even_with_force
             assert resp.status_code == 409, resp.text
             assert "1 reference(s) derived from it" in resp.json()["detail"]
     finally:
-        await delete_host_reference_graph(postgres_pool, [derived_idx, source_idx])
+        await delete_derived_reference_graph(postgres_pool, [derived_idx, source_idx])
 
 
 async def test_delete_derived_reference_removes_its_derivation_and_snapshot(client, postgres_pool):
@@ -1038,7 +1044,51 @@ async def test_delete_derived_reference_removes_its_derivation_and_snapshot(clie
         resp = await client.delete(URL_REFERENCE_BY_IDX.format(reference_idx=source_idx))
         assert resp.status_code == 200, resp.text
     finally:
-        await delete_host_reference_graph(postgres_pool, [derived_idx, source_idx])
+        await delete_derived_reference_graph(postgres_pool, [derived_idx, source_idx])
+
+
+async def test_a_genome_subset_blocks_its_source_and_its_delete_takes_its_snapshot(
+    client, postgres_pool
+):
+    """A genome-subset derived reference blocks its source's delete, as a host
+    derivation does; deleting it takes its derivation and genome snapshot with it."""
+    principal_idx = await postgres_pool.fetchval("SELECT MIN(idx) FROM qiita.principal")
+    source_idx, _, genomes = await seed_reference_with_genomes(
+        postgres_pool,
+        label=f"del-subset-src-{uuid.uuid4()}",
+        created_by_idx=principal_idx,
+        genomes={"a": ["a1"], "b": ["b1"]},
+    )
+    async with postgres_pool.acquire() as conn, conn.transaction():
+        derived_idx = await create_genome_subset_derived_reference(
+            conn,
+            source_reference_idx=source_idx,
+            name=f"del-subset-{uuid.uuid4()}",
+            version="1.0",
+            genome_source=GenomeSource.GENBANK,
+            genome_source_ids=[genomes["a"][1]],
+            created_by_idx=principal_idx,
+        )
+    try:
+        resp = await client.delete(
+            URL_REFERENCE_BY_IDX.format(reference_idx=source_idx), params={"force": "true"}
+        )
+        assert resp.status_code == 409, resp.text
+        assert "1 reference(s) derived from it" in resp.json()["detail"]
+        resp = await client.delete(URL_REFERENCE_BY_IDX.format(reference_idx=derived_idx))
+        assert resp.status_code == 200, resp.text
+        for table in ("reference_derivation", "reference_derivation_to_genome"):
+            assert (
+                await postgres_pool.fetchval(
+                    f"SELECT count(*) FROM qiita.{table} WHERE source_reference_idx = $1",
+                    source_idx,
+                )
+                == 0
+            )
+        resp = await client.delete(URL_REFERENCE_BY_IDX.format(reference_idx=source_idx))
+        assert resp.status_code == 200, resp.text
+    finally:
+        await delete_derived_reference_graph(postgres_pool, [derived_idx, source_idx])
 
 
 async def test_delete_reference_blocked_by_a_host_filter_profile_or_its_history(
@@ -1096,7 +1146,7 @@ async def test_delete_reference_blocked_by_a_host_filter_profile_or_its_history(
         assert data_plane_calls == []
     finally:
         await delete_host_filter_profile(postgres_pool, profile_idx)
-        await delete_host_reference_graph(postgres_pool, [old, new])
+        await delete_derived_reference_graph(postgres_pool, [old, new])
 
 
 async def test_delete_reference_blocked_by_a_profile_second_stage_or_its_history(
@@ -1164,7 +1214,7 @@ async def test_delete_reference_blocked_by_a_profile_second_stage_or_its_history
     finally:
         for profile_idx in profile_idxs:
             await delete_host_filter_profile(postgres_pool, profile_idx)
-        await delete_host_reference_graph(postgres_pool, [rype, current, replaced, replacement])
+        await delete_derived_reference_graph(postgres_pool, [rype, current, replaced, replacement])
 
 
 async def test_a_repoint_during_the_data_removal_waits_and_is_refused(
@@ -1221,17 +1271,18 @@ async def test_a_repoint_during_the_data_removal_waits_and_is_refused(
     finally:
         await cancel_unfinished(repoint)
         await delete_host_filter_profile(postgres_pool, profile_idx)
-        await delete_host_reference_graph(postgres_pool, [kept, doomed])
+        await delete_derived_reference_graph(postgres_pool, [kept, doomed])
 
 
-async def _mint_run_naming(pool, ref_idx):
-    """An amplicon run whose settings name `ref_idx` as its SortMeRNA reference."""
+async def _mint_run_naming(pool, stored, *, workflow="amplicon", setting="sortmerna_reference_idx"):
+    """A `workflow` run whose `setting` stores `stored`; by default an amplicon run's
+    SortMeRNA reference."""
     from qiita_control_plane.repositories.processing import mint_processing
 
     version = f"v-{uuid.uuid4()}"
-    params = {"workflow": "amplicon", "version": version, "sortmerna_reference_idx": ref_idx}
+    params = {"workflow": workflow, "version": version, setting: stored}
     async with pool.acquire() as conn:
-        return await mint_processing(conn, workflow="amplicon", version=version, params=params)
+        return await mint_processing(conn, workflow=workflow, version=version, params=params)
 
 
 async def test_delete_reference_blocked_by_a_run_naming_it_even_with_force(client, postgres_pool):
@@ -1305,29 +1356,146 @@ async def test_delete_reference_blocked_by_a_read_mask_naming_it(
         )
 
 
-async def test_a_mask_storing_another_syndna_shape_does_not_break_a_delete(
-    client, postgres_pool, human_admin_session
-):
-    """The delete counts SynDNA masks by comparing jsonb, so a mask storing a string
-    there is not a cast error for the delete of any reference."""
+_NAMES_REFERENCE_AS = pytest.mark.parametrize(
+    ("names_reference", "block"),
+    [
+        (lambda value: {"resolved_syndna": {"reference_idx": value}}, _SYNDNA_BLOCK),
+        (lambda value: {"host_rype_reference_idx": value}, _MASK_BLOCK),
+    ],
+    ids=["syndna", "host-rype"],
+)
+
+
+async def _delete_with_mask_storing(client, postgres_pool, human_admin_session, params_for):
+    """Mint a mask whose settings `params_for(ref_idx)` builds, DELETE the reference, and
+    return the response."""
     from qiita_control_plane.repositories.mask_definition import mint_mask_definition
 
-    ref_idx = await _create_ref(client, f"del-malformed-syndna-{uuid.uuid4()}")
+    ref_idx = await _create_ref(client, f"del-stored-ref-{uuid.uuid4()}")
     version = f"v-{uuid.uuid4()}"
     async with postgres_pool.acquire() as conn:
         mask = await mint_mask_definition(
             conn,
             filter_workflow="ref-delete-test",
             filter_version=version,
-            params={"filter_version": version, "resolved_syndna": {"reference_idx": "abc"}},
+            params={"filter_version": version, **params_for(ref_idx)},
             principal_idx=human_admin_session["principal_idx"],
         )
+    try:
+        return await client.delete(URL_REFERENCE_BY_IDX.format(reference_idx=ref_idx))
+    finally:
+        await postgres_pool.execute(
+            "DELETE FROM qiita.mask_definition WHERE mask_idx = $1", mask["mask_idx"]
+        )
+
+
+# Values that do not read as the reference_idx: skipped, or another number.
+_NOT_THE_REFERENCE = pytest.mark.parametrize(
+    "spell",
+    [
+        lambda idx: "abc",
+        lambda idx: f"\u2003{idx}",
+        lambda idx: "\u0661\u0667",
+        lambda idx: f"{idx}.5",
+        lambda idx: "9" * 140000,
+    ],
+    ids=["word", "non-ascii-space", "non-ascii-digits", "other-number", "overflow"],
+)
+# Spellings of the reference_idx the gate counts.
+_SPELLED_AS_THE_REFERENCE = pytest.mark.parametrize(
+    "spell",
+    [
+        str,
+        lambda idx: f"0{idx}",
+        lambda idx: f"{'0' * 30}{idx}",
+        lambda idx: f" {idx}",
+        lambda idx: f"+{idx}",
+        lambda idx: f"{idx} ",
+        hex,
+        oct,
+        bin,
+        lambda idx: f"0_{idx}",
+        lambda idx: f"{idx}e0",
+        float,
+    ],
+    ids=[
+        "string",
+        "leading-zero",
+        "many-leading-zeros",
+        "leading-space",
+        "plus",
+        "trailing-space",
+        "hex",
+        "octal",
+        "binary",
+        "underscore",
+        "exponent",
+        "float",
+    ],
+)
+
+
+@_NOT_THE_REFERENCE
+@_NAMES_REFERENCE_AS
+async def test_a_value_that_is_not_the_reference_as_a_number_does_not_block_a_delete(
+    client, postgres_pool, human_admin_session, names_reference, block, spell
+):
+    """A value that does not read as a number is skipped rather than a cast error, and a
+    number that is not the reference_idx does not match; neither blocks the delete."""
+    resp = await _delete_with_mask_storing(
+        client, postgres_pool, human_admin_session, lambda idx: names_reference(spell(idx))
+    )
+    assert resp.status_code == 200, resp.text
+
+
+@_SPELLED_AS_THE_REFERENCE
+@_NAMES_REFERENCE_AS
+async def test_a_reference_stored_as_another_spelling_still_blocks_a_delete(
+    client, postgres_pool, human_admin_session, names_reference, block, spell
+):
+    """The gate counts a reference_idx stored in any spelling the readers' `::bigint`
+    accepts, or as any other number equal to it."""
+    resp = await _delete_with_mask_storing(
+        client, postgres_pool, human_admin_session, lambda idx: names_reference(spell(idx))
+    )
+    assert resp.status_code == 409, resp.text
+    assert block in resp.json()["detail"]
+
+
+def _mint_sylph_run(pool, stored):
+    return _mint_run_naming(
+        pool, stored, workflow=SYLPH_PROFILE_ACTION_ID, setting=SYLPH_REFERENCE_IDX_BINDING
+    )
+
+
+@_SPELLED_AS_THE_REFERENCE
+async def test_a_sylph_reference_stored_as_another_spelling_still_blocks_a_delete(
+    client, postgres_pool, spell
+):
+    ref_idx = await _create_ref(client, f"del-sylph-spelled-{uuid.uuid4()}")
+    run = await _mint_sylph_run(postgres_pool, spell(ref_idx))
+    try:
+        resp = await client.delete(URL_REFERENCE_BY_IDX.format(reference_idx=ref_idx))
+        assert resp.status_code == 409, resp.text
+        assert "1 sylph profile run(s)" in resp.json()["detail"]
+    finally:
+        await postgres_pool.execute(
+            "DELETE FROM qiita.processing WHERE processing_idx = $1", run["processing_idx"]
+        )
+
+
+@_NOT_THE_REFERENCE
+async def test_a_sylph_value_that_is_not_the_reference_does_not_block_a_delete(
+    client, postgres_pool, spell
+):
+    ref_idx = await _create_ref(client, f"del-sylph-other-{uuid.uuid4()}")
+    run = await _mint_sylph_run(postgres_pool, spell(ref_idx))
     try:
         resp = await client.delete(URL_REFERENCE_BY_IDX.format(reference_idx=ref_idx))
         assert resp.status_code == 200, resp.text
     finally:
         await postgres_pool.execute(
-            "DELETE FROM qiita.mask_definition WHERE mask_idx = $1", mask["mask_idx"]
+            "DELETE FROM qiita.processing WHERE processing_idx = $1", run["processing_idx"]
         )
 
 
@@ -1402,6 +1570,26 @@ async def test_a_deprecated_run_with_an_unfinished_ticket_blocks(client, postgre
         await postgres_pool.execute(
             "DELETE FROM qiita.work_ticket WHERE work_ticket_idx = $1", wt_idx
         )
+        await postgres_pool.execute(
+            "DELETE FROM qiita.processing WHERE processing_idx = $1", run["processing_idx"]
+        )
+
+
+async def test_a_deprecated_sylph_run_still_blocks(client, postgres_pool):
+    """Unlike another run, deprecating a sylph run does not lift its block."""
+    ref_idx = await _create_ref(client, f"del-sylph-deprecated-{uuid.uuid4()}")
+    run = await _mint_sylph_run(postgres_pool, ref_idx)
+    status_url = URL_PROCESSING_STATUS.format(processing_idx=run["processing_idx"])
+    try:
+        assert (
+            await _set_status(client, status_url, ProcessingStatus.DEPRECATED, "test")
+        ).status_code == 200
+        resp = await client.delete(
+            URL_REFERENCE_BY_IDX.format(reference_idx=ref_idx), params={"force": "true"}
+        )
+        assert resp.status_code == 409, resp.text
+        assert "1 sylph profile run(s)" in resp.json()["detail"]
+    finally:
         await postgres_pool.execute(
             "DELETE FROM qiita.processing WHERE processing_idx = $1", run["processing_idx"]
         )

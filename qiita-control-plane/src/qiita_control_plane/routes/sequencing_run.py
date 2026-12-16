@@ -91,6 +91,7 @@ from qiita_common.models import (
     BlockMaskPlanResponse,
     DecisionSetToken,
     DefinitionKind,
+    NaturalKeyLookupResponse,
     PoolAlignmentCohort,
     PoolAlignmentCohortLeftOut,
     PoolAlignmentList,
@@ -117,7 +118,6 @@ from qiita_common.models import (
     SequencingRunCreateRequest,
     SequencingRunCreateResponse,
     SequencingRunLookupByInstrumentRunIdRequest,
-    SequencingRunLookupByInstrumentRunIdResponse,
     SequencingRunResponse,
     WorkTicketState,
     merge_qc_reports,
@@ -166,6 +166,7 @@ from ..deps import (
     get_snapshot_conn_factory,
     get_tx_conn_factory,
 )
+from ..error_responses import error_responses
 from ..preflight import open_blob
 from ..repositories.alignment_definition import (
     fetch_alignment_definition_by_idx,
@@ -237,7 +238,7 @@ def _host_filter_refusal_http(exc: block_planner.PoolHostFilterRefusal) -> HTTPE
     return HTTPException(status_code=status.HTTP_422_UNPROCESSABLE_CONTENT, detail=detail)
 
 
-@router.post(PATH_SEQUENCING_RUN_ROOT, status_code=201)
+@router.post(PATH_SEQUENCING_RUN_ROOT, status_code=201, responses=error_responses(409))
 async def create_sequencing_run(
     body: SequencingRunCreateRequest,
     response: Response,
@@ -327,7 +328,7 @@ async def get_sequencing_run(
     return SequencingRunResponse.model_validate(data)
 
 
-@router.post(PATH_SEQUENCING_RUN_SEQUENCED_POOL, status_code=201)
+@router.post(PATH_SEQUENCING_RUN_SEQUENCED_POOL, status_code=201, responses=error_responses(409))
 async def create_sequenced_pool(
     sequencing_run_idx: Annotated[int, Field(gt=0)],
     body: SequencedPoolCreateRequest,
@@ -518,7 +519,7 @@ def _apply_preflight_lane_update(
     return new_blob, rows_updated
 
 
-@router.post(PATH_SEQUENCED_POOL_PREFLIGHT_UPDATE_LANE)
+@router.post(PATH_SEQUENCED_POOL_PREFLIGHT_UPDATE_LANE, responses=error_responses(409))
 async def update_sequenced_pool_preflight_lane(
     sequencing_run_idx: Annotated[int, Field(gt=0)],
     sequenced_pool_idx: Annotated[int, Field(gt=0)],
@@ -814,7 +815,7 @@ async def list_sequenced_pool_alignments(
     )
 
 
-@router.get(PATH_SEQUENCED_POOL_ALIGNMENT_COHORT)
+@router.get(PATH_SEQUENCED_POOL_ALIGNMENT_COHORT, responses=error_responses(409))
 async def get_sequenced_pool_alignment_cohort(
     sequencing_run_idx: Annotated[int, Field(gt=0)],
     sequenced_pool_idx: Annotated[int, Field(gt=0)],
@@ -990,28 +991,12 @@ async def get_sequenced_pool_completion(
         ),
     ),
 ) -> PoolCompletionStatus:
-    """Read the pool's end-to-end processing rollup: the demux (bcl-convert)
-    stage state plus the host-masking stage. `demux_state` is the pool-scoped
-    bcl-convert ticket's state; the per-sample buckets classify each non-retired
-    sequenced_sample — completed / invalidated / in-flight / no-data / failed /
-    cancelled / not-submitted — with a pool-level `complete` flag for
-    host-masking (every sample masked or NO_DATA and the pool non-empty, so a
-    plate of real data with empty wells still reaches `complete=True`) and
-    `fully_processed` = demux completed AND `complete` (the single "this pool is
-    done and clean" signal). Whether a sample is masked comes from the
-    `qiita.mask_sample` gate; see `fetch_sequenced_pool_completion` for how the
-    gate and the work tickets are resolved. Surfaced alongside the read-metric
-    and QC rollups.
-
-    Everything is compute-on-read, so it never drifts when a sample is
-    re-processed, re-submitted, withdrawn, or deleted. Same read gate as the
-    QC report, and for the same reason: a HumanUser with `Scope.PREP_SAMPLE_READ` at
-    system_role wet_lab_admin+, NOT the run's creator. Every row carries a
-    `biosample_accession` and the ENA accessions, unnarrowed across the pool's
-    studies. Narrowing then admitting the run's creator is Qiita#529.
-    `require_sequenced_pool_in_run` fronts
-    404 (no such pool) / 422 (pool not under this run); a pool with no non-retired
-    samples reads as all-zero counts and `complete=False`."""
+    """Read the pool's end-to-end processing rollup: per-stage counts of its
+    sequenced_samples and the flags derived from them, as `PoolCompletionStatus` defines
+    them; no per-sample rows. The run's creator or a wet_lab_admin+ may read it
+    (`require_caller_owns_run`). `require_sequenced_pool_in_run` fronts 404 (no
+    such pool) / 422 (pool not under this run); a pool with no non-retired sequenced_samples
+    reads as all-zero counts."""
     row = await fetch_sequenced_pool_completion(
         pool, sequenced_pool_idx, reference_idx=reference_idx
     )
@@ -1021,14 +1006,7 @@ async def get_sequenced_pool_completion(
         sequencing_run_idx=sequencing_run_idx,
         reference_idx=reference_idx,
         demux_state=demux_state,
-        sample_count=row["sample_count"],
-        samples_completed=row["samples_completed"],
-        samples_invalidated=row["samples_invalidated"],
-        samples_in_flight=row["samples_in_flight"],
-        samples_no_data=row["samples_no_data"],
-        samples_failed=row["samples_failed"],
-        samples_cancelled=row["samples_cancelled"],
-        samples_not_submitted=row["samples_not_submitted"],
+        **row,
     )
 
 
@@ -1146,7 +1124,11 @@ async def get_sequenced_pool_work_ticket_summary(
     )
 
 
-@router.post(PATH_SEQUENCED_POOL_BLOCK_MASK_PLAN, status_code=status.HTTP_202_ACCEPTED)
+@router.post(
+    PATH_SEQUENCED_POOL_BLOCK_MASK_PLAN,
+    status_code=status.HTTP_202_ACCEPTED,
+    responses=error_responses(409, 410, 503),
+)
 async def submit_block_mask_plan(
     sequencing_run_idx: Annotated[int, Field(gt=0)],
     sequenced_pool_idx: Annotated[int, Field(gt=0)],
@@ -1279,7 +1261,11 @@ async def submit_block_mask_plan(
     return BlockMaskPlanResponse(**summary)
 
 
-@router.post(PATH_SEQUENCED_POOL_ALIGN_PLAN, status_code=status.HTTP_202_ACCEPTED)
+@router.post(
+    PATH_SEQUENCED_POOL_ALIGN_PLAN,
+    status_code=status.HTTP_202_ACCEPTED,
+    responses=error_responses(409, 410, 503),
+)
 async def submit_align_plan(
     sequencing_run_idx: Annotated[int, Field(gt=0)],
     sequenced_pool_idx: Annotated[int, Field(gt=0)],
@@ -1407,7 +1393,7 @@ async def submit_align_plan(
     return AlignPlanResponse(**summary)
 
 
-@router.delete(PATH_SEQUENCED_POOL_BY_IDX)
+@router.delete(PATH_SEQUENCED_POOL_BY_IDX, responses=error_responses(409, 502))
 async def delete_sequenced_pool(
     sequencing_run_idx: Annotated[int, Field(gt=0)],
     sequenced_pool_idx: Annotated[int, Field(gt=0)],
@@ -1544,7 +1530,7 @@ async def lookup_run_by_instrument_run_id(
     pool: asyncpg.Pool = Depends(get_db_pool),
     user: HumanUser = Depends(require_human),
     _scope: Principal = Depends(require_scope(Scope.PREP_SAMPLE_READ)),
-) -> SequencingRunLookupByInstrumentRunIdResponse:
+) -> NaturalKeyLookupResponse:
     """Resolve a list of instrument_run_id values to sequencing_run_idx.
 
     Auth: HumanUser with Scope.PREP_SAMPLE_READ. The response is only the
