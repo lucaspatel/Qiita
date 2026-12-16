@@ -24,6 +24,7 @@
     type PrepProtocol,
     type Reference,
     type AllOrNothingFailure,
+    type PoolCompletion,
     type Schemas,
     type StudySummary,
     type WorkTicketSummary as WorkTicket
@@ -36,6 +37,7 @@
     base64,
     protocolOf,
     legacyStudyId,
+    LEGACY_RANGE_END,
     LOAD_WORDS,
     loadTickets,
     LOADER,
@@ -122,6 +124,9 @@
     } finally {
       busy = '';
     }
+    // A sheet that names every study (itself, or by a legacy id) is prepared at once; a
+    // study picked by hand waits for Prepare, since preparing writes to Qiita.
+    if (base && !unpicked.length) await prepare();
   }
   // A converted pre-flight is named for the file it came from.
   const poolFileName = $derived(base?.converted ? `${fileName.replace(/\.[^.]+$/, '')}.preflight.db` : fileName);
@@ -145,21 +150,23 @@
       const r = await api.studies({ limit: 200 });
       studies = r.ok ? r.data.studies.filter((x): x is Readable => 'study_idx' in x) : [];
     }
-    // A project's Qiita id names its study: a legacy id (its idx in the reserved
-    // range, else the id its record carries), or the study's handle, which library
-    // prep writes for a study with no legacy id.
-    const records = await Promise.all(studies.map((s) => api.studyRecord(s.study_idx)));
+    // A project's Qiita id names a listed study (only a listed one can be picked): by
+    // its handle, which library prep writes, or by a legacy id, held as the study's idx
+    // in the reserved range or else as `old_qiita_study_id` on its record.
+    const open = (base?.projects ?? []).filter((p) => !p.export_entity_id && p.external_project_id);
+    const named = (id: string) =>
+      studies.find((s) => s.export_entity_id === id || (s.study_idx < LEGACY_RANGE_END && String(s.study_idx) === id))?.study_idx;
     // eslint-disable-next-line svelte/prefer-svelte-reactivity -- local, built before it is read; never state
-    const byLegacy = new Map<string, number>();
-    for (const r of records)
-      if (r.ok && 'study_idx' in r.data) {
-        const d = r.data as { study_idx: number; extra_metadata?: unknown };
-        const id = legacyStudyId(d);
-        if (id) byLegacy.set(id, d.study_idx);
-        byLegacy.set((r.data as { export_entity_id: string }).export_entity_id, d.study_idx);
-      }
-    for (const p of base?.projects ?? [])
-      if (!p.export_entity_id) studyFor[p.project_idx] = (p.external_project_id && byLegacy.get(p.external_project_id)) || undefined;
+    const byRecord = new Map<string, number>();
+    if (open.some((p) => named(p.external_project_id!) == null)) {
+      const later = studies.filter((s) => s.study_idx >= LEGACY_RANGE_END);
+      const records = await Promise.all(later.map((s) => api.studyRecord(s.study_idx)));
+      records.forEach((r, k) => {
+        const id = r.ok ? legacyStudyId({ study_idx: later[k].study_idx, extra_metadata: (r.data as { extra_metadata?: unknown }).extra_metadata }) : null;
+        if (id) byRecord.set(id, later[k].study_idx);
+      });
+    }
+    for (const p of open) studyFor[p.project_idx] = named(p.external_project_id!) ?? byRecord.get(p.external_project_id!);
   }
 
   // --- presubmit: the sheet, with its studies written in, as Qiita readies it ---
@@ -241,34 +248,32 @@
   const idle = { state: 'idle' } as const;
 
   // The samples: each one's biosample and studies.
-  let roster = $state.raw<
-    Part<{ rows: Schemas['RosterResolvedRow'][]; studies: Map<number, string> }> | { state: 'refused'; failure: AllOrNothingFailure }
-  >(idle);
+  let roster = $state.raw<Part<Schemas['RosterResolvedRow'][]> | { state: 'refused'; failure: AllOrNothingFailure }>(idle);
   let rosterFor: Uint8Array | null = null;
   $effect(() => {
     const r = read;
     if (prep.state !== 'ok' || !r || r.problem || !r.samples.length || rosterFor === r.blob) return;
     rosterFor = r.blob;
     roster = { state: 'busy' };
-    api.resolveRoster(r.samples.map((s) => ({ item_id: s.item_id, ...s.refs! }))).then(async (res) => {
+    api.resolveRoster(r.samples.map((s) => ({ item_id: s.item_id, ...s.refs! }))).then((res) => {
       if (rosterFor !== r.blob) return;
-      if (res.ok) {
-        const ids = [...new Set(res.data.rows.flatMap((x) => [x.primary_study_idx, ...x.secondary_study_idxs]))];
-        const recs = await Promise.all(ids.map((i) => api.studyRecord(i)));
-        const studies = new Map(
-          ids.map((i, k) => [i, recs[k].ok ? (recs[k].data as { export_entity_id: string }).export_entity_id : `study ${i}`])
-        );
-        roster = { state: 'ok', value: { rows: res.data.rows, studies } };
-      } else if ('refused' in res) roster = { state: 'refused', failure: res.refused };
+      if (res.ok) roster = { state: 'ok', value: res.data.rows };
+      else if ('refused' in res) roster = { state: 'refused', failure: res.refused };
       else roster = { state: 'error', message: `The samples can’t be checked (${res.detail}). Try again, or ask a Qiita admin.` };
     });
   });
+  /** Each project's samples, named by the study the sheet (as presubmit returned it) names. */
   const byStudy = $derived.by(() => {
-    if (roster.state !== 'ok') return [];
+    if (roster.state !== 'ok' || !read) return [];
+    const r = read;
     // eslint-disable-next-line svelte/prefer-svelte-reactivity -- local to the derived
-    const n = new Map<number, number>();
-    for (const x of roster.value.rows) n.set(x.primary_study_idx, (n.get(x.primary_study_idx) ?? 0) + 1);
-    return [...n].map(([s, k]) => ({ label: roster.state === 'ok' ? (roster.value.studies.get(s) ?? '') : '', n: k }));
+    const n = new Map<string, number>();
+    for (const s of r.samples) {
+      const p = r.projects.find((x) => x.project_idx === s.project_idx);
+      const label = p?.export_entity_id ?? p?.name ?? '';
+      n.set(label, (n.get(label) ?? 0) + 1);
+    }
+    return [...n].map(([label, k]) => ({ label, n: k }));
   });
 
   // The run: its folder on the ingest roots, and whether the registry holds it.
@@ -321,9 +326,8 @@
   });
 
   // The pool: new, this sheet's again, or a second pool of the same samples; and
-  // for this sheet's, how far its load got.
-  type Loaded = { state: 'none' } | { state: 'done' | 'running' | 'failed'; ticket: WorkTicket } | { state: 'per-sample'; done: number; running: number };
-  type PoolPlan = { verdict: PoolVerdict; loaded: Set<string>; status: Loaded };
+  // for this sheet's, how far its reads got (the server's ingest rollup).
+  type PoolPlan = { verdict: PoolVerdict; ingest: PoolCompletion | null };
   let pool = $state.raw<Part<PoolPlan>>(idle);
   let poolSeq = 0;
   let poolRefresh = $state(0);
@@ -331,68 +335,35 @@
     void poolRefresh;
     const rs = roster;
     const rn = run;
-    const r = read;
-    if (!r || rs.state !== 'ok' || rn.state !== 'ok') {
+    if (rs.state !== 'ok' || rn.state !== 'ok') {
       pool = idle;
       return;
     }
     const seq = ++poolSeq;
     pool = { state: 'busy' };
     (async (): Promise<PoolPlan> => {
-      const items = new Map(rs.value.rows.map((x) => [x.item_id, x.biosample_idx]));
-      const pools: ExistingPool[] = [];
-      // eslint-disable-next-line svelte/prefer-svelte-reactivity -- local, built before it is read; never state
-      const preps = new Map<number, Map<string, number>>();
+      const items = new Map(rs.value.map((x) => [x.item_id, x.biosample_idx]));
       const runIdx = rn.value.run;
-      if (runIdx != null) {
-        const ps = await api.runPools(runIdx);
-        if (!ps.ok) throw new Error(ps.detail);
-        for (const p of ps.data.sequenced_pool) {
+      if (runIdx == null) return { verdict: { kind: 'new' }, ingest: null };
+      const ps = await api.runPools(runIdx);
+      if (!ps.ok) throw new Error(ps.detail);
+      const pools = await Promise.all(
+        ps.data.sequenced_pool.map(async (p): Promise<ExistingPool> => {
           const l = await api.poolSamples(runIdx, p.sequenced_pool_idx);
           if (!l.ok) throw new Error(l.detail);
-          pools.push({
+          return {
             sequenced_pool_idx: p.sequenced_pool_idx,
             filename: p.run_preflight_filename,
             created_at: p.created_at,
             items: new Map(l.data.samples.map((s) => [s.sequenced_pool_item_id, s.biosample_idx]))
-          });
-          preps.set(p.sequenced_pool_idx, new Map(l.data.samples.map((s) => [s.sequenced_pool_item_id, s.prep_sample_idx])));
-        }
-      }
+          };
+        })
+      );
       const verdict = poolVerdict(items, poolFileName, pools);
-      // eslint-disable-next-line svelte/prefer-svelte-reactivity -- local, built before it is read; never state
-      const loaded = new Set<string>();
-      let status: Loaded = { state: 'none' };
-      if (verdict.kind === 'same' && runIdx != null) {
-        const poolIdx = verdict.pool.sequenced_pool_idx;
-        if (LOADER[r.kind].perSample) {
-          // A sample whose reads a completed ingest loaded is skipped, as the CLI
-          // skips it; one whose ingest is still running would be refused (409).
-          let done = 0;
-          let running = 0;
-          for (const [item, prep] of preps.get(poolIdx) ?? []) {
-            const t = await api.tickets({ all: true, prep_sample_idx: prep, action_id: LOADER[r.kind].action_id, limit: 1 });
-            const state = t.ok ? t.data.tickets[0]?.state : undefined;
-            if (state === 'completed') done++;
-            else if (state === 'pending' || state === 'queued' || state === 'processing') running++;
-            else continue;
-            loaded.add(item);
-          }
-          if (done || running) status = { state: 'per-sample', done, running };
-        } else {
-          const t = await api.tickets({ all: true, sequenced_pool_idx: poolIdx, action_id: LOADER[r.kind].action_id, limit: 5 });
-          const ts = t.ok ? t.data.tickets.filter((x) => x.scope_target.kind === 'sequenced_pool') : [];
-          const live = (x: WorkTicket) => x.state === 'pending' || x.state === 'queued' || x.state === 'processing';
-          // A completed load holds even when a later attempt failed.
-          const done = ts.find((x) => x.state === 'completed');
-          const running = ts.find(live);
-          if (done) status = { state: 'done', ticket: done };
-          else if (running) status = { state: 'running', ticket: running };
-          else if (ts[0]) status = { state: 'failed', ticket: ts[0] };
-          if (status.state === 'done' || status.state === 'running') for (const item of items.keys()) loaded.add(item);
-        }
-      }
-      return { verdict, loaded, status };
+      if (verdict.kind !== 'same') return { verdict, ingest: null };
+      const c = await api.poolCompletion(runIdx, verdict.pool.sequenced_pool_idx);
+      if (!c.ok) throw new Error(c.detail);
+      return { verdict, ingest: c.data };
     })().then(
       (value) => seq === poolSeq && (pool = { state: 'ok', value }),
       (e) =>
@@ -405,16 +376,31 @@
   const bams = $derived<BamPairing | null>(
     read?.kind === 'pacbio' && run.state === 'ok' && run.value.pacbio ? pairBams(read.samples, run.value.pacbio) : null
   );
+  /** The samples whose reads are loaded or loading. */
+  const settled = (c: PoolCompletion) => c.ingest_completed + c.ingest_no_data + c.ingest_in_flight;
+  /** The samples Load would load. A pool-scoped load is all or nothing: the server
+   *  refuses (409) one over a pool already loaded or loading. */
   const toLoad = $derived.by(() => {
     const p = pool;
-    return read && p.state === 'ok' ? read.samples.filter((s) => !p.value.loaded.has(s.item_id)).length : 0;
+    if (!read || p.state !== 'ok') return 0;
+    const c = p.value.ingest;
+    if (!c) return read.samples.length;
+    if (LOADER[read.kind].perSample) return Math.max(0, read.samples.length - settled(c));
+    return settled(c) ? 0 : read.samples.length;
   });
-  /** Of those, the samples an earlier, interrupted load didn't register. */
+  /** Of the sheet's samples, those an earlier, interrupted load didn't register. */
   const toRegister = $derived.by(() => {
     const p = pool;
     if (!read || p.state !== 'ok') return 0;
     const v = p.value.verdict;
-    return read.samples.filter((s) => !p.value.loaded.has(s.item_id) && !(v.kind === 'same' && v.pool.items.has(s.item_id))).length;
+    return v.kind === 'same' ? read.samples.filter((s) => !v.pool.items.has(s.item_id)).length : read.samples.length;
+  });
+  /** How far an earlier load of this sheet's pool got. */
+  const earlier = $derived.by(() => {
+    const c = pool.state === 'ok' ? pool.value.ingest : null;
+    if (!c) return null;
+    const done = c.ingest_completed + c.ingest_no_data;
+    return { done, of: c.sample_count, running: c.ingest_in_flight, failed: c.ingest_failed + c.ingest_cancelled, all: c.ingest_complete && done >= (read?.samples.length ?? 0) };
   });
   const plural = (n: number, what: string) => `${n} ${what}${n === 1 ? '' : 's'}`;
   /** The projects still without a study. */
@@ -461,7 +447,7 @@
     const r0 = read;
     const found = run.value;
     const plan = pool.value;
-    const rows = roster.value.rows;
+    const rows = roster.value;
     err = '';
     busy = 'Loading…';
     try {
@@ -520,10 +506,24 @@
         barcode: s.barcode,
         barcodes_are_rc: s.barcodes_are_rc
       }));
-      const pending = all.filter((s) => !plan.loaded.has(s.item_id));
-      // A pool-scoped load carries the whole roster; a per-sample one, the samples still to load.
+      // A pool-scoped load carries the whole roster. A per-sample one skips the samples
+      // already loaded, as the CLI does: the server doesn't refuse a second load of a
+      // sample (only one in flight), and its job would then fail.
+      let pending = all;
+      const { action_id, perSample } = LOADER[r0.kind];
+      if (perSample && plan.ingest && plan.ingest.ingest_completed + plan.ingest.ingest_no_data) {
+        progress = 'checking which samples are loaded';
+        const last = await Promise.all(
+          all.map((s) => api.tickets({ all: true, prep_sample_idx: s.prep_sample_idx, action_id, limit: 1 }))
+        );
+        pending = all.filter((_, k) => {
+          const t = last[k];
+          if (!t.ok) throw new Error(`The samples’ loads can’t be read: ${t.detail}`);
+          return !['completed', 'no_data'].includes(t.data.tickets[0]?.state ?? '');
+        });
+      }
       const at = { run: runIdx, pool: poolIdx, folder: found.folder, bams: bams?.paths };
-      const bodies = pending.length ? loadTickets(r0.kind, at, LOADER[r0.kind].perSample ? pending : all) : [];
+      const bodies = pending.length ? loadTickets(r0.kind, at, pending) : [];
       if (asvs && asvRef)
         for (const b of bodies)
           b.on_success = {
@@ -572,8 +572,14 @@
     const st = Number(page.url.searchParams.get('study'));
     return r > 0 && p > 0 ? { run: r, pool: p, study: st > 0 ? st : null } : null;
   });
-  type Track = { samples: number; tickets: WorkTicket[]; run: string | null; mismatch?: boolean };
+  type Track = { mismatch: true } | { error: string } | { c: PoolCompletion; tickets: WorkTicket[] };
   let track = $state.raw<Track | null>(null);
+  let trackRun = $state.raw<string | null>(null);
+  $effect(() => {
+    const t = tracked;
+    if (t && auth.isSet) api.sequencingRun(t.run).then((r) => (trackRun = r.ok ? r.data.instrument_run_id : null));
+  });
+  const live = (x: WorkTicket) => ['pending', 'queued', 'processing'].includes(x.state);
   $effect(() => {
     const t = tracked;
     void poolRefresh;
@@ -584,34 +590,39 @@
     let stop = false;
     let timer: ReturnType<typeof setTimeout> | undefined;
     const poll = async () => {
-      const [c, tk, rn] = await Promise.all([
-        api.poolCompletion(t.run, t.pool),
-        api.tickets({ all: true, sequenced_pool_idx: t.pool, limit: 50 }),
-        api.sequencingRun(t.run)
-      ]);
+      const c = await api.poolCompletion(t.run, t.pool);
       if (stop) return;
       // A hand-edited or stale link: the pool isn't the run's (422), or isn't at all.
-      if (!c.ok && (c.status === 404 || c.status === 422)) return void (track = { samples: 0, tickets: [], run: null, mismatch: true });
-      // One line per stage: its completed ticket if any, else its running one, else its latest.
-      const rank = (x: WorkTicket) => (x.state === 'completed' ? 2 : ['pending', 'queued', 'processing'].includes(x.state) ? 1 : 0);
-      // eslint-disable-next-line svelte/prefer-svelte-reactivity -- local, built before it is read; never state
-      const best = new Map<string, WorkTicket>();
-      for (const x of tk.ok ? tk.data.tickets : [])
-        if (
-          x.scope_target.kind === 'sequenced_pool' &&
-          x.scope_target.sequencing_run_idx === t.run &&
-          (!best.has(x.action_id) || rank(x) > rank(best.get(x.action_id)!))
-        )
-          best.set(x.action_id, x);
-      const tickets = [...best.values()].sort((a, b) => a.work_ticket_idx - b.work_ticket_idx);
-      track = {
-        samples: c.ok ? c.data.sample_count : 0,
-        tickets,
-        run: rn.ok ? rn.data.instrument_run_id : null
-      };
-      const live = tickets.some((x) => ['pending', 'queued', 'processing'].includes(x.state) || (x.state === 'completed' && x.on_success && !x.follow_on_work_ticket_idx && !x.follow_on_error));
-      if (live) timer = setTimeout(poll, 5000);
-      else if (tickets.length && tickets.every((x) => x.state === 'completed')) outcomes(t, tickets);
+      if (!c.ok && (c.status === 404 || c.status === 422)) return void (track = { mismatch: true });
+      if (!c.ok) {
+        track = { error: c.detail };
+        timer = setTimeout(poll, 5000);
+        return;
+      }
+      // While reads load, the rollup says it all. After, the pool's tickets say why a
+      // load failed and how the ASVs that follow it are doing.
+      const loading = c.data.ingest_in_flight > 0 || c.data.demux_state === 'in_flight';
+      let tickets: WorkTicket[] = [];
+      if (!loading) {
+        const tk = await api.tickets({ all: true, sequenced_pool_idx: t.pool, limit: 50 });
+        if (stop) return;
+        // One per action: its completed ticket if any, else its running one, else its latest.
+        const rank = (x: WorkTicket) => (x.state === 'completed' ? 2 : live(x) ? 1 : 0);
+        // eslint-disable-next-line svelte/prefer-svelte-reactivity -- local, built before it is read; never state
+        const best = new Map<string, WorkTicket>();
+        for (const x of tk.ok ? tk.data.tickets : [])
+          if (
+            x.scope_target.kind === 'sequenced_pool' &&
+            x.scope_target.sequencing_run_idx === t.run &&
+            (!best.has(x.action_id) || rank(x) > rank(best.get(x.action_id)!))
+          )
+            best.set(x.action_id, x);
+        tickets = [...best.values()];
+      }
+      track = { c: c.data, tickets };
+      const following = tickets.some((x) => (x.action_id === ASVS.action_id && live(x)) || (x.state === 'completed' && x.on_success && !x.follow_on_work_ticket_idx && !x.follow_on_error));
+      if (loading || following) timer = setTimeout(poll, 5000);
+      else if (c.data.ingest_complete) outcomes(t, tickets);
     };
     poll();
     return () => {
@@ -619,6 +630,9 @@
       clearTimeout(timer);
     };
   });
+  /** The pool's load and its follow-on, from the tracked tickets. */
+  const ingestTicket = $derived(track && 'c' in track ? track.tickets.find((x) => Object.values(LOADER).some((l) => l.action_id === x.action_id)) : undefined);
+  const asvTicket = $derived(track && 'c' in track ? track.tickets.find((x) => x.action_id === ASVS.action_id) : undefined);
 
   // What each sample came to, once the load (and its ASVs) finished: the wet lab's
   // per-sample QC, sample by sample, worst first.
@@ -700,12 +714,6 @@
     { name: 'message', label: 'Problem' }
   ];
 
-  const ACTION_WORDS: Record<string, string> = {
-    'bcl-convert': 'Convert and demultiplex',
-    'golay-demux': 'Demultiplex',
-    'bam-to-parquet': 'Load HiFi reads',
-    amplicon: 'Denoise into ASVs'
-  };
   const STATE_WORDS: Record<string, string> = {
     pending: 'waiting',
     queued: 'queued',
@@ -733,7 +741,7 @@
     <Alert tone="warn">{gate}</Alert>
   {:else}
     <div class="space-y-6 text-sm">
-      {#if tracked && track?.mismatch}
+      {#if tracked && track && 'mismatch' in track}
         <Alert tone="warn">
           This link doesn’t match a load: pool {tracked.pool} isn’t on run {tracked.run}.
           {#snippet actions()}<Button onclick={() => (open = false)}>Close</Button>{/snippet}
@@ -741,39 +749,52 @@
       {:else if tracked}
         <section>
           <div class="mb-2 flex items-center justify-between gap-2">
-            <h4 class="text-sm font-semibold text-gray-900">{track?.run ? `Loading ${track.run}` : 'Loading'}</h4>
+            <h4 class="text-sm font-semibold text-gray-900">{trackRun ? `Loading ${trackRun}` : 'Loading'}</h4>
             <TextLink href="/sequencing/pool/{tracked.run}/{tracked.pool}" class="text-sm">Pool</TextLink>
           </div>
           {#if !track}
             <Spinner label="Reading the load’s progress…" />
-          {:else}
+          {:else if 'error' in track}
+            <Alert tone="warn">The load’s progress can’t be read ({track.error}). Trying again…</Alert>
+          {:else if 'c' in track}
+            {@const c = track.c}
+            {@const t = ingestTicket}
+            {@const failed = c.ingest_failed + c.ingest_cancelled}
             <ul class="space-y-2">
-              <li class="flex items-center gap-2">
-                <span class="w-40 text-gray-600 sm:w-48">Samples registered</span>{track.samples}
-              </li>
-              {#each track.tickets as t (t.work_ticket_idx)}
+              {#if c.ingest_not_submitted === c.sample_count && !t}
+                <li class="text-amber-800">
+                  Stopped before the reads were loaded. Drop the pre-flight from “Download prepared pre-flight” below and Load to finish.
+                </li>
+              {:else}
                 <li class="flex flex-wrap items-center gap-2">
-                  <span class="w-40 text-gray-600 sm:w-48">{ACTION_WORDS[t.action_id] ?? t.action_id}</span>
-                  {@render stateBadge(t)}
-                  {#if t.state === 'processing' && t.current_step_name}<span class="text-xs text-gray-500">{t.current_step_name}</span>{/if}
-                  <TextLink href="/tickets/{t.work_ticket_idx}" class="text-xs">Job details</TextLink>
-                  {#if t.state === 'failed'}
+                  <span class="w-40 text-gray-600 sm:w-48">Reads loaded</span>{c.ingest_completed + c.ingest_no_data} of {c.sample_count}
+                  {#if c.ingest_in_flight}<Badge tone={STATE_TONE.processing}>running</Badge>
+                  {:else if failed}<Badge tone={STATE_TONE.failed}>{failed} failed</Badge>
+                  {:else if c.ingest_complete}<Badge tone={STATE_TONE.completed}>done</Badge>{/if}
+                  {#if t?.state === 'processing' && t.current_step_name}<span class="text-xs text-gray-500">{t.current_step_name}</span>{/if}
+                  {#if t}<TextLink href="/tickets/{t.work_ticket_idx}" class="text-xs">Job details</TextLink>{/if}
+                  {#if t?.state === 'failed'}
                     <span class="basis-full text-xs text-red-700">{failureText(t.failure_reason)} Ask a Qiita admin, with the job details link.</span>
                   {/if}
                 </li>
-                {#if t.on_success && !t.follow_on_work_ticket_idx && !track.tickets.some((x) => x.action_id === t.on_success?.action_id)}
-                  <li class="flex flex-wrap items-center gap-2">
-                    <span class="w-40 text-gray-600 sm:w-48">{ACTION_WORDS[t.on_success.action_id] ?? t.on_success.action_id}</span>
-                    {#if t.follow_on_error}<span class="text-xs text-red-700">didn’t start: {t.follow_on_error}. Ask a Qiita admin.</span>
-                    {:else if ['failed', 'cancelled', 'no_data'].includes(t.state)}<Badge tone="gray">not run</Badge>
-                    {:else}<Badge tone="gray">starts after {(ACTION_WORDS[t.action_id] ?? t.action_id).toLowerCase()}</Badge>{/if}
-                  </li>
-                {/if}
-              {:else}
-                <li class="text-amber-800">
-                  Registration stopped before the reads were loaded. Drop the pre-flight from “Download prepared pre-flight” below and Load to finish; the original sheet would make its controls’ biosamples again.
+              {/if}
+              {#if asvTicket}
+                <li class="flex flex-wrap items-center gap-2">
+                  <span class="w-40 text-gray-600 sm:w-48">ASVs</span>
+                  {@render stateBadge(asvTicket)}
+                  <TextLink href="/tickets/{asvTicket.work_ticket_idx}" class="text-xs">Job details</TextLink>
+                  {#if asvTicket.state === 'failed'}
+                    <span class="basis-full text-xs text-red-700">{failureText(asvTicket.failure_reason)} Ask a Qiita admin, with the job details link.</span>
+                  {/if}
                 </li>
-              {/each}
+              {:else if t?.on_success}
+                <li class="flex flex-wrap items-center gap-2">
+                  <span class="w-40 text-gray-600 sm:w-48">ASVs</span>
+                  {#if t.follow_on_error}<span class="text-xs text-red-700">didn’t start: {t.follow_on_error}. Ask a Qiita admin.</span>
+                  {:else if ['failed', 'cancelled', 'no_data'].includes(t.state)}<Badge tone="gray">not run</Badge>
+                  {:else}<Badge tone="gray">after the reads load</Badge>{/if}
+                </li>
+              {/if}
             </ul>
             {#if outcome && 'error' in outcome}
               <Alert tone="warn" class="mt-3">Done, but the per-sample results can’t be read ({outcome.error}). See the study’s page.</Alert>
@@ -810,7 +831,6 @@
           </p>
           {#if typeof protocols === 'string'}<Alert tone="error">The prep protocols can’t be read: {protocols}</Alert>
           {:else if protocols && protocolIdx == null}<Alert tone="error">The {protocol} prep protocol isn’t set up (ask a Qiita admin).</Alert>{/if}
-          {#if base?.converted}<p class="text-xs text-gray-500">Legacy sheet: converted to a pre-flight here; your file is unchanged.</p>{/if}
           {#if tubesTwice.length}
             <Alert tone="warn">
               {tubesTwice.length === 1 ? 'A tube is' : `${tubesTwice.length} tubes are`} on the sheet under two sample names:
@@ -846,7 +866,7 @@
               </div>
             {/each}
             {#if unpicked.length && !busy}
-              <p class="text-xs text-gray-500">The sheet doesn’t name its Qiita study. Pick the one its samples are in.</p>
+              <p class="text-xs text-gray-500">The sheet doesn’t name its Qiita study. Pick it.</p>
             {/if}
           </section>
         {/if}
@@ -867,15 +887,15 @@
         </section>
 
         <section class="space-y-2">
-          {@render heading('Check')}
+          {@render heading('Samples')}
           {#if unpicked.length}
-            <p class="text-gray-500">Pick the study to check the samples.</p>
+            <p class="text-gray-500">Pick the study first.</p>
           {:else if prep.state === 'idle'}
             <div class="flex flex-wrap items-center gap-2">
               <Button onclick={prepare} disabled={!!busy}>Prepare samples</Button>
-              <span class="text-xs text-gray-500">Checks them in Qiita, links the controls and makes the blanks’ biosamples.</span>
+              <span class="text-xs text-gray-500">Links the controls and makes the blanks’ biosamples.</span>
             </div>
-          {:else if prep.state === 'busy'}<Spinner label="Preparing the samples…" />
+          {:else if prep.state === 'busy' || (prep.state === 'ok' && roster.state === 'busy')}<Spinner label="Checking the samples…" />
           {:else if prep.state === 'error'}
             {#if prep.retry}
               <Alert tone="error">{prep.message}
@@ -888,11 +908,24 @@
               <Grid columns={PROBLEM_COLS} rows={prep.problems} pageSize={25} compact search={prep.problems.length > 10} count={false} columnMenu={false} />
             </div>
           {:else if prep.state === 'ok'}
-            <p>
-              ✓ Prepared{prep.created.length
-                ? `: biosamples made for ${prep.created.slice(0, 4).join(', ')}${prep.created.length > 4 ? ` and ${prep.created.length - 4} more` : ''}`
-                : ''}{prep.named ? `${prep.created.length ? ';' : ':'} ${plural(prep.named, 'sample')} found by name` : ''}.
-            </p>
+            {#if read.problem}
+              <Alert tone="error">The samples can’t be checked: {read.problem}</Alert>
+            {:else if roster.state === 'ok'}
+              <p>
+                ✓ {plural(roster.value.length, 'sample')} in {byStudy.map((s) => (byStudy.length > 1 ? `${s.label} (${s.n})` : s.label)).join(', ')}{prep.created.length
+                  ? ` · biosamples made for ${prep.created.slice(0, 4).join(', ')}${prep.created.length > 4 ? ` and ${prep.created.length - 4} more` : ''}`
+                  : ''}{prep.named ? ` · ${prep.named} found by name` : ''}
+              </p>
+            {:else if roster.state === 'refused'}
+              {@const ps = roster.failure.problems}
+              <Alert tone="error">
+                {ps.length} of {read.samples.length} samples aren’t in Qiita. Ask the study’s owner to add them, or remove those rows from the sheet:
+                <ul class="mt-1 list-disc pl-5 text-xs">
+                  {#each ps.slice(0, 8) as x (x.item_id)}<li>{nameOf.get(x.item_id)}: {x.message}</li>{/each}
+                  {#if ps.length > 8}<li>and {ps.length - 8} more</li>{/if}
+                </ul>
+              </Alert>
+            {:else if roster.state === 'error'}<Alert tone="error">{roster.message}</Alert>{/if}
             {#if prep.warnings.length}
               <Alert tone="warn">
                 <ul class="list-disc pl-5 text-xs">
@@ -901,28 +934,12 @@
                 </ul>
               </Alert>
             {/if}
-            {#if read.problem}
-              <Alert tone="error">The samples can’t be checked: {read.problem}</Alert>
-            {:else if roster.state === 'busy'}<Spinner label="Checking the samples…" />
-            {:else if roster.state === 'ok'}
-              <p>✓ {roster.value.rows.length} samples found in {byStudy.map((s) => (byStudy.length > 1 ? `${s.label} (${s.n})` : s.label)).join(', ')}</p>
-            {:else if roster.state === 'refused'}
-              {@const ps = roster.failure.problems}
-              <Alert tone="error">
-                {ps.length} of {read.samples.length} samples aren’t registered in Qiita, so nothing can be loaded yet. Ask the study’s owner to add them, or remove those rows from the sheet:
-                <ul class="mt-1 list-disc pl-5 text-xs">
-                  {#each ps.slice(0, 8) as x (x.item_id)}<li>{nameOf.get(x.item_id)}: {x.message}</li>{/each}
-                  {#if ps.length > 8}<li>and {ps.length - 8} more</li>{/if}
-                </ul>
-              </Alert>
-            {:else if roster.state === 'error'}<Alert tone="error">{roster.message}</Alert>{/if}
           {/if}
 
           {#if pool.state === 'busy'}<Spinner label="Checking what the run already holds…" />
           {:else if pool.state === 'error'}<Alert tone="error">{pool.message}</Alert>
           {:else if pool.state === 'ok'}
             {@const v = pool.value.verdict}
-            {@const st = pool.value.status}
             {@const runIdx = run.state === 'ok' ? run.value.run : null}
             {#if v.kind === 'overlap'}
               <Alert tone="error">
@@ -932,27 +949,21 @@
                   >{/each}. To load this sheet instead, ask a Qiita admin to remove {v.pools.length === 1 ? 'that load' : 'those loads'} first.
               </Alert>
             {:else if v.kind === 'same'}
-              {@const href = follow(runIdx, v.pool.sequenced_pool_idx, roster.state === 'ok' ? roster.value.rows[0].primary_study_idx : undefined)}
-              {#if st.state === 'done'}
-                <Alert tone="success">Already loaded from {poolLabel(v.pool)}. Nothing to do. <TextLink {href}>Results</TextLink></Alert>
-              {:else if st.state === 'running'}
-                <Alert tone="info">This sheet is loading now. <TextLink {href}>Follow it</TextLink></Alert>
-              {:else if st.state === 'failed'}
-                <Alert tone="warn">
-                  The last load of this sheet {st.ticket.state === 'cancelled'
-                    ? 'was cancelled.'
-                    : st.ticket.state === 'no_data'
-                      ? 'found no reads.'
-                      : `failed: ${failureText(st.ticket.failure_reason)}`} Load tries again; if it fails again, ask a Qiita admin.
-                  {#snippet actions()}<TextLink href="/tickets/{st.ticket.work_ticket_idx}" class="text-xs">Job details</TextLink>{/snippet}
-                </Alert>
-              {:else if st.state === 'per-sample'}
-                <p class="text-gray-700">{st.done} already loaded{st.running ? `, ${st.running} loading now` : ''}; the rest will load.</p>
-              {:else if v.pool.items.size < (roster.state === 'ok' ? roster.value.rows.length : 0)}
-                <Alert tone="info">An earlier load of this sheet stopped after {plural(v.pool.items.size, 'sample')}. Load finishes it; nothing is duplicated.</Alert>
+              {@const href = follow(runIdx, v.pool.sequenced_pool_idx, roster.state === 'ok' ? roster.value[0].primary_study_idx : undefined)}
+              {@const e = earlier}
+              {#if e?.all}
+                <Alert tone="success">Already loaded from {poolLabel(v.pool)}. <TextLink {href}>Results</TextLink></Alert>
+              {:else if e?.running}
+                <Alert tone="info">Loading now: {e.done} of {e.of} done. <TextLink {href}>Follow it</TextLink></Alert>
+              {:else if e?.failed}
+                <Alert tone="warn">The last load failed for {e.failed} of {e.of} samples. Load tries again. <TextLink {href}>Why</TextLink></Alert>
+              {:else if e?.done}
+                <p class="text-gray-700">{e.done} of {e.of} already loaded; Load loads the rest.</p>
+              {:else if v.pool.items.size < read.samples.length}
+                <Alert tone="info">An earlier load stopped after {plural(v.pool.items.size, 'sample')}. Load finishes it.</Alert>
               {/if}
             {/if}
-            {#if toLoad && v.kind !== 'overlap' && loader && read}
+            {#if toLoad && v.kind !== 'overlap' && loader}
               <p class="text-gray-700">
                 Load will {toRegister ? `register ${plural(toRegister, 'sample')}, then ` : ''}{LOAD_WORDS[read.kind]}{asvs ? `, then denoise them into ASVs (${ASVS.reference.name}, trim ${ASVS.trim})` : ''}.
               </p>
@@ -968,7 +979,7 @@
 
           {#if busy && progress}<Spinner label={progress} />{/if}
           {#if err}<Alert tone="error">{err}</Alert>{/if}
-          {#if !ready && !checking && blockers.length && !(pool.state === 'ok' && pool.value.status.state === 'done')}
+          {#if !ready && !checking && blockers.length && !earlier?.all}
             <p class="text-xs text-gray-500">To load: {blockers.join(', ')}.</p>
           {/if}
         </section>
@@ -979,7 +990,7 @@
     <Button onclick={() => stay() || (open = false)}>Close</Button>
     {#if read}
       <Button variant="primary" disabled={!ready} onclick={load}>
-        {loadedFrom === read.blob ? 'Loaded' : pool.state === 'ok' && pool.value.status.state === 'done' ? 'Already loaded' : toLoad && pool.state === 'ok' && pool.value.verdict.kind !== 'overlap' ? `Load ${plural(toRegister || toLoad, 'sample')}` : 'Load'}
+        {loadedFrom === read.blob ? 'Loaded' : earlier?.all ? 'Already loaded' : toLoad && pool.state === 'ok' && pool.value.verdict.kind !== 'overlap' ? `Load ${plural(toRegister || toLoad, 'sample')}` : 'Load'}
       </Button>
     {/if}
   {/snippet}

@@ -1,6 +1,6 @@
 // Load a run (Workflows → Load): a legacy sample sheet is read and converted in the
 // browser (kl-run-preflight in Pyodide), its project's study picked from the legacy id
-// it names and written in, the sheet presubmitted, and then the run, pool and samples
+// it names and written in, the sheet presubmitted at once, and then the run, pool and samples
 // are registered from the file presubmit returned and the load ticket submitted — each
 // POST checked here. The overlapping-pool guard must refuse before anything is written.
 // Pyodide loads from its CDN, so these need the network and take a while.
@@ -69,43 +69,63 @@ let lastRosters: { rows: { item_id: string }[] }[] = [];
 
 type Roster = { rows: { item_id: string; biosample: unknown; primary_project: unknown }[] };
 
-/** Open the dialog from Workflows and drop the legacy sheet; it is converted and its
- *  project's study picked from the legacy id the sheet names. */
-async function dropped(page: Page) {
-  await page.goto('/workflows');
-  await page.getByRole('button', { name: 'Load', exact: true }).click();
-  const dialog = page.getByRole('dialog', { name: 'Load a run' });
-  await expect(page).toHaveURL(/\/workflows\?load=run$/);
-  await dialog.locator('input[type=file]').setInputFiles({ name: 'run1.csv', mimeType: 'text/csv', buffer: Buffer.from(legacySheet()) });
-  await expect(dialog.getByText('Legacy sheet: converted to a pre-flight')).toBeVisible({ timeout: 150_000 });
-  await expect(dialog.getByLabel('Study for MyProject_99999')).toHaveValue(String(STUDY));
-  return dialog;
-}
-
-/** Open the dialog, load the sheet and prepare it (presubmit finds its samples by name
- *  in the study its legacy id names); the run is found. Returns the dialog and the
- *  roster requests. */
-async function prepared(page: Page, api: FakeApi, { runKnownAs, protocols }: { runKnownAs?: number; protocols?: ReturnType<typeof prepProtocol>[] } = {}) {
-  stubStudy(api);
-  if (protocols) api.reply('get', '/api/v1/prep-protocol', protocols);
+/** Every roster row resolves, to biosamples 1, 2, … in STUDY. Returns the requests. */
+function stubRoster(api: FakeApi): Roster[] {
   const rosters: Roster[] = (lastRosters = []);
   api.on('post', '/api/v1/biosample/resolve-roster', (ctx) => {
     const body = ctx.body as Roster;
     rosters.push(body);
     return { rows: body.rows.map((r, i) => rosterRow({ item_id: r.item_id, biosample_idx: i + 1, primary_study_idx: STUDY })) };
   });
+  return rosters;
+}
+
+/** Open the dialog from Workflows and drop the legacy sheet; it is converted, its
+ *  project's study picked from the legacy id the sheet names, and presubmitted. */
+async function dropped(page: Page) {
+  await page.goto('/workflows');
+  await page.getByRole('button', { name: 'Load', exact: true }).click();
+  const dialog = page.getByRole('dialog', { name: 'Load a run' });
+  await expect(page).toHaveURL(/\/workflows\?load=run$/);
+  await dialog.locator('input[type=file]').setInputFiles({ name: 'run1.csv', mimeType: 'text/csv', buffer: Buffer.from(legacySheet()) });
+  await expect(dialog.getByLabel('Study for MyProject_99999')).toHaveValue(String(STUDY), { timeout: 150_000 });
+  return dialog;
+}
+
+/** Open the dialog and drop the sheet, which is prepared (presubmit finds its samples
+ *  by name in the study its legacy id names); the run is found. Returns the dialog and the
+ *  roster requests. */
+async function prepared(
+  page: Page,
+  api: FakeApi,
+  { runKnownAs, protocols, ingest }: { runKnownAs?: number; protocols?: ReturnType<typeof prepProtocol>[]; ingest?: ReturnType<typeof completion> } = {}
+) {
+  stubStudy(api);
+  if (protocols) api.reply('get', '/api/v1/prep-protocol', protocols);
+  const rosters = stubRoster(api);
   api.reply('post', '/api/v1/sequencing-run/lookup-by-instrument-run-id', runKnownAs ? naturalKeys({ [RUN_ID]: runKnownAs }) : naturalKeys({}, [RUN_ID]));
-  // What a Load then follows.
-  api.reply('get', '/api/v1/sequencing-run/{sequencing_run_idx}/sequenced-pool/{sequenced_pool_idx}/completion', completion({ sample_count: 2 }));
+  // How far an earlier load got, and what a Load then follows.
+  api.reply('get', '/api/v1/sequencing-run/{sequencing_run_idx}/sequenced-pool/{sequenced_pool_idx}/completion', ingest ?? fresh(2));
 
   const dialog = await dropped(page);
-  await dialog.getByRole('button', { name: 'Prepare samples' }).click();
-  await expect(dialog.getByText('✓ Prepared: 2 samples found by name.')).toBeVisible({ timeout: 60_000 });
-  await expect(dialog.getByText(`✓ 2 samples found in ${QS}`)).toBeVisible({ timeout: 60_000 });
+  await expect(dialog.getByText(`✓ 2 samples in ${QS} · 2 found by name`)).toBeVisible({ timeout: 60_000 });
   await dialog.getByLabel('Run ID').fill(RUN_ID);
   await expect(dialog.getByText(runKnownAs ? '✓ Found: NovaSeq 6000 · already registered in Qiita' : '✓ Found: NovaSeq 6000')).toBeVisible();
   return { dialog, rosters };
 }
+
+/** A pool of `n` samples whose reads are loading. */
+const fresh = (n: number) =>
+  completion({ sample_count: n, ingest_completed: 0, ingest_no_data: 0, ingest_in_flight: n, ingest_complete: false, demux_state: 'in_flight', samples_processed: 0, samples_completed: 0, samples_in_flight: 0, samples_no_data: 0, samples_not_submitted: n });
+
+/** A pool of `n` samples whose reads are all loaded. */
+const loaded = (n: number, o: Parameters<typeof completion>[0] = {}) =>
+  completion({ sample_count: n, ingest_completed: n, ingest_no_data: 0, ingest_in_flight: 0, ingest_complete: true, samples_processed: n, samples_completed: 0, samples_in_flight: 0, samples_no_data: 0, samples_not_submitted: n, ...o });
+/** A pool of `n` registered samples, none of them loaded. */
+const unloaded = (n: number) =>
+  completion({ ...fresh(n), ingest_in_flight: 0, ingest_not_submitted: n, demux_state: 'not_submitted' });
+/** A pool of `n` samples whose load failed. */
+const failedLoad = (n: number) => completion({ ...fresh(n), ingest_in_flight: 0, ingest_failed: n, demux_state: 'failed' });
 
 test.beforeEach(({ page }) => cachePyodide(page));
 
@@ -278,15 +298,45 @@ test('a sheet whose samples the run already holds, loaded, says so and loads not
   api.on('get', '/api/v1/sequencing-run/{sequencing_run_idx}/sequenced-pool/{sequenced_pool_idx}/sequenced-sample/list', () =>
     poolSamples(lastRosters[0].rows.map((r, i) => poolSampleItem({ biosample_idx: i + 1, sequenced_pool_item_id: r.item_id })))
   );
-  api.on('get', '/api/v1/work-ticket', () => ({
-    tickets: [ticketSummary({ work_ticket_idx: 40, action_id: 'bcl-convert', state: 'completed', scope_target: { kind: 'sequenced_pool', sequenced_pool_idx: 8, sequencing_run_idx: 3 } })],
-    count: 1,
-    truncated: false
-  }));
-  const { dialog } = await prepared(page, api, { runKnownAs: 3 });
+  const { dialog } = await prepared(page, api, { runKnownAs: 3, ingest: loaded(2) });
   await expect(dialog.getByText(/^Already loaded from from_the_cli\.preflight\.db/)).toBeVisible();
   await expect(dialog.getByRole('button', { name: 'Already loaded' })).toBeDisabled();
   expect(writes).toEqual([]);
+});
+
+/** Run 3 holds this sheet's pool (11), all of its samples registered. */
+function stubSamePool(api: FakeApi) {
+  api.reply('get', '/api/v1/sequencing-run/{sequencing_run_idx}/sequenced-pool', {
+    sequencing_run_idx: 3,
+    sequenced_pool: [poolSummary({ sequenced_pool_idx: 11, sequencing_run_idx: 3, run_preflight_filename: 'run1.preflight.db' })],
+    count: 1
+  });
+  api.on('get', '/api/v1/sequencing-run/{sequencing_run_idx}/sequenced-pool/{sequenced_pool_idx}/sequenced-sample/list', () =>
+    poolSamples(lastRosters[0].rows.map((r, i) => poolSampleItem({ biosample_idx: i + 1, prep_sample_idx: 501 + i, sequenced_pool_item_id: r.item_id })))
+  );
+}
+
+test('a sheet loading now says so, links to its progress, and loads nothing', async ({ page, api }) => {
+  stubSamePool(api);
+  const { dialog } = await prepared(page, api, { runKnownAs: 3, ingest: completion({ ...fresh(2), ingest_completed: 1, ingest_in_flight: 1 }) });
+  await expect(dialog.getByText('Loading now: 1 of 2 done.')).toBeVisible();
+  await expect(dialog.getByRole('link', { name: 'Follow it' })).toHaveAttribute('href', `?load=run&run=3&pool=11&study=${STUDY}`);
+  await expect(dialog.getByRole('button', { name: 'Load', exact: true })).toBeDisabled();
+});
+
+test('a failed load is tried again, and a 409 from a load already started counts as started', async ({ page, api }) => {
+  stubSamePool(api);
+  const posts: string[] = [];
+  const { dialog } = await prepared(page, api, { runKnownAs: 3, ingest: failedLoad(2) });
+  await expect(dialog.getByText('The last load failed for 2 of 2 samples. Load tries again.')).toBeVisible();
+  api
+    .on('post', '/api/v1/sequencing-run', () => (posts.push('run'), { sequencing_run_idx: 3 }))
+    .on('post', '/api/v1/sequencing-run/{sequencing_run_idx}/sequenced-pool/{sequenced_pool_idx}/sequenced-sample', () => (posts.push('sample'), { prep_sample_idx: 1, sequenced_sample_idx: 1 }));
+  await accepted(page, 'POST', /^\/api\/v1\/work-ticket$/, () => (posts.push('ticket'), { status: 409, detail: 'a ticket for this pool is already in flight' }));
+  await dialog.getByRole('button', { name: 'Load 2 samples' }).click();
+  await expect(dialog.getByRole('button', { name: 'Loaded' })).toBeDisabled();
+  await expect(dialog.getByRole('alert').filter({ hasText: 'can’t be started' })).toHaveCount(0);
+  expect(posts).toEqual(['run', 'ticket']); // the samples were registered already
 });
 
 test('a run ID with no run folder is named, and Load waits for a good one', async ({ page, api }) => {
@@ -323,8 +373,7 @@ test('samples Qiita doesn’t know are listed by name, and nothing can load', as
     }
   );
   const dialog = await dropped(page);
-  await dialog.getByRole('button', { name: 'Prepare samples' }).click();
-  await expect(dialog.getByText('1 of 2 samples aren’t registered in Qiita')).toBeVisible({ timeout: 60_000 });
+  await expect(dialog.getByText('1 of 2 samples aren’t in Qiita')).toBeVisible({ timeout: 60_000 });
   await expect(dialog.getByText('sample.2: no biosample QB2')).toBeVisible();
   await dialog.getByLabel('Run ID').fill(RUN_ID);
   await expect(dialog.getByText(/To load: fix the samples/)).toBeVisible();
@@ -343,8 +392,8 @@ test('an interrupted load of this sheet is finished: only the missing sample is 
     poolSamples([poolSampleItem({ biosample_idx: 1, prep_sample_idx: 501, sequenced_pool_item_id: lastRosters[0].rows[0].item_id })])
   );
   api.reply('get', '/api/v1/work-ticket', { tickets: [], count: 0, truncated: false });
-  const { dialog } = await prepared(page, api, { runKnownAs: 3 });
-  await expect(dialog.getByText('An earlier load of this sheet stopped after 1 sample.')).toBeVisible();
+  const { dialog } = await prepared(page, api, { runKnownAs: 3, ingest: unloaded(1) });
+  await expect(dialog.getByText('An earlier load stopped after 1 sample.')).toBeVisible();
   await expect(dialog.getByText(/^Load will register 1 sample, then convert/)).toBeVisible(); // only what's left
 
   api
@@ -363,7 +412,7 @@ test('an interrupted load of this sheet is finished: only the missing sample is 
 test('a reload reopens the dialog at the load it follows, a failed job says why, and Close clears the URL', async ({ page, api }) => {
   stubStudy(api);
   api
-    .reply('get', '/api/v1/sequencing-run/{sequencing_run_idx}/sequenced-pool/{sequenced_pool_idx}/completion', completion({ sequencing_run_idx: 3, sequenced_pool_idx: 11, sample_count: 2 }))
+    .reply('get', '/api/v1/sequencing-run/{sequencing_run_idx}/sequenced-pool/{sequenced_pool_idx}/completion', failedLoad(2))
     .reply('get', '/api/v1/sequencing-run/{sequencing_run_idx}', run({ sequencing_run_idx: 3, instrument_run_id: RUN_ID }))
     .reply('get', '/api/v1/work-ticket', {
       tickets: [
@@ -381,8 +430,8 @@ test('a reload reopens the dialog at the load it follows, a failed job says why,
   await page.goto(`/workflows?load=run&run=3&pool=11&study=${STUDY}`);
   const dialog = page.getByRole('dialog', { name: 'Load a run' });
   await expect(dialog.getByRole('heading', { name: `Loading ${RUN_ID}` })).toBeVisible();
-  await expect(dialog.getByRole('listitem').filter({ hasText: 'Samples registered' })).toContainText('2');
-  await expect(dialog.getByRole('listitem').filter({ hasText: 'Convert and demultiplex' })).toContainText('failed');
+  await expect(dialog.getByRole('listitem').filter({ hasText: 'Reads loaded' })).toContainText('0 of 2');
+  await expect(dialog.getByRole('listitem').filter({ hasText: 'Reads loaded' })).toContainText('2 failed');
   await expect(dialog.getByText('BCL Convert exited 1. Ask a Qiita admin, with the job details link.')).toBeVisible();
   await expect(dialog.getByRole('link', { name: 'Job details' })).toHaveAttribute('href', '/tickets/901');
   await dialog.getByRole('button', { name: 'Close', exact: true }).last().click();
@@ -474,13 +523,14 @@ test('a library-prep sheet naming its study by handle (no legacy id) has that st
   stubIbd(api, IBD_SAMPLES);
   api
     .reply('get', '/api/v1/study', studyList([studySummary({ study_idx: 25083, export_entity_id: 'QS1083' })]))
-    .reply('get', '/api/v1/study/{study_idx}', studyRecord({ study_idx: 25083, export_entity_id: 'QS1083', extra_metadata: null }));
+    .reply('get', '/api/v1/study/{study_idx}', studyRecord({ study_idx: 25083, export_entity_id: 'QS1083' }));
   await page.goto('/workflows');
   await page.getByRole('button', { name: 'Load', exact: true }).click();
   const dialog = page.getByRole('dialog', { name: 'Load a run' });
   const sheet = ampliconSheet(IBD_SAMPLES.map((b, i) => ({ name: b.name, barcode: ['AGCCTTCGTCGC', 'TCCATACCGGAA', 'AGCCCTGCTACA'][i], tube: b.tube.replace(/^0+/, '') }))).replaceAll('IBD_15663', 'Gut_QS1083');
   await dialog.locator('input[type=file]').setInputFiles({ name: 'prep.txt', mimeType: 'text/plain', buffer: Buffer.from(sheet) });
   await expect(dialog.getByLabel('Study for Gut_QS1083')).toHaveValue('25083', { timeout: 150_000 });
+  expect(api.calls.filter((c) => /^GET \/api\/v1\/study\/\d+$/.test(c))).toEqual([]); // the list names it; no record is read
 });
 
 test('an extraction blank named by nothing gets a biosample, a retired one is warned of, and the run registers them', async ({ page, api }) => {
@@ -499,12 +549,11 @@ test('an extraction blank named by nothing gets a biosample, a retired one is wa
     { name: '363157924', barcode: 'TCCATACCGGAA', tube: '363157924' }
   ]);
   await expect(dialog.getByLabel('Study for IBD_15663')).toHaveValue(String(IBD), { timeout: 150_000 });
-  await dialog.getByRole('button', { name: 'Prepare samples' }).click();
-  await expect(dialog.getByText('✓ Prepared: biosamples made for BLANK.IBD.5.A3.')).toBeVisible({ timeout: 60_000 });
+  await expect(dialog.getByText('· biosamples made for BLANK.IBD.5.A3')).toBeVisible({ timeout: 60_000 });
   await expect(dialog.getByText("BLANK.IBD.5.A1: the biosample with matrix_tube_id '364353076' is retired, so it is not linked to the study with export_entity_id 'QS'")).toBeVisible();
   expect(sent).toHaveLength(1);
   // The roster is read from the file presubmit returned: the new blank by its new QB.
-  await expect(dialog.getByText('✓ 3 samples found in')).toBeVisible();
+  await expect(dialog.getByText('✓ 3 samples in')).toBeVisible();
   expect(rosters[0].rows.map((r) => r.biosample)).toEqual([{ matrix_tube_id: '364353076' }, { export_entity_id: 'QBnew1' }, { matrix_tube_id: '363157924' }]);
 });
 
@@ -524,7 +573,7 @@ test('a sheet without a required column names it; a blank without control_descri
 
 /** A followed amplicon load: run 16, pool 25018, its four samples (prep 501-504,
  *  biosamples 1-4). */
-function stubFollowed(api: FakeApi, tickets: ReturnType<typeof ticketSummary>[]) {
+function stubFollowed(api: FakeApi, tickets: ReturnType<typeof ticketSummary>[], ingest = loaded(4, { ingest_completed: 3, ingest_no_data: 1 })) {
   stubIbd(api, [
     { n: 1, name: 'BLANK.IBD.A1', tube: '0364353076' },
     { n: 2, name: 'BLANK.IBD.A1', tube: '0364353077' },
@@ -532,7 +581,7 @@ function stubFollowed(api: FakeApi, tickets: ReturnType<typeof ticketSummary>[])
     { n: 4, name: '363144045', tube: '0363144045' }
   ]);
   api
-    .reply('get', '/api/v1/sequencing-run/{sequencing_run_idx}/sequenced-pool/{sequenced_pool_idx}/completion', completion({ sequencing_run_idx: 16, sequenced_pool_idx: 25018, sample_count: 4 }))
+    .reply('get', '/api/v1/sequencing-run/{sequencing_run_idx}/sequenced-pool/{sequenced_pool_idx}/completion', ingest)
     .reply('get', '/api/v1/sequencing-run/{sequencing_run_idx}', run({ sequencing_run_idx: 16, instrument_run_id: 'AMP_RUN' }))
     .reply('get', '/api/v1/work-ticket', { tickets, count: tickets.length, truncated: false })
     .reply(
@@ -573,7 +622,8 @@ test('per-sample results are this pool’s own: a sample with no reads in it say
   await page.goto(FOLLOW);
   const dialog = page.getByRole('dialog', { name: 'Load a run' });
   await expect(dialog.getByText('Done: 3 samples with ASVs, 1 with no reads after demultiplexing.')).toBeVisible();
-  await expect(dialog.getByRole('listitem').filter({ hasText: 'Demultiplex' })).toHaveCount(1); // the other run's ticket isn't listed
+  // The other run's failed ticket isn't this load's.
+  await expect(dialog.getByRole('listitem').filter({ hasText: 'Reads loaded' }).getByRole('link', { name: 'Job details' })).toHaveAttribute('href', '/tickets/29');
   await expect(dialog.getByRole('row').filter({ hasText: '363158753' })).toContainText('no reads');
   await expect(dialog.getByRole('row').filter({ hasText: '363144045' })).toContainText('270');
   await expect(dialog.getByRole('row').filter({ hasText: 'BLANK.IBD.A1 (tube 0364353076)' })).toContainText('30');
@@ -591,14 +641,14 @@ test('a failed demultiplex shows its error line, and the ASVs as not run', async
       failure_reason:
         "container exited 1; stderr tail:\nSample Sheet Warning: 'Sample_Project' is not a column.\nWARNING: No per-sample subdirectories will be created.\nERROR: Could not detect input BCL file format based upon files present"
     })
-  ]);
+  ], failedLoad(4));
   await page.goto(FOLLOW);
   const dialog = page.getByRole('dialog', { name: 'Load a run' });
   await expect(dialog.getByText('Could not detect input BCL file format based upon files present. Ask a Qiita admin, with the job details link.')).toBeVisible();
   await expect(dialog.getByRole('link', { name: 'Job details' })).toHaveAttribute('href', '/tickets/25');
-  const asvs = dialog.getByRole('listitem').filter({ hasText: 'Denoise into ASVs' });
+  const asvs = dialog.getByRole('listitem').filter({ hasText: /^ASVs/ });
   await expect(asvs).toContainText('not run');
-  await expect(asvs).not.toContainText('starts after');
+  await expect(asvs).not.toContainText('after the reads load');
 });
 
 test('a link whose pool isn’t on its run says so, and Close leaves', async ({ page, api }) => {
@@ -613,8 +663,8 @@ test('a link whose pool isn’t on its run says so, and Close leaves', async ({ 
   await page.goto(`/workflows?load=run&run=10&pool=25012&study=${IBD}`);
   const dialog = page.getByRole('dialog', { name: 'Load a run' });
   await expect(dialog.getByText('This link doesn’t match a load: pool 25012 isn’t on run 10.')).toBeVisible();
-  await expect(dialog.getByText('Samples registered')).toHaveCount(0);
-  await expect(dialog.getByText(/Registration stopped/)).toHaveCount(0);
+  await expect(dialog.getByText('Reads loaded')).toHaveCount(0);
+  await expect(dialog.getByText(/Stopped before/)).toHaveCount(0);
   await dialog.getByRole('alert').getByRole('button', { name: 'Close' }).click();
   await expect(dialog).toBeHidden();
   await expect(page).toHaveURL(/\/workflows$/);
@@ -646,7 +696,6 @@ test('a sheet presubmit refuses lists every problem, writes nothing, and nothing
     .on('post', '/api/v1/biosample/resolve-roster', () => (rosters++, { rows: [] }))
     .reply('post', '/api/v1/sequencing-run/lookup-by-instrument-run-id', naturalKeys({}, [RUN_ID]));
   const dialog = await dropped(page);
-  await dialog.getByRole('button', { name: 'Prepare samples' }).click();
   await expect(dialog.getByText('2 problems; nothing was changed. Fix the sheet and drop it again.')).toBeVisible({ timeout: 60_000 });
   for (const name of ['sample.1', 'sample.2'])
     await expect(dialog.getByRole('row').filter({ hasText: name })).toContainText(`no biosample in the study with export_entity_id 'QS' has sample_name '${name}'`);
@@ -665,7 +714,6 @@ for (const [why, status, detail, said] of [
     stubStudy(api);
     api.on('post', '/api/v1/biosample/presubmit-preflight', () => ({ status, detail }));
     const dialog = await dropped(page);
-    await dialog.getByRole('button', { name: 'Prepare samples' }).click();
     await expect(dialog.getByText(said, { exact: true })).toBeVisible({ timeout: 60_000 });
     await expect(dialog.getByRole('button', { name: 'Try again' })).toHaveCount(0); // retrying can't fix it
     await dialog.getByLabel('Run ID').fill(RUN_ID);
@@ -678,19 +726,33 @@ test('a busy Qiita changed nothing: Try again prepares the sheet', async ({ page
   api.on('post', '/api/v1/biosample/presubmit-preflight', async ({ body }) =>
     busy ? ((busy = false), { status: 503, detail: 'deadlock detected' }) : presubmit(body, { byName: { 'sample.1': 'QB1', 'sample.2': 'QB2' } })
   );
+  stubRoster(api);
   const dialog = await dropped(page);
-  await dialog.getByRole('button', { name: 'Prepare samples' }).click();
   await expect(dialog.getByText('Qiita was busy and changed nothing (deadlock detected). Try again.')).toBeVisible({ timeout: 60_000 });
   await dialog.getByRole('button', { name: 'Try again' }).click();
-  await expect(dialog.getByText('✓ Prepared: 2 samples found by name.')).toBeVisible({ timeout: 60_000 });
+  await expect(dialog.getByText(`✓ 2 samples in ${QS} · 2 found by name`)).toBeVisible({ timeout: 60_000 });
+});
+
+test('a study picked by hand is prepared only on Prepare', async ({ page, api }) => {
+  stubStudy(api);
+  stubRoster(api);
+  // No study holds the sheet's legacy id.
+  api.reply('get', '/api/v1/study/{study_idx}', studyRecord({ study_idx: STUDY, export_entity_id: QS, extra_metadata: null }));
+  await page.goto('/workflows?load=run');
+  const dialog = page.getByRole('dialog', { name: 'Load a run' });
+  await dialog.locator('input[type=file]').setInputFiles({ name: 'run1.csv', mimeType: 'text/csv', buffer: Buffer.from(legacySheet()) });
+  await expect(dialog.getByText('The sheet doesn’t name its Qiita study. Pick it.')).toBeVisible({ timeout: 150_000 });
+  await dialog.getByLabel('Study for MyProject_99999').selectOption(String(STUDY));
+  await dialog.getByRole('button', { name: 'Prepare samples' }).click();
+  await expect(dialog.getByText(`✓ 2 samples in ${QS} · 2 found by name`)).toBeVisible({ timeout: 60_000 });
+  expect(lastPresubmits).toHaveLength(1);
 });
 
 test('the same sheet dropped again is not presubmitted twice', async ({ page, api }) => {
   const { dialog } = await prepared(page, api);
   await dialog.locator('input[type=file]').setInputFiles({ name: 'run1.csv', mimeType: 'text/csv', buffer: Buffer.from(legacySheet()) });
   await expect(dialog.getByLabel('Study for MyProject_99999')).toHaveValue(String(STUDY), { timeout: 60_000 });
-  await dialog.getByRole('button', { name: 'Prepare samples' }).click();
-  await expect(dialog.getByText('✓ Prepared: 2 samples found by name.')).toBeVisible({ timeout: 60_000 });
+  await expect(dialog.getByText(`✓ 2 samples in ${QS} · 2 found by name`)).toBeVisible({ timeout: 60_000 });
   expect(lastPresubmits).toHaveLength(1);
 });
 
@@ -707,10 +769,8 @@ test('a do-not-use sample is left out with a warning, and the rest load from a p
   await dialog.locator('input[type=file]').setInputFiles({ name: 'run1.preflight.db', mimeType: 'application/vnd.sqlite3', buffer: edited });
   await expect(dialog.getByText(/ · 1 samples · /)).toBeVisible({ timeout: 60_000 });
   await expect(dialog.getByLabel('Study for MyProject_99999')).toHaveCount(0); // the file names its study
-  await dialog.getByRole('button', { name: 'Prepare samples' }).click();
-  await expect(dialog.getByText('✓ Prepared.')).toBeVisible({ timeout: 60_000 });
+  await expect(dialog.getByText(`✓ 1 sample in ${QS}`)).toBeVisible({ timeout: 60_000 });
   await expect(dialog.getByText('sample.2: is flagged do-not-use, so presubmit leaves it out')).toBeVisible();
   expect(lastPresubmits[1].sent.check_legacy_sample_name).toBe(false); // not a converted sheet
-  await expect(dialog.getByText(`✓ 1 samples found in ${QS}`)).toBeVisible();
   await expect(dialog.getByRole('button', { name: 'Load 1 sample' })).toBeEnabled();
 });
