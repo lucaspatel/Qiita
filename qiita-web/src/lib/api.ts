@@ -279,6 +279,8 @@ export const api = {
     call(client.GET('/api/v1/reference/{reference_idx}/genome-map', { params: { path: { reference_idx } }, ...T() })),
   /** Library-prep protocols (config catalog). */
   prepProtocols: () => call(client.GET('/api/v1/prep-protocol', T())),
+  /** The terms a value may take to say why it is missing (`missing: control sample`, …). */
+  missingValueReasons: () => call(client.GET('/api/v1/missing-value-reason', T())),
 
   /** Studies the caller may read, newest first. */
   studies: (query: { q?: string; min_tier?: Tier; after_study_idx?: number; limit?: number } = {}) =>

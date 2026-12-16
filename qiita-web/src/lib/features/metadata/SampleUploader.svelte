@@ -143,8 +143,36 @@
     refused = [];
   });
   const refusedLeft = $derived(refused.filter((p) => !p.at || !changes.has(`${p.at.row}:${p.at.column}`)));
+  // The terms a missing value may take: a refused value that is one of them, but for the
+  // prefix, is offered as that term.
+  let missingTerms = $state<string[]>([]);
+  $effect(() => {
+    api.missingValueReasons().then((r) => (missingTerms = r.ok ? r.data.filter((m) => !m.is_obsolete).map((m) => m.name) : []));
+  });
+  /** A refusal of one value of a field. The import stops at its first bad value, so every
+   *  sent row holding the same value in that column is marked: each would fail alike. */
+  function refusedValue(e: RowError): Problem[] | null {
+    const m = /metadata field '([^']+)' value '([^']*)'/.exec(e.message);
+    const column = m && metadataColumns.find((c) => c.name === m[1])?.key;
+    if (!m || !column) return null;
+    const value = m[2];
+    const term = missingTerms.find((t) => t === `missing: ${value}`);
+    const reason = e.message.slice(e.message.lastIndexOf(':') + 1).trim();
+    return toSend
+      .filter((row) => cellOf(sheet, changes, row, column) === value)
+      .map((row) => ({
+        level: 'error',
+        message: `not a ${m[1]}${reason ? ` (${reason})` : ''}`,
+        at: { row, column, label: sheet.names[row], value },
+        ...(term && { fix: { value: term, label: term, source: 'suggested' as const } })
+      }));
+  }
   /** A refused row's error on the sheet's cell. The request's row `i` is sheet row `toSend[i]`. */
-  function onSheet(e: RowError): Problem {
+  function onSheet(e: RowError): Problem | Problem[] {
+    if (e.field === null) {
+      const many = refusedValue(e);
+      if (many?.length) return many;
+    }
     const row = toSend[e.row];
     const value = (c: string) => sheet.rows[row]?.[c] ?? '';
     if (e.field === 'matrix_tube_id' && tubeColumn) {
@@ -256,7 +284,7 @@
       fileName = '';
     } else if ('refused' in r) {
       // Listed with the sheet's other findings, on their cells: no banner to repeat them.
-      refused = r.refused.map(onSheet);
+      refused = r.refused.flatMap(onSheet);
     } else {
       submitErr = errorText(r);
     }

@@ -433,3 +433,33 @@ test('refused tube IDs, a lost leading zero or a note in place of a tube, are fi
   await expect(dialog.getByText(/✓ Created 3 biosamples/)).toBeVisible();
   expect(sent[0].rows.map((r) => r.matrix_tube_id)).toEqual(['0364389700', '0364389701', null]);
 });
+
+test("a field's refused value is marked on every row holding it, with the missing-value term that means it", async ({ page, api }) => {
+  api.reply('get', '/api/v1/missing-value-reason', [
+    { name: 'missing: control sample', description: 'a negative control', is_obsolete: false },
+    { name: 'not applicable', description: '', is_obsolete: false }
+  ]);
+  const { dialog, sent } = await openUploader(page, api);
+  let n = 0;
+  api.on('post', '/api/v1/study/{study_idx}/biosample/bulk', (ctx) => {
+    if (n++ === 0)
+      return {
+        status: 422,
+        detail:
+          "row 1 (counting from 0; owner_biosample_id_value='gut.2'): could not parse metadata field 'host_taxid' value 'control sample' as terminology: no matching terminology term"
+      };
+    sent.push(ctx.body as Bulk);
+    return bulkImported(10, 3);
+  });
+  await load(page, tsv(humans(3).map((r, i) => ({ ...r, host_taxid: i === 0 ? '9606' : 'control sample' }))));
+  await uploadButton(page).click();
+  const item = findings(page).locator('li', { hasText: 'not a host_taxid' });
+  await expect(item.getByRole('button', { name: 'gut.2' })).toBeVisible();
+  await expect(item.getByRole('button', { name: 'gut.3' })).toBeVisible();
+  await flagged(await cell(page, 'host_taxid', 2));
+  await clear(await cell(page, 'host_taxid', 0));
+  await item.getByRole('button', { name: 'Apply to 2' }).click();
+  expect(await columnValues(page, 'host_taxid')).toEqual(['9606', 'missing: control sample', 'missing: control sample']);
+  await uploadButton(page).click();
+  await expect(dialog.getByText(/✓ Created 3 biosamples/)).toBeVisible();
+});
