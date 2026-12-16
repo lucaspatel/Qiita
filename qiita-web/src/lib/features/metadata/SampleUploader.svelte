@@ -146,8 +146,13 @@
     const value = (c: string) => sheet.rows[row]?.[c] ?? '';
     if (e.field === 'matrix_tube_id' && tubeColumn) {
       const v = value(tubeColumn);
-      // A spreadsheet reads a tube ID as a number and drops its leading zero.
-      const fix = /^[0-9]{9}$/.test(v) ? { value: `0${v}`, label: `0${v} (leading zero restored)`, source: 'suggested' as const } : undefined;
+      // A spreadsheet reads a tube ID as a number and drops its leading zero; a cell with no
+      // digits at all (a blank's "control sample") names no tube.
+      const fix = /^[0-9]{9}$/.test(v)
+        ? { value: `0${v}`, label: `0${v} (leading zero restored)`, source: 'suggested' as const }
+        : /^[^0-9]*$/.test(v)
+          ? { value: '', label: 'cleared: not a tube ID', source: 'suggested' as const }
+          : undefined;
       return { level: 'error', message: 'not a 10-digit tube ID', at: { row, column: tubeColumn, label: sheet.names[row], value: v }, ...(fix && { fix }) };
     }
     const name = e.field?.startsWith('metadata.') ? e.field.slice('metadata.'.length) : null;

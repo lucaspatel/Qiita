@@ -408,3 +408,22 @@ test("the server's refusal of rows is listed and marked on their cells, not dump
   await typeInto(page, 'tube_id', 0, '0364389700');
   await clear(await cell(page, 'tube_id', 0));
 });
+
+test('refused tube IDs, a lost leading zero or a note in place of a tube, are fixed in one click', async ({ page, api }) => {
+  const { dialog, sent } = await openUploader(page, api);
+  let n = 0;
+  api.on('post', '/api/v1/study/{study_idx}/biosample/bulk', (ctx) => {
+    if (n++ === 0)
+      return { status: 422, detail: [0, 1, 2].map((i) => ({ loc: ['body', 'rows', i, 'matrix_tube_id'], msg: 'pattern', type: 'string_pattern_mismatch' })) };
+    sent.push(ctx.body as Bulk);
+    return bulkImported(10, 3);
+  });
+  // A blank's tube cell holds a note, not a tube.
+  await load(page, tsv(humans(3).map((r, i) => ({ ...r, tube_id: i < 2 ? `36438970${i}` : 'control sample' }))));
+  await uploadButton(page).click();
+  await findings(page).getByRole('button', { name: 'Apply all 3' }).click();
+  expect(await columnValues(page, 'tube_id')).toEqual(['0364389700', '0364389701', '']);
+  await uploadButton(page).click();
+  await expect(dialog.getByText(/✓ Created 3 biosamples/)).toBeVisible();
+  expect(sent[0].rows.map((r) => r.matrix_tube_id)).toEqual(['0364389700', '0364389701', null]);
+});
