@@ -29,7 +29,8 @@ smokePage('study', {
       }),
     ready: async (page) => {
       await expect(page.getByText('No description or abstract for this study.')).toBeVisible();
-      await expect(page.getByText('No sequenced samples in this study yet.')).toBeVisible();
+      await expect(page.getByText('No samples yet.')).toBeVisible();
+      await expect(page.getByRole('main').getByRole('button', { name: 'Add samples' }).last()).toBeVisible();
     }
   }
 });
@@ -80,4 +81,11 @@ test.describe('study tabs', () => {
     await expect(page.locator('[role=grid] tbody tr')).toHaveCount(2);
     await expectFitsViewport(page);
   });
+});
+
+test('a study with samples and no runs points to loading one', async ({ page, api }) => {
+  stubStudy(api, { pools: [] });
+  await page.goto(PATH);
+  await expect(page.getByText('No sequenced samples yet.')).toBeVisible();
+  await expect(page.getByRole('link', { name: 'Load a run' })).toHaveAttribute('href', '/workflows?load=run');
 });

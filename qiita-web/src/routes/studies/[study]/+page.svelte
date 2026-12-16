@@ -15,7 +15,7 @@
   import SampleUploader from '$lib/features/metadata/SampleUploader.svelte';
   import SampleGrid from '$lib/features/metadata/SampleGrid.svelte';
   import LinkSamples from '$lib/features/metadata/LinkSamples.svelte';
-  import StudyPools from '$lib/ui/StudyPools.svelte';
+  import StudyLineage from '$lib/ui/StudyLineage.svelte';
   import StudyExport from '$lib/features/study-export/StudyExport.svelte';
   import Tabs from '$lib/ui/Tabs.svelte';
   import Spinner from '$lib/ui/Spinner.svelte';
@@ -289,9 +289,11 @@
 <!-- Mounted from the first paint, so its loading indicator is the page's one: it
      waits for the study's idx and its record's handle itself. -->
 {#if auth.isSet && !resolveErr && (!record || (record.ok && typeof rec?.export_entity_id === 'string'))}
-  <StudyPools
+  <StudyLineage
     {studyIdx}
     studyHandle={rec && rec.study_idx === studyIdx && typeof rec.export_entity_id === 'string' ? rec.export_entity_id : null}
+    sampleCount={samplesLoading || sampleErr ? null : total}
+    onadd={() => (addOpen = true)}
   />
 {/if}
 

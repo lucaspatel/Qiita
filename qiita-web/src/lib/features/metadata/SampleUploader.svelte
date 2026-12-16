@@ -296,7 +296,7 @@
     <div class="space-y-3 p-4">
       <DropZone
         accept=".tsv,.txt,.csv"
-        hint="Drop a metadata sheet (one row per sample, with a sample_name column), or click to browse"
+        hint="Drop a metadata sheet, or click to browse"
         onfile={handleFile}
       />
       {#if parseMsg}<p class="text-sm text-red-700">{parseMsg}</p>{/if}

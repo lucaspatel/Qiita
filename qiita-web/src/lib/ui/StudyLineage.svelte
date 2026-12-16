@@ -70,7 +70,18 @@
   // `studyIdx` is 0 while the page resolves it, and `studyHandle` (the study's QS,
   // which feature tables are asked for by) null until its record is in: the card
   // shows the one loading indicator from the page's first paint.
-  let { studyIdx, studyHandle }: { studyIdx: number; studyHandle: string | null } = $props();
+  let {
+    studyIdx,
+    studyHandle,
+    sampleCount = null,
+    onadd
+  }: {
+    studyIdx: number;
+    studyHandle: string | null;
+    /** The study's biosamples, once known: with none yet, the next step is adding them. */
+    sampleCount?: number | null;
+    onadd?: () => void;
+  } = $props();
   const handle = () => {
     if (studyHandle == null) throw new Error('feature table read before the study record');
     return studyHandle;
@@ -928,7 +939,13 @@
   </Card>
 {:else if data.groups.length === 0}
   <Card title="Processing lineage">
-    <PanelMessage>No sequenced samples in this study yet.</PanelMessage>
+    <PanelMessage>
+      {#if sampleCount === 0}
+        No samples yet. {#if onadd}<TextLink onclick={onadd}>Add samples</TextLink>{/if}
+      {:else}
+        No sequenced samples yet. <TextLink href="/workflows?load=run">Load a run</TextLink>
+      {/if}
+    </PanelMessage>
   </Card>
 {:else}
   <!-- One card, a row per prep protocol. The graphs are left-aligned so the same
