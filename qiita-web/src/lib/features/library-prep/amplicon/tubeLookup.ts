@@ -10,7 +10,7 @@ import type { StudyFacts } from './sampleSheet';
 /** The calls a lookup makes; `api` in the page, a fake in the tests. */
 export type TubeApi = {
   lookup: (tubes: string[], returnKey: 'idx' | 'export_entity_id') => Promise<ApiResult<{ resolved: Record<string, number | string>; missing: string[] }>>;
-  studiesOf: (biosample_idx: number) => Promise<ApiResult<{ studies: { study_idx: number }[] }>>;
+  studiesOf: (biosample_idx: number) => Promise<ApiResult<{ studies: ({ study_idx: number } | { record_view: 'public' })[] }>>;
   study: (study_idx: number) => Promise<ApiResult<{ title: string; export_entity_id: string; alias?: string | null; extra_metadata?: unknown }>>;
 };
 
@@ -57,7 +57,13 @@ export async function lookupTubes(api: TubeApi, tubes: string[], known: Readonly
   const found = Object.keys(idxs);
   if (!found.length) return { registry, studies };
   const handles = ok(await api.lookup(found, 'export_entity_id'), 'tube lookup').resolved;
-  const links = await each(found, async (tube) => ok(await api.studiesOf(Number(idxs[tube])), `studies of tube ${tube}`).studies.map((s) => s.study_idx));
+  const links = await each(found, async (tube) =>
+    ok(await api.studiesOf(Number(idxs[tube])), `studies of tube ${tube}`).studies.map((s) => {
+      // A study read only through its public default carries no idx to prep under.
+      if (!('study_idx' in s)) throw new TubeLookupError(`studies of tube ${tube}`, 403, 'it is in a study you can’t read');
+      return s.study_idx;
+    })
+  );
   found.forEach((tube, i) => {
     const qb = String(handles[tube] ?? '');
     const linked = links[i];
