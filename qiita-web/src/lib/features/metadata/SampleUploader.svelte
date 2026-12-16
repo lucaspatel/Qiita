@@ -4,7 +4,8 @@
   // sheet is a MetadataSheet: checked by metameq and fixed or edited in place before
   // anything is sent. The check is advisory; upload is blocked only on a repeated
   // sample name. Rows the study already holds are left out of the upload.
-  import { api, type BiosampleRow, type BiosampleStudyField, type BulkImportPreview, type BulkImportResult, type Schemas } from '$lib/api';
+  import type { Problem } from '$lib/table/model';
+  import { api, type RowError, type BiosampleRow, type BiosampleStudyField, type BulkImportPreview, type BulkImportResult, type Schemas } from '$lib/api';
   import Select from '$lib/ui/Select.svelte';
   import DropZone from '$lib/ui/DropZone.svelte';
   import Alert from '$lib/ui/Alert.svelte';
@@ -133,6 +134,26 @@
   let submitErr = $state('');
   // A 409: some sample is already in the study, which no fix to the sheet's values cures.
   let submitConflict = $state(false);
+  // The rows the server refused, as findings on their cells; an edit or a new sheet clears them.
+  let refused = $state.raw<Problem[]>([]);
+  $effect(() => {
+    void [sheet, changes, idFieldName];
+    refused = [];
+  });
+  /** A refused row's error on the sheet's cell. The request's row `i` is sheet row `toSend[i]`. */
+  function onSheet(e: RowError): Problem {
+    const row = toSend[e.row];
+    const value = (c: string) => sheet.rows[row]?.[c] ?? '';
+    if (e.field === 'matrix_tube_id' && tubeColumn) {
+      const v = value(tubeColumn);
+      // A spreadsheet reads a tube ID as a number and drops its leading zero.
+      const fix = /^[0-9]{9}$/.test(v) ? { value: `0${v}`, label: `0${v} (leading zero restored)`, source: 'suggested' as const } : undefined;
+      return { level: 'error', message: 'not a 10-digit tube ID', at: { row, column: tubeColumn, label: sheet.names[row], value: v }, ...(fix && { fix }) };
+    }
+    const name = e.field?.startsWith('metadata.') ? e.field.slice('metadata.'.length) : null;
+    const column = (name && (metadataColumns.find((c) => c.name === name)?.key ?? name)) || SAMPLE_NAME;
+    return { level: 'error', message: e.message, at: { row, column, label: sheet.names[row], value: column === SAMPLE_NAME ? undefined : value(column) } };
+  }
 
   // Each row's metadata as it would be sent.
   const metadataRows = $derived(sheet.names.map((_, r) => Object.fromEntries(metadataColumns.flatMap((c) => (c.values[r] ? [[c.name, c.values[r]]] : [])))));
@@ -226,6 +247,10 @@
       renames = [];
       loaded = false;
       fileName = '';
+    } else if ('refused' in r) {
+      refused = r.refused.map(onSheet);
+      const n = new Set(r.refused.map((e) => e.row)).size;
+      submitErr = `Qiita refused ${n} row${n === 1 ? '' : 's'}: see the problems below.`;
     } else {
       submitErr = errorText(r);
     }
@@ -379,7 +404,7 @@
         <span class="text-xs text-red-600/80"
           >No samples were created: {submitConflict
             ? 'a sample already in this study is changed on the Samples tab, not added again.'
-            : 'fix the named row and upload again.'}</span
+            : 'fix them and upload again.'}</span
         >
       </Alert>
     {/if}
@@ -405,6 +430,7 @@
         {columns}
         names={sheet.names}
         rows={sheet.rows}
+        {refused}
         idColumn={{ label: SAMPLE_NAME, values: sheet.names }}
         bind:changes
         editable

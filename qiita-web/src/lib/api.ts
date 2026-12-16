@@ -184,6 +184,24 @@ export type BiosampleStudyField = Schemas['BiosampleStudyFieldResponse'];
 export type BulkImportResult = Schemas['BiosampleBulkImportResponse'];
 type BlankCells = { column: string; blank_count: number; row_count: number };
 type NewField = { column: string; near_matches: { name: string; source: 'global' | 'study'; name_kind: 'display_name' | 'internal_name' }[] };
+/** A bulk request's refusal of one row: its index in the request, the field (`metadata.<name>`
+ *  for a metadata value; none when the server names only the row), and why. */
+export type RowError = { row: number; field: string | null; message: string };
+/** The row errors in a bulk refusal: FastAPI's validation list (`loc` body.rows.<i>.<field>…),
+ *  or a single error the server prefixes with its row ("row <i> (counting from 0; …): …"). */
+export function rowErrors(detail: unknown): RowError[] {
+  if (typeof detail === 'string') {
+    const m = /^row (\d+) \(counting from 0[^)]*\): ([\s\S]*)$/.exec(detail);
+    return m ? [{ row: Number(m[1]), field: null, message: m[2] }] : [];
+  }
+  if (!Array.isArray(detail)) return [];
+  return detail.flatMap((e) => {
+    const loc = (e as { loc?: unknown }).loc;
+    const msg = (e as { msg?: unknown }).msg;
+    if (!Array.isArray(loc) || loc[0] !== 'body' || loc[1] !== 'rows' || typeof loc[2] !== 'number' || typeof msg !== 'string') return [];
+    return [{ row: loc[2], field: loc.length > 3 ? loc.slice(3).join('.') : null, message: msg }];
+  });
+}
 /** The 409 `detail` of a bulk import that needs approval (not in the OpenAPI schema):
  *  how it would use each column, and the code that approves that report. */
 export type BulkImportPreview = {
@@ -335,7 +353,7 @@ export const api = {
     rows: BiosampleRow[],
     columns: string[],
     approval_code?: string
-  ): Promise<ApiResult<BulkImportResult> | { ok: false; status: 409; preview: BulkImportPreview }> => {
+  ): Promise<ApiResult<BulkImportResult> | { ok: false; status: 409; preview: BulkImportPreview } | (Err & { refused: RowError[] })> => {
     try {
       const r = await client.POST('/api/v1/study/{study_idx}/biosample/bulk', {
         params: { path: { study_idx } },
@@ -347,7 +365,9 @@ export const api = {
       const d = (r.error as { detail?: unknown } | undefined)?.detail;
       if (r.response.status === 409 && d && typeof d === 'object' && 'approval_code' in d)
         return { ok: false, status: 409, preview: d as BulkImportPreview };
-      return { ok: false, status: r.response.status, detail: errorDetail(r.error, r.response.statusText) };
+      const detail = errorDetail(r.error, r.response.statusText);
+      const refused = rowErrors(d);
+      return refused.length ? { ok: false, status: r.response.status, detail, refused } : { ok: false, status: r.response.status, detail };
     } catch (e) {
       return networkErr(e, REQUEST_TIMEOUT_MS);
     }

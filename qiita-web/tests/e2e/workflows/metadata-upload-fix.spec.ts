@@ -387,3 +387,24 @@ test('a sheet whose names are not ids metameq can key by still loads and checks'
   await expect(page.getByRole('status').getByText('Nothing to fix')).toBeVisible();
   expect(await columnValues(page, '__sample')).toEqual(['Patient 01 – week 2', '007']);
 });
+
+test("the server's refusal of rows is listed and marked on their cells, not dumped in the banner", async ({ page, api }) => {
+  const { dialog } = await openUploader(page, api);
+  const tube = "String should match pattern '^[0-9]{10}$'";
+  api.on('post', '/api/v1/study/{study_idx}/biosample/bulk', () => ({
+    status: 422,
+    detail: [0, 1].map((i) => ({ loc: ['body', 'rows', i, 'matrix_tube_id'], msg: tube, type: 'string_pattern_mismatch' }))
+  }));
+  await load(page, tsv(humans(3).map((r, i) => ({ ...r, tube_id: i < 2 ? `36438970${i}` : '0364389709' }))));
+  await uploadButton(page).click();
+  await expect(dialog.getByText('Qiita refused 2 rows: see the problems below.')).toBeVisible();
+  await expect(dialog.getByText(tube)).toHaveCount(0);
+  const item = findings(page).locator('li', { hasText: 'not a 10-digit tube ID' });
+  await expect(item.getByRole('button', { name: 'gut.1' })).toBeVisible();
+  await expect(item.getByRole('button', { name: 'gut.2' })).toBeVisible();
+  await flagged(await cell(page, 'tube_id', 0));
+  await clear(await cell(page, 'tube_id', 2));
+  // An edit clears the refusal: the server has not seen the new value.
+  await typeInto(page, 'tube_id', 0, '0364389700');
+  await clear(await cell(page, 'tube_id', 0));
+});

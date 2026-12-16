@@ -61,7 +61,8 @@
     focusRow = -1,
     lead,
     actions,
-    notice
+    notice,
+    refused = []
   }: {
     /** The fields, each checked whether shown or not. */
     columns: Column[];
@@ -91,6 +92,8 @@
     actions?: Snippet;
     /** Under the toolbar, above the grid: what the last action left to say. */
     notice?: Snippet;
+    /** What the server refused, listed and marked on the cells like the check's findings. */
+    refused?: Problem[];
   } = $props();
 
   const ID = '__sample';
@@ -240,6 +243,8 @@
 
   // The findings as shown: none on a cell changed since the check, and a failed or
   // skipped check as a table-level problem, so everything reads from one list.
+  // A refusal of a whole row is marked on its name.
+  const refusedHere = $derived(refused.map((p) => (p.at?.column === idColumn.label ? { ...p, at: { ...p.at, column: ID } } : p)));
   const lastLine = (msg: string) => msg.trim().split('\n').filter(Boolean).at(-1) ?? msg;
   const shownProblems = $derived<Problem[]>([
     ...repeats,
@@ -253,7 +258,7 @@
         ? [{ level: 'warning', message: `${n} ${n === 1 ? 'row has' : 'rows have'} no ${axis === 'host' ? 'host' : 'sample'} type, so ${n === 1 ? 'it was' : 'they were'} not checked` }]
         : [];
     }),
-    ...[...(outcome?.problems ?? []), ...plain, ...(settings.llm.enabled ? ai.problems : [])].filter(
+    ...[...refusedHere, ...(outcome?.problems ?? []), ...plain, ...(settings.llm.enabled ? ai.problems : [])].filter(
       (p) => (!p.at || !pending.has(`${p.at.row}:${p.at.column}`)) && !(p.ai && dismissed.has(dismissKey(p)))
     )
   ]);
@@ -262,7 +267,8 @@
   const shownIssues = $derived(
     new Map([
       ...[...(outcome?.issues ?? new Map<string, string>())].filter(([k]) => !pending.has(k)),
-      ...repeats.map((p): [string, string] => [`${p.at!.row}:${ID}`, p.message])
+      ...repeats.map((p): [string, string] => [`${p.at!.row}:${ID}`, p.message]),
+      ...refusedHere.flatMap((p): [string, string][] => (p.at && !pending.has(`${p.at.row}:${p.at.column}`) ? [[`${p.at.row}:${p.at.column}`, p.message]] : []))
     ])
   );
   const autoFixable = $derived(shownProblems.filter((p) => p.fix?.source === 'auto'));

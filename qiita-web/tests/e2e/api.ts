@@ -33,7 +33,12 @@ export type Ctx = { params: Record<string, string>; query: URLSearchParams; body
  *  all-or-nothing refusal's `{message, problems}`, or a structured refusal. */
 export type Fail = {
   status: number;
-  detail: string | { message: string; problems: { item_id: string; message: string }[] } | Record<string, unknown>;
+  detail:
+    | string
+    | { message: string; problems: { item_id: string; message: string }[] }
+    // FastAPI's request-validation list
+    | { loc: (string | number)[]; msg: string; type: string }[]
+    | Record<string, unknown>;
 };
 type Handler<P extends keyof paths, M extends Method> = (ctx: Ctx) => Ok<P, M> | Fail | Promise<Ok<P, M> | Fail>;
 

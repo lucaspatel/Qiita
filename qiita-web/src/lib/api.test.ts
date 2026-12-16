@@ -29,7 +29,7 @@ vi.mock('./environment', async (importOriginal) => ({
   apiRoot: 'http://cp.test/_env/dev'
 }));
 
-const { api, cliExchange, errorDetail } = await import('./api');
+const { api, cliExchange, errorDetail, rowErrors } = await import('./api');
 const { auth } = await import('./auth.svelte');
 
 const json = (status: number, body: unknown, statusText = '') =>
@@ -386,5 +386,25 @@ describe('each helper fills its path from its arguments', () => {
     answer(() => json(200, {}));
     await api.maskSamples(4);
     expect(new URL(last().url).search).toBe('');
+  });
+});
+
+describe('rowErrors', () => {
+  it('reads FastAPI validation errors by row and field', () => {
+    const detail = [
+      { loc: ['body', 'rows', 0, 'matrix_tube_id'], msg: "String should match pattern '^[0-9]{10}$'", type: 'string_pattern_mismatch' },
+      { loc: ['body', 'rows', 3, 'metadata', 'collection date'], msg: 'bad date', type: 'value_error' },
+      { loc: ['body', 'columns'], msg: 'not a row', type: 'value_error' }
+    ];
+    expect(rowErrors(detail)).toEqual([
+      { row: 0, field: 'matrix_tube_id', message: "String should match pattern '^[0-9]{10}$'" },
+      { row: 3, field: 'metadata.collection date', message: 'bad date' }
+    ]);
+  });
+  it('reads the row the server names in a single refusal', () => {
+    expect(rowErrors("row 7 (counting from 0; owner_biosample_id_value='a.1'): taxon id: unknown term")).toEqual([
+      { row: 7, field: null, message: 'taxon id: unknown term' }
+    ]);
+    expect(rowErrors('study not found')).toEqual([]);
   });
 });
