@@ -1,8 +1,5 @@
 // What the Sequencing pages say about a run or a pool, worked out from the server's
-// rollups. The server's `fully_processed` is not used: it needs the Illumina demux
-// ticket, which a PacBio or an ENA-imported run never has, so it is false on every
-// such pool however finished its samples are. What a pool can say is narrower and
-// true on every platform: whether its samples' reads are masked and usable.
+// rollups.
 import type { PoolCompletion, PoolReadMetrics, SequencingRun } from './api';
 
 export type ReadsState = 'empty' | 'not_started' | 'in_progress' | 'attention' | 'ready';
@@ -18,56 +15,36 @@ export const READS_STATE_LABEL: Record<ReadsState, string> = {
 /** Worst first: a run shows the worst of its pools. */
 const RANK: ReadsState[] = ['attention', 'in_progress', 'not_started', 'ready', 'empty'];
 
-/** Whether a pool's samples have usable (masked) reads, and why not. */
+/** Whether a pool's samples are through their last stage (`samples_processed`: loaded
+ *  for amplicon, masked for the rest), and why not. */
 export function readsState(c: PoolCompletion): {
   state: ReadsState;
   reason: string;
 } {
-  const stuck = c.samples_failed + c.samples_cancelled + c.samples_invalidated;
   if (c.sample_count === 0) return { state: 'empty', reason: 'The pool holds no samples.' };
-  if (c.demux_state === 'failed') return { state: 'attention', reason: 'Demultiplexing failed.' };
-  if (stuck)
-    return {
-      state: 'attention',
-      reason: plural([
-        [c.samples_failed, 'failed'],
-        [c.samples_cancelled, 'cancelled'],
-        [c.samples_invalidated, 'withdrawn']
-      ])
-    };
-  if (c.samples_in_flight || c.demux_state === 'in_flight')
-    return {
-      state: 'in_progress',
-      reason: `${c.samples_in_flight} of ${c.sample_count} samples masking.`
-    };
-  if (c.samples_not_submitted === c.sample_count)
-    return {
-      state: 'not_started',
-      reason: 'No sample has been submitted for masking.'
-    };
-  // Some masked, the rest never submitted, nothing running: it will not finish alone.
-  if (c.samples_not_submitted)
-    return {
-      state: 'attention',
-      reason: `${c.samples_not_submitted} samples never submitted for masking.`
-    };
-  return {
-    state: 'ready',
-    reason: 'Every sample is masked, or its well was empty.'
-  };
+  if (c.fully_processed) return { state: 'ready', reason: 'Every sample is processed.' };
+  const stuck = plural([
+    [c.ingest_failed + c.samples_failed, 'failed'],
+    [c.ingest_cancelled + c.samples_cancelled, 'cancelled'],
+    [c.samples_invalidated, 'withdrawn']
+  ]);
+  if (c.demux_state === 'failed' || stuck) return { state: 'attention', reason: stuck || 'Demultiplexing failed.' };
+  if (c.ingest_in_flight || c.samples_in_flight || c.demux_state === 'in_flight')
+    return { state: 'in_progress', reason: `${c.samples_processed} of ${c.sample_count} samples processed.` };
+  if (c.ingest_complete && !c.ingest_completed) return { state: 'attention', reason: 'No sample had reads.' };
+  if (!c.samples_processed) return { state: 'not_started', reason: 'No sample processed yet.' };
+  // Some processed, the rest never submitted, nothing running: it will not finish alone.
+  return { state: 'attention', reason: `${c.sample_count - c.samples_processed} samples never processed.` };
 }
 
 export function worstState(states: ReadsState[]): ReadsState {
   return RANK.find((s) => states.includes(s)) ?? 'empty';
 }
 
+/** `3 failed, 1 cancelled.`; empty when every count is 0. */
 function plural(parts: [number, string][]): string {
-  return (
-    parts
-      .filter(([n]) => n)
-      .map(([n, w]) => `${n} ${w}`)
-      .join(', ') + '.'
-  );
+  const said = parts.filter(([n]) => n).map(([n, w]) => `${n} ${w}`);
+  return said.length ? `${said.join(', ')}.` : '';
 }
 
 /** How far a run's or pool's samples are through ENA submission. */

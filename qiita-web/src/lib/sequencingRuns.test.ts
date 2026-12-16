@@ -57,20 +57,30 @@ const run = (sequencing_run_idx: number, instrument_run_id: string, over: Partia
     ...over
   }) as unknown as SequencingRun;
 
-const done = (pool: number, run: number, sample_count = 4): PoolCompletion =>
-  ({
-    sequenced_pool_idx: pool,
-    sequencing_run_idx: run,
-    demux_state: 'completed',
-    sample_count,
-    samples_completed: sample_count,
-    samples_invalidated: 0,
-    samples_in_flight: 0,
-    samples_no_data: 0,
-    samples_failed: 0,
-    samples_cancelled: 0,
-    samples_not_submitted: 0
-  }) as unknown as PoolCompletion;
+const done = (pool: number, run: number, sample_count = 4): PoolCompletion => ({
+  sequenced_pool_idx: pool,
+  sequencing_run_idx: run,
+  reference_idx: null,
+  demux_state: 'completed',
+  sample_count,
+  ingest_completed: sample_count,
+  ingest_in_flight: 0,
+  ingest_no_data: 0,
+  ingest_cancelled: 0,
+  ingest_failed: 0,
+  ingest_not_submitted: 0,
+  ingest_complete: true,
+  samples_completed: sample_count,
+  samples_invalidated: 0,
+  samples_in_flight: 0,
+  samples_no_data: 0,
+  samples_failed: 0,
+  samples_cancelled: 0,
+  samples_not_submitted: 0,
+  samples_processed: sample_count,
+  complete: true,
+  fully_processed: true
+});
 
 beforeEach(() => {
   world.pages = [];

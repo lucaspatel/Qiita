@@ -29,36 +29,38 @@ const completion = (over: Partial<PoolCompletion>): PoolCompletion => ({
 });
 
 describe('readsState', () => {
-  it('calls a masked PacBio pool ready although it never had a demux ticket', () => {
-    expect(readsState(completion({ samples_completed: 9, samples_no_data: 1 })).state).toBe('ready');
+  it('calls a fully processed pool ready, on any platform', () => {
+    expect(readsState(completion({ samples_processed: 10, fully_processed: true })).state).toBe('ready');
   });
 
   it('needs attention when a sample failed, even with others still running', () => {
-    const r = readsState(
-      completion({
-        samples_completed: 5,
-        samples_in_flight: 4,
-        samples_failed: 1
-      })
-    );
+    const r = readsState(completion({ samples_processed: 5, samples_in_flight: 4, samples_failed: 1 }));
     expect(r.state).toBe('attention');
     expect(r.reason).toBe('1 failed.');
   });
 
-  it('is in progress while samples mask', () => {
-    expect(readsState(completion({ samples_completed: 6, samples_in_flight: 4 })).state).toBe('in_progress');
+  it('counts a failed load with failed masking', () => {
+    const r = readsState(completion({ ingest_completed: 8, ingest_failed: 2, ingest_complete: false }));
+    expect(r).toEqual({ state: 'attention', reason: '2 failed.' });
   });
 
-  it('is not started when no sample was submitted', () => {
+  it('is in progress while reads load or mask', () => {
+    expect(readsState(completion({ samples_processed: 6, samples_in_flight: 4 })).state).toBe('in_progress');
+    expect(readsState(completion({ ingest_completed: 0, ingest_in_flight: 10, ingest_complete: false })).state).toBe('in_progress');
+  });
+
+  it('is not started when no sample was processed', () => {
     expect(readsState(completion({ samples_not_submitted: 10 })).state).toBe('not_started');
   });
 
-  it('needs attention when some samples were never submitted and nothing runs', () => {
-    expect(readsState(completion({ samples_completed: 7, samples_not_submitted: 3 })).state).toBe('attention');
+  it('needs attention when some samples were never processed and nothing runs', () => {
+    const r = readsState(completion({ samples_processed: 7 }));
+    expect(r).toEqual({ state: 'attention', reason: '3 samples never processed.' });
   });
 
-  it('needs attention when demux failed', () => {
+  it('needs attention when demux failed, or found no reads at all', () => {
     expect(readsState(completion({ demux_state: 'failed', samples_not_submitted: 10 })).state).toBe('attention');
+    expect(readsState(completion({ ingest_completed: 0, ingest_no_data: 10 })).reason).toBe('No sample had reads.');
   });
 
   it('ranks a run by its worst pool', () => {
