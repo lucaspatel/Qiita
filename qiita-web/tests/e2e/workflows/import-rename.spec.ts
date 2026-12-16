@@ -10,7 +10,7 @@ import { test } from '../fixtures';
 
 /** A column the report lists as a new text field. */
 const newField = (dialog: Locator, name: string) =>
-  dialog.locator('li', { hasText: 'New text fields' }).locator('code', { hasText: new RegExp(`^${name}$`) });
+  dialog.locator('section[aria-label="Things to fix"] li', { hasText: new RegExp(`new text fields?: (.*, )?${name}(,|\\s|$)`) });
 
 // The head of scripts/seed_messy_studies.py's messy-headers sheet, its id column named
 // sample_name so the uploader can key the rows.
@@ -101,10 +101,9 @@ test('a near match renames the column, refreshes the report, and is undone', asy
   const sent = fakeImport(api);
   const dialog = await open(page, api);
   await upload(page).click();
-  await expect(dialog.getByText('Similar names can be different fields.', { exact: false })).toBeVisible();
-  // Each suggestion says what the field is, or that nothing does.
-  await expect(dialog.getByText('global field, text: What was sampled, in your words')).toBeVisible();
-  await expect(dialog.getByText('global field, text: no description')).toBeVisible();
+  // Each suggestion says what the field is.
+  await expect(dialog.getByText('like the global field “sample type”, text: What was sampled, in your words')).toBeVisible();
+  await expect(dialog.getByText('like the global field “collection date”, text', { exact: false })).toBeVisible();
   // A global's internal name would still name no field, so only display names are offered.
   await expect(dialog.getByRole('button', { name: 'Rename to sample type' })).toBeVisible();
   await expect(dialog.getByRole('button', { name: 'Rename to sample_type' })).toHaveCount(0);
@@ -188,18 +187,6 @@ test('a refresh refused for a sample already in the study says so as an upload d
   await dialog.getByRole('button', { name: 'Rename to sample type' }).click();
   await expect(dialog.getByText('changed on the Samples tab, not added again', { exact: false })).toBeVisible();
   await expect(dialog.getByText("Couldn't refresh the report", { exact: false })).toHaveCount(0);
-});
-
-test('a suggestion whose field list could not be read says so, not that it has no description', async ({ page, api }) => {
-  fakeImport(api);
-  const dialog = await open(page, api);
-  api.on('get', '/api/v1/biosample-global-field', () => ({ status: 503, detail: 'Service Unavailable' }));
-  await page.reload();
-  await page.getByRole('button', { name: 'Add samples' }).click();
-  await dialog.locator('input[type=file]').first().setInputFiles({ name: 'messy-headers.tsv', mimeType: 'text/tab-separated-values', buffer: Buffer.from(MESSY) });
-  await upload(page).click();
-  await expect(dialog.getByText("global field: details couldn't be loaded").first()).toBeVisible();
-  await expect(dialog.getByText('no description')).toHaveCount(0);
 });
 
 test("a rename to a new sample id field's name is refused by naming that field", async ({ page, api }) => {

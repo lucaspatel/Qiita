@@ -55,8 +55,12 @@ export type Problem = {
     label?: string;
     value?: string;
   };
+  /** A whole column's finding, with no one cell (a column like an existing field). */
+  column?: string;
   /** A replacement value for the cell, when the validator has one. */
   fix?: Fix;
+  /** What can be done that isn't a cell value (rename the column), as a button. */
+  action?: { label: string; run: () => void };
   /** Set on an LLM check's finding (src/lib/llm): never authoritative, dismissable. */
   ai?: { check: string; confidence: number; reason: string };
 };

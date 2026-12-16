@@ -54,8 +54,9 @@
     // eslint-disable-next-line svelte/prefer-svelte-reactivity -- local to the derived, rebuilt on each run and never mutated after
     const by = new Map<string, Group>();
     for (const p of problems) {
-      const key = `${p.level}|${p.at?.column ?? ''}|${p.message}|${p.ai?.check ?? ''}`;
-      const g = by.get(key) ?? { key, level: p.level, column: p.at?.column, message: p.message, items: [], ai: p.ai };
+      const column = p.at?.column ?? p.column;
+      const key = `${p.level}|${column ?? ''}|${p.message}|${p.ai?.check ?? ''}`;
+      const g = by.get(key) ?? { key, level: p.level, column, message: p.message, items: [], ai: p.ai };
       g.items.push(p);
       by.set(key, g);
     }
@@ -135,7 +136,7 @@
       {@const hidden = lines.length + rest.length - shownLines.length - chips.length}
       {@const many = lines.length + rest.length > SHOWN}
       <li class="flex flex-col gap-1.5 py-2 sm:flex-row sm:items-start sm:gap-4">
-        <div class="flex shrink-0 items-baseline gap-2 sm:w-72">
+        <div class="flex items-baseline gap-2 {cells.length ? 'shrink-0 sm:w-72' : 'min-w-0 flex-1'}">
           <span class="relative top-[-1px] size-1.5 shrink-0 rounded-full {g.level === 'error' ? 'bg-red-400' : 'bg-amber-400'}"></span>
           <span class="min-w-0 text-gray-700">
             {#if g.ai}<button
@@ -150,6 +151,13 @@
           {/if}
           {#if cells.length}<span class="ml-auto text-gray-400 tabular-nums">{g.items.length}</span>{/if}
         </div>
+        {#if !cells.length && g.items.some((p) => p.action)}
+          <span class="flex shrink-0 items-center gap-1.5">
+            {#each g.items.filter((p) => p.action) as p, i (i)}
+              <Button size="xs" variant="outline" onclick={p.action!.run}>{p.action!.label}</Button>
+            {/each}
+          </span>
+        {/if}
         {#if cells.length}
           <div class="flex min-w-0 flex-1 flex-col gap-1">
             {#if shownLines.length}

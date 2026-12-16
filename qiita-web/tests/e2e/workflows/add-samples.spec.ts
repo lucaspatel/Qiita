@@ -102,9 +102,11 @@ test('a report to approve is shown, and approving sends its code', async ({ page
   const dialog = await openUploader(page, api);
   await load(page);
   await uploadButton(page).click();
-  await expect(dialog.getByText('Nothing is created until you approve.', { exact: false })).toBeVisible();
-  await expect(dialog.getByRole('button', { name: 'Rename to note' })).toBeVisible();
-  await expect(dialog.getByText('notes (1 of 2), matrix_tube_id (1 of 2)', { exact: false })).toBeVisible();
+  // The report is read with the sheet's other findings.
+  const list = dialog.locator('section[aria-label="Things to fix"]');
+  await expect(list.getByRole('button', { name: 'Rename to note' })).toBeVisible();
+  await expect(list.getByText('Blank cells: notes 1/2, matrix_tube_id 1/2')).toBeVisible();
+  await expect(list.getByText('1 new text field: notes')).toBeVisible();
   await dialog.getByRole('button', { name: 'Approve and upload 2 samples' }).click();
   await expect(dialog.getByText('✓ Created 2 biosamples (QB10–QB11).')).toBeVisible();
   expect(codes).toEqual([undefined, '0123456789ab']);

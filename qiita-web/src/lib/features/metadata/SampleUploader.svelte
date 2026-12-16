@@ -74,19 +74,15 @@
   let idFields = $state<string[] | null>(null);
   let idFieldName = $state(NEW_ID_FIELD);
   // The study's and the global fields, read to describe each field that the report
-  // suggests. If a read fails, a suggestion without a description says its details couldn't be loaded.
+  // suggests; a suggestion whose field couldn't be read goes without a description.
   let studyFields = $state<BiosampleStudyField[]>([]);
   let globalFields = $state<Schemas['BiosampleGlobalFieldResponse'][]>([]);
-  let fieldsUnread = $state(false);
   $effect(() => {
-    api.biosampleGlobalFields().then((r) => (r.ok ? (globalFields = r.data) : (fieldsUnread = true)));
+    api.biosampleGlobalFields().then((r) => r.ok && (globalFields = r.data));
   });
   $effect(() => {
     api.biosampleFields(studyIdx).then((r) => {
-      if (!r.ok) {
-        fieldsUnread = true;
-        return;
-      }
+      if (!r.ok) return;
       studyFields = r.data;
       idFields = r.data.filter((f) => f.unique_in_study && f.data_type === 'text').map((f) => f.display_name);
       if (idFields.length) idFieldName = idFields.includes(SAMPLE_NAME) ? SAMPLE_NAME : idFields[0];
@@ -316,6 +312,29 @@
       return fields.length ? [{ column: c.column, fields }] : [];
     })
   );
+  /** The server's report, read as the sheet's other findings are: worth a look before approving. */
+  const reported = $derived.by((): Problem[] => {
+    if (!preview) return [];
+    const r = preview.report;
+    const out: Problem[] = renameable.flatMap((c) =>
+      c.fields.map(
+        (f): Problem => ({
+          level: 'warning',
+          column: c.column,
+          message: `like the ${f.source} field “${f.name}”${f.dataType ? `, ${f.dataType}` : ''}${f.controlled ? ', controlled terms' : ''}${f.description ? `: ${f.description}` : ''}`,
+          action: { label: `Rename to ${f.name}`, run: () => rename(c.column, f.name) }
+        })
+      )
+    );
+    const note = (message: string) => out.push({ level: 'warning', message });
+    if (r.new_owner_biosample_id_field) note(`New sample id field: ${r.new_owner_biosample_id_field.column}`);
+    const made = r.new_study_local_field_columns.map((c) => c.column);
+    if (made.length) note(`${made.length} new text field${made.length === 1 ? '' : 's'}: ${made.join(', ')}`);
+    if (r.empty_columns.length) note(`Blank in every row, skipped: ${r.empty_columns.join(', ')}`);
+    const blanks = [...r.blank_cells, ...r.blank_attribute_cells];
+    if (blanks.length) note(`Blank cells: ${blanks.map((b) => `${b.column} ${b.blank_count}/${b.row_count}`).join(', ')}`);
+    return out;
+  });
   const lastRename = $derived(renames.at(-1));
 </script>
 
@@ -337,30 +356,9 @@
   {:else}
     <!-- What the sheet and the server's report say: capped, so the grid and Upload stay on screen. -->
     <div class="max-h-[40vh] shrink-0 overflow-y-auto">
-      {#if renameable.length || lastRename || renameMsg || clash}
+      {#if lastRename || renameMsg || clash}
         <Alert tone="warn" variant="banner">
-          <div class="w-full space-y-1.5">
-            {#if renameable.length}
-              <p class="font-medium">Existing fields with similar names. Similar names can be different fields.</p>
-              <ul class="space-y-1.5">
-                {#each renameable as c (c.column)}
-                  <li>
-                    <code>{c.column}</code>
-                    <ul class="mt-0.5 space-y-0.5 pl-4">
-                      {#each c.fields as f (f.name)}
-                        <li class="flex flex-wrap items-baseline gap-x-2">
-                          <Button size="xs" variant="outline" disabled={submitting} onclick={() => rename(c.column, f.name)}>Rename to <code>{f.name}</code></Button>
-                          <span class="text-xs text-gray-600"
-                            >{f.source} field{f.dataType ? `, ${f.dataType}` : ''}{f.controlled ? ', controlled terms' : ''}: {#if f.description}{f.description}{:else if fieldsUnread}<i>details couldn't be loaded</i
-                              >{:else if !f.found}<i>not in the field lists</i>{:else}<i>no description</i>{/if}</span
-                          >
-                        </li>
-                      {/each}
-                    </ul>
-                  </li>
-                {/each}
-              </ul>
-            {/if}
+          <div class="w-full space-y-1">
             {#if renameMsg}<p class="text-red-700">{renameMsg}</p>{/if}
             {#if clash}<p class="text-red-700">Two columns are named {clash}{renames.length ? ': undo a rename' : ''}.</p>{/if}
             {#if lastRename}
@@ -370,27 +368,6 @@
               </p>
             {/if}
           </div>
-        </Alert>
-      {/if}
-      {#if preview}
-        {@const r = preview.report}
-        {@const blanks = [...r.blank_cells, ...r.blank_attribute_cells]}
-        <Alert tone="info" variant="banner">
-          <span class="font-medium">Check before uploading. Nothing is created until you approve.</span>
-          <ul class="mt-1 list-disc space-y-0.5 pl-5 text-xs">
-            {#if r.new_owner_biosample_id_field}<li>New sample id field: <code>{r.new_owner_biosample_id_field.column}</code></li>{/if}
-            {#if r.new_study_local_field_columns.length}
-              <li>
-                New text fields ({r.new_study_local_field_columns.length}):
-                {#each r.new_study_local_field_columns as f, i (f.column)}<code>{f.column}</code>{i < r.new_study_local_field_columns.length - 1 ? ', ' : ''}{/each}
-              </li>
-            {/if}
-            {#if r.empty_columns.length}<li>Blank in every row, skipped: {r.empty_columns.join(', ')}</li>{/if}
-            {#if blanks.length}
-              <li>Blank cells: {blanks.map((b) => `${b.column} (${b.blank_count} of ${b.row_count})`).join(', ')}</li>
-            {/if}
-            {#if r.global_field_columns.length + r.study_field_columns.length}<li>Existing fields: {r.global_field_columns.length + r.study_field_columns.length}</li>{/if}
-          </ul>
         </Alert>
       {/if}
       {#if submitErr && refreshFailed}
@@ -428,7 +405,7 @@
         {columns}
         names={sheet.names}
         rows={sheet.rows}
-        refused={refusedLeft}
+        server={[...refusedLeft, ...reported]}
         idColumn={{ label: SAMPLE_NAME, values: sheet.names }}
         bind:changes
         editable
