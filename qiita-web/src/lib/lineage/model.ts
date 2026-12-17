@@ -47,6 +47,8 @@ export type LineageNode = {
   superseded: string | null;
   /** The settings of the definition behind the node, as the API gives them. */
   params?: Record<string, unknown>;
+  /** The work-ticket action that makes the node, where it is one. */
+  action?: string;
 };
 export type LineageEdge = { source: string; target: string };
 /** `stats`: what a sample measured at the node, beyond its state (see `MASK_STATS`);
@@ -166,6 +168,8 @@ export const READS_NODE = 'reads';
 const maskNode = (m: number) => `mask:${m}`;
 const procNode = (p: number) => `processing:${p}`;
 const alignNode = (a: number) => `alignment:${a}`;
+/** The ASVs of a table method's run whose table isn't in yet (`asvs:<table key>` once it is). */
+export const asvsRunNode = (method: string) => `asvs:${method}`;
 
 /** The table a run's values sit in: its method and the settings of the parameters
  *  that method takes. */
@@ -322,7 +326,7 @@ export function buildLineage(inp: LineageInputs): LineageGroup[] {
     for (const g of groups.values()) {
       const pools = new Set([...g.samples.values()].filter((s) => columns.has(s.label)).map((s) => s.sequenced_pool_idx));
       if (!pools.size) continue;
-      node(g, { id: asvsId, kind: 'processing', label: 'ASVs', detail, value_label: 'ASVs' });
+      node(g, { id: asvsId, kind: 'processing', label: 'ASVs', detail, value_label: 'ASVs', action: ref.method });
       node(g, { id: tableId, kind: 'product', label: 'Feature table', detail, value_label: null, table: ref });
       edge(g, READS_NODE, asvsId);
       edge(g, asvsId, tableId);
@@ -359,6 +363,31 @@ export function buildLineage(inp: LineageInputs): LineageGroup[] {
     }
   }
 
+  // A table method's run over a pool no table of it holds yet: in flight, or failed.
+  // Its node stands in for the ASVs until the run's table is in.
+  for (const method of Object.keys(TABLE_PARAMETERS))
+    for (const g of groups.values()) {
+      const covered = new Set(
+        [...g.samples.values()]
+          .filter((s) => Object.keys(s.cells).some((id) => id.startsWith(`asvs:${method}:`)))
+          .map((s) => s.sequenced_pool_idx)
+      );
+      const id = asvsRunNode(method);
+      for (const s of g.samples.values()) {
+        const pool = s.sequenced_pool_idx;
+        if (pool == null || covered.has(pool)) continue;
+        const run = poolStage(inp.poolTickets.get(pool), [method]);
+        if (run?.stage !== 'running' && run?.stage !== 'failed') continue;
+        node(g, { id, kind: 'processing', label: 'ASVs', detail: method, value_label: 'ASVs', action: method });
+        edge(g, READS_NODE, id);
+        const reads = s.cells[READS_NODE];
+        s.cells[id] =
+          reads.state === 'completed' && !reads.value
+            ? { state: 'completed', value: 0, note: 'No reads' }
+            : { state: run.stage === 'running' ? 'pending' : 'failed', value: null, ticket: run.ticket };
+      }
+    }
+
   for (const { run, samples } of inp.processing) {
     const id = procNode(run.processing_idx);
     const detail = [`${run.workflow} ${run.version}`, settings(run.params)].filter(Boolean).join(' · ');
@@ -366,7 +395,7 @@ export function buildLineage(inp: LineageInputs): LineageGroup[] {
       const g = groupOfSample.get(row.prep_sample_idx);
       const s = g?.samples.get(row.prep_sample_idx);
       if (!g || !s) continue;
-      node(g, { id, kind: 'processing', label: run.workflow.replaceAll('-', ' '), detail, value_label: null, params: run.params }, deprecated(run));
+      node(g, { id, kind: 'processing', label: run.workflow.replaceAll('-', ' '), detail, value_label: null, params: run.params, action: run.workflow }, deprecated(run));
       edge(g, upstream(g, run.params), id);
       s.cells[id] = { state: ASSEMBLY_STATE[row.assembly_state], value: null };
     }

@@ -4,11 +4,19 @@
   // node, read on demand (`taxonomy` on `POST /feature-table`).
   import { api, type Reference } from '$lib/api';
   import { classifies } from '$lib/featureTable';
-  import type { WorkflowFormProps } from '$lib/nodeWorkflows';
+  import type { TableView } from '$lib/tableViews';
   import Select from './Select.svelte';
   import Button from './Button.svelte';
 
-  let { onView, views }: WorkflowFormProps = $props();
+  let {
+    onView,
+    views
+  }: {
+    /** Adds a view of the node's table, or opens the one already there. */
+    onView: (view: Omit<TableView, 'from'>) => void;
+    /** The views of the node's table already in the graph. */
+    views: TableView[];
+  } = $props();
 
   // Nothing is preselected: a reference without a taxonomy leaves the view empty.
   let refs = $state<Reference[]>([]);

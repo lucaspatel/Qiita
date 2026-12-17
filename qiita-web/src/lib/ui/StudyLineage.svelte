@@ -50,7 +50,9 @@
   import { pyworker, type Pcoa, type Permanova } from '$lib/pyodide/pyodide.svelte';
   import FeatureTableGrid from './FeatureTableGrid.svelte';
   import Select from './Select.svelte';
-  import { workflowsFor } from '$lib/nodeWorkflows';
+  import { isRunnable, takesFor, workflowsFor } from '$lib/nodeWorkflows';
+  import WorkflowForm from './WorkflowForm.svelte';
+  import ClassifyForm from './ClassifyForm.svelte';
   import { dropEmptySamples, keepFeatures, type FeatureTable, type ReferenceHandle } from '$lib/featureTable';
   import ColorPanel from './ColorPanel.svelte';
   import { colorBy, defaultColorVar, fieldValue, natural, shapeBy } from '$lib/colorBy';
@@ -172,24 +174,26 @@
   // The prep_samples ticked in the launched-from node's table, per group.
   let chosen = $state<Record<string, number[]>>({});
 
-  /** The open launcher's node and workflow in `g`, when one is open. */
+  /** The open launcher's node and workflow in `g`, when one is open and something
+   *  still applies there (a reload after a submit can leave nothing). */
   function launched(g: LineageGroup) {
     const ln = launch[g.prep_protocol];
     const node = ln ? g.nodes.find((n) => n.id === ln.from) : undefined;
     if (!ln || !node) return null;
     const choices = workflowsFor(node, g);
+    if (!choices.length) return null;
     return { node, choices, workflow: choices.find((w) => w.id === ln.workflow) ?? null };
   }
 
   function openLauncher(g: LineageGroup, node: LineageNode) {
     rerunOf = { ...rerunOf, [g.prep_protocol]: null };
     const ws = workflowsFor(node, g);
-    const wf = ws.find((w) => w.form) ?? ws[0];
+    const wf = ws.find((w) => !('note' in w)) ?? ws[0];
     launch = { ...launch, [g.prep_protocol]: { from: node.id, workflow: wf.id } };
     // A per-sample launch works on the node's table, ticked for every sample it can
     // take.
-    if (!wf.takes) return;
-    const takes = wf.takes;
+    const takes = takesFor(wf);
+    if (!takes) return;
     selected = { ...selected, [g.prep_protocol]: node.id };
     chosen = {
       ...chosen,
@@ -701,7 +705,9 @@
       const vars = variablesOf(m.byLabel);
       const key = g.prep_protocol;
       const c = colorVar[key];
-      if (!c || !vars.includes(c)) untrack(() => (colorVar = { ...colorVar, [key]: defaultColorVar(m.byLabel, vars) }));
+      // A study with no variables defaults to '' every time: set it once, not in a loop.
+      const d = defaultColorVar(m.byLabel, vars);
+      if ((!c || !vars.includes(c)) && c !== d) untrack(() => (colorVar = { ...colorVar, [key]: d }));
       const sh = shapeVar[key];
       if (sh && !vars.includes(sh)) untrack(() => (shapeVar = { ...shapeVar, [key]: '' }));
     }
@@ -1169,21 +1175,25 @@
                 }
               >
                 {#each choices as w (w.id)}
-                  <option value={w.id} disabled={!w.form}>{w.label}{w.note ? ` — ${w.note}` : ''}</option>
+                  <option value={w.id} disabled={'note' in w}>{w.label}{'note' in w ? ` — ${w.note}` : ''}</option>
                 {/each}
               </Select>
             </label>
-            {#if wf?.form}
-              {#key wf.id}
-                <wf.form
-                  samples={g.samples}
-                  chosen={chosen[g.prep_protocol] ?? []}
+            {#if wf && isRunnable(wf)}
+              {#key `${wf.id}:${fromNode.id}`}
+                <WorkflowForm
+                  workflow={wf}
                   node={fromNode}
+                  group={g}
+                  chosen={chosen[g.prep_protocol] ?? []}
                   onSubmitted={() => load(studyIdx)}
-                  onView={(v) => addView(g, fromNode, v)}
-                  views={(viewsFor[g.prep_protocol] ?? []).filter((v) => v.from === fromNode.id)}
                 />
               {/key}
+            {:else if wf && 'view' in wf}
+              <ClassifyForm
+                onView={(v) => addView(g, fromNode, v)}
+                views={(viewsFor[g.prep_protocol] ?? []).filter((v) => v.from === fromNode.id)}
+              />
             {/if}
           </div>
         {/if}
@@ -1355,8 +1365,8 @@
                     return r && !r.ok ? r.why : '';
                   }
                 }
-              : launched(g)?.node.id === selNode.id && launched(g)!.workflow?.takes
-                ? { takes: launched(g)!.workflow!.takes!, why: () => '' }
+              : launched(g)?.node.id === selNode.id && launched(g)!.workflow && takesFor(launched(g)!.workflow!)
+                ? { takes: takesFor(launched(g)!.workflow!)!, why: () => '' }
                 : null}
             <!-- What a re-run could take here, and, when none, the commonest reason. -->
             {@const candidates = g.samples.map((s) => rerunnable(s, selNode)).filter((r) => r != null)}
