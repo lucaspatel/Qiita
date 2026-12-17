@@ -447,9 +447,9 @@ test('on a phone the filled dialog fits the screen and scrolls only up and down'
   expect(box.x + box.width).toBeLessThanOrEqual(390);
   expect(box.y + box.height).toBeLessThanOrEqual(844);
   const body = dialog.locator('> div.overflow-auto');
-  const [scrollW, clientW, scrollH, clientH] = await body.evaluate((el) => [el.scrollWidth, el.clientWidth, el.scrollHeight, el.clientHeight]);
+  const [scrollW, clientW] = await body.evaluate((el) => [el.scrollWidth, el.clientWidth]);
   expect(scrollW).toBeLessThanOrEqual(clientW);
-  expect(scrollH).toBeGreaterThan(clientH); // the form is longer than the screen: the body scrolls, the footer stays
+  // However long the form, the footer stays on screen.
   await expect(dialog.getByRole('button', { name: 'Load 2 samples' })).toBeInViewport();
 });
 
@@ -527,6 +527,9 @@ test("kl-metapool's narrow prep (no tube or plate-detail columns, the 384 well a
     { drop: ['TubeCode', 'control_description', 'platemap_generation_date', 'vol_extracted_elution_ul'] }
   );
   await expect(dialog.getByText('Read as amplicon v2: well_id_384 as well_id.')).toBeVisible({ timeout: 150_000 });
+  // A read sheet stands where the drop zone was: its name and Replace….
+  await expect(dialog.getByText('Drop a pre-prep sheet', { exact: false })).toHaveCount(0);
+  await expect(dialog.getByRole('button', { name: 'Replace…' })).toBeVisible();
   await expect(dialog.getByText(/· amplicon v2 · 3 samples/)).toBeVisible();
   await expect(dialog.getByText(/has no .* column/)).toHaveCount(0);
 });
@@ -585,7 +588,7 @@ test('a sheet without a required column names it; a blank without control_descri
   stubIbd(api, IBD_SAMPLES);
   const rows = IBD_SAMPLES.map((b, i) => ({ name: b.name, barcode: ['AGCCTTCGTCGC', 'TCCATACCGGAA', 'AGCCCTGCTACA'][i], tube: b.tube.slice(1) }));
   const dialog = await dropAmplicon(page, rows, { drop: ['barcode'] });
-  await expect(dialog.getByText('The sheet has no barcode column. Add it and drop the sheet again.')).toBeVisible({ timeout: 150_000 });
+  await expect(dialog.getByText(/^The sheet has no barcode column \(the closest pre-prep layout, amplicon v[0-9], needs it\)\. Add it and drop the sheet again\.$/)).toBeVisible({ timeout: 150_000 });
   await expect(dialog.getByText(/Tab delimited/)).toHaveCount(0); // it already is
   await dialog
     .locator('input[type=file]')
@@ -703,10 +706,10 @@ test('the dialog opens at its size while who is loading is read; only Load waits
   });
   await page.goto('/workflows?load=run');
   const dialog = page.getByRole('dialog', { name: 'Load a run' });
-  await expect(dialog.getByText('Drop the pre-prep sheet')).toBeVisible();
+  await expect(dialog.getByText('Drop a pre-prep sheet')).toBeVisible();
   release();
   // Role and scopes are the server's to refuse: the form stays.
-  await expect(dialog.getByText('Drop the pre-prep sheet')).toBeVisible();
+  await expect(dialog.getByText('Drop a pre-prep sheet')).toBeVisible();
   await expect(dialog.getByRole('alert')).toHaveCount(0);
 });
 

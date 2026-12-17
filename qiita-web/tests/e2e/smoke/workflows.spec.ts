@@ -32,7 +32,7 @@ const wetLabAdmin = (api: FakeApi) =>
 
 const DIALOGS: { button: string; title: string; shows: string; as?: (api: FakeApi) => void }[] = [
   { button: 'Import', title: 'Import from ENA', shows: 'Study accessions' },
-  { button: 'Load', title: 'Load a run', shows: 'Drop the pre-prep sheet', as: wetLabAdmin }
+  { button: 'Load', title: 'Load a run', shows: 'Drop a pre-prep sheet', as: wetLabAdmin }
 ];
 
 for (const d of DIALOGS) {
@@ -64,7 +64,7 @@ test('workflows: Load opens in the URL, so a reload reopens it; closing clears i
   const dialog = await openDialog(page, 'Load', 'Load a run');
   await expect(page).toHaveURL(/\/workflows\?load=run$/);
   await page.reload();
-  await expect(dialog.getByText('Drop the pre-prep sheet')).toBeVisible();
+  await expect(dialog.getByText('Drop a pre-prep sheet')).toBeVisible();
   await page.keyboard.press('Escape');
   await expect(dialog).toBeHidden();
   await expect(page).toHaveURL(/\/workflows$/);
