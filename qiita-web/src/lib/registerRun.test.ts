@@ -135,6 +135,10 @@ describe('plain-language refusals', () => {
       'The sheet has no barcode column. Add it and drop the sheet again.'
     );
     expect(sheetErrorText('ValueError: missing required column(s): barcode, primer')).toMatch(/no barcode, primer columns\. Add them/);
+    // The closest registered layout, not every column any layout takes.
+    expect(sheetErrorText('ValueError: missing required column(s): barcode, well_id (closest: amplicon v2)')).toBe(
+      'The sheet has no barcode, well_id columns (the closest pre-prep layout, amplicon v2, needs them). Add them and drop the sheet again.'
+    );
     const nf = "ValueError: No registered amplicon format matches this prep template's header; columns were: ['a']";
     expect(sheetErrorText(nf, true)).not.toContain('Tab delimited');
     expect(sheetErrorText(nf, false)).toContain('Tab delimited');

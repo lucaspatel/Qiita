@@ -53,6 +53,10 @@ export type PreflightRead = {
   converted: boolean;
   kind: 'illumina' | 'pacbio' | 'amplicon';
   sheet_type: string | null;
+  /** The registered layout the sheet was read as ("amplicon v2"). */
+  layout?: string | null;
+  /** Header names read under another spelling to fit that layout (`well_id_384` → `well_id`). */
+  renamed?: Record<string, string>;
   /** The strict read's refusal (a sample or project named by no identifier, a
    *  broken control), else null. */
   problem: string | null;

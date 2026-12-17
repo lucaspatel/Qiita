@@ -37,7 +37,7 @@ from run_preflight import (
 from run_preflight.amplicon_spec import COLUMNS as AMPLICON_COLUMNS
 from run_preflight.amplicon_spec import GROUP_KEYS as AMPLICON_GROUP_KEYS
 from run_preflight.constants import SAMPLE_TYPE_STANDARD
-from run_preflight.db import get_run_legacy_format, get_run_projects, get_single_run_idx
+from run_preflight.db import create_db, get_run_legacy_format, get_run_projects, get_single_run_idx
 from run_preflight.file_io import dump_db_bytes
 from run_preflight.protocol_spec import grain_violations
 
@@ -141,6 +141,8 @@ def _describe(conn, blob: bytes, converted: bool) -> dict:
         "converted": converted,
         "kind": kind,
         "sheet_type": sheet_type,
+        # The registered layout the sheet was read as: "amplicon v2".
+        "layout": f"{fmt[1]} v{fmt[2]}" if fmt else None,
         "problem": problem,
         "run": {
             "experiment_name": run[0],
@@ -192,20 +194,82 @@ def _describe(conn, blob: bytes, converted: bool) -> dict:
 # The loader's refusal of an amplicon header no format matches, naming the header.
 NO_FORMAT = re.compile(r"No registered amplicon format matches .*columns were: (\[.*\])", re.S)
 
+# Header spellings that name one registered column by another name: kl-metapool's
+# amplicon prep has written the 384 well as `well_id_384` since Aug 2023, while the
+# registered narrow layout (amplicon v2) spells it `well_id`. Tried only when no
+# layout matches the sheet as written.
+SPELLINGS = {"well_id_384": "well_id"}
+
+# Columns every amplicon layout takes but none requires (the schema's amplicon views).
+AMPLICON_OPTIONAL = {"Kathseq_RackID", "number_of_cells"}
+
+
+def _amplicon_layouts() -> dict:
+    """Each registered amplicon layout's required columns, by version, from the schema."""
+    conn = create_db(":memory:")
+    try:
+        rows = conn.execute(
+            "SELECT legacy_version FROM legacy_samplesheet_format"
+            " WHERE legacy_sheet_type = 'amplicon'"
+        ).fetchall()
+        out = {}
+        for (version,) in rows:
+            cols = [c[1] for c in conn.execute(f"PRAGMA table_info(amplicon_v{version}_data)")]
+            out[version] = [
+                c for c in cols if c not in {"run_idx", "prepped_sample_idx"} | AMPLICON_OPTIONAL
+            ]
+        return out
+    finally:
+        conn.close()
+
+
+def _respelled(data: bytes, header: set) -> tuple[bytes, dict] | None:
+    """The sheet with each known other spelling in its header renamed, or None."""
+    renamed = {a: b for a, b in SPELLINGS.items() if a in header and b not in header}
+    if not renamed:
+        return None
+    first, sep, rest = data.partition(b"\n")
+    cells = first.split(b"\t")
+    cells = [
+        renamed.get(c.decode().strip(), c.decode().strip()).encode() if c.strip() else c
+        for c in cells
+    ]
+    return b"\t".join(cells) + sep + rest, renamed
+
 
 def read_preflight(data, name: str) -> dict:
+    data = bytes(data)
+    renamed = {}
     try:
-        conn, blob, converted = _open(bytes(data), name)
+        conn, blob, converted = _open(data, name)
     except ValueError as exc:
-        # The loader names the header it refused; say which required columns it lacks.
         m = NO_FORMAT.search(str(exc))
-        header = set(ast.literal_eval(m.group(1))) if m else set()
-        missing = [c.name for c in AMPLICON_COLUMNS if c.required and c.name not in header]
-        if m and missing:
-            raise ValueError(f"missing required column(s): {', '.join(missing)}") from exc
-        raise
+        if not m:
+            raise
+        header = set(ast.literal_eval(m.group(1)))
+        again = _respelled(data, header)
+        conn = None
+        if again:
+            try:
+                conn, blob, converted = _open(again[0], name)
+                renamed = again[1]
+            except ValueError:
+                pass
+        if conn is None:
+            # Say which layout comes closest and what it lacks, not every column any layout
+            # takes; a column under another known spelling is not missing.
+            header |= {SPELLINGS[c] for c in header if c in SPELLINGS}
+            version, cols = min(
+                _amplicon_layouts().items(), key=lambda kv: len(set(kv[1]) - header)
+            )
+            missing = [c for c in cols if c not in header]
+            raise ValueError(
+                f"missing required column(s): {', '.join(missing)} (closest: amplicon v{version})"
+            ) from exc
     try:
-        return _describe(conn, blob, converted)
+        out = _describe(conn, blob, converted)
+        out["renamed"] = renamed
+        return out
     finally:
         conn.close()
 

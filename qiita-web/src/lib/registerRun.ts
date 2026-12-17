@@ -128,10 +128,12 @@ export function sheetErrorText(raw: string, tabbed = false): string {
   const checks = /Validation errors:\n([\s\S]*)$/.exec(raw.trim());
   if (checks) return validationText(checks[1]);
   const m = pythonMessage(raw);
-  const missing = /missing required column\(s\): (.+)/.exec(m);
+  const missing = /missing required column\(s\): (.+?)(?: \(closest: (.+)\))?$/.exec(m);
   if (missing) {
     const cols = missing[1].split(', ');
-    return `The sheet has no ${cols.join(', ')} column${cols.length > 1 ? 's' : ''}. Add ${cols.length > 1 ? 'them' : 'it'} and drop the sheet again.`;
+    const one = cols.length === 1;
+    const closest = missing[2] ? ` (the closest pre-prep layout, ${missing[2]}, needs ${one ? 'it' : 'them'})` : '';
+    return `The sheet has no ${cols.join(', ')} column${one ? '' : 's'}${closest}. Add ${one ? 'it' : 'them'} and drop the sheet again.`;
   }
   if (/No registered .* format matches/.test(m) || /could not determine|unrecognized/i.test(m))
     return tabbed

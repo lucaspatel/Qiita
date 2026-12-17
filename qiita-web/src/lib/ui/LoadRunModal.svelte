@@ -824,11 +824,18 @@
         {#if sheetErr}<Alert tone="error">{sheetErr}</Alert>{/if}
         {#if read}
           <p class="text-gray-700">
-            {read.run.platform} · {read.sheet_type ?? read.kind} · {read.samples.length} samples{read.projects.length
+            {read.run.platform} · {read.layout ?? read.sheet_type ?? read.kind} · {read.samples.length} samples{read.projects.length
               ? ` · ${read.projects.map((p) => p.name).join(', ')}`
               : ''} · {protocol}
             <TextLink class="ml-2 text-xs" onclick={download}>{prep.state === 'ok' ? 'Download prepared pre-flight' : 'Download pre-flight'}</TextLink>
           </p>
+          {#if base?.renamed && Object.keys(base.renamed).length}
+            <p class="text-xs text-gray-500">
+              Read as {base.layout}: {Object.entries(base.renamed)
+                .map(([from, to]) => `${from} as ${to}`)
+                .join(', ')}.
+            </p>
+          {/if}
           {#if typeof protocols === 'string'}<Alert tone="error">The prep protocols can’t be read: {protocols}</Alert>
           {:else if protocols && protocolIdx == null}<Alert tone="error">The {protocol} prep protocol isn’t set up (ask a Qiita admin).</Alert>{/if}
           {#if tubesTwice.length}

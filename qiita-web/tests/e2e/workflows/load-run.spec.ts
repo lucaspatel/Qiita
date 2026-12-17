@@ -519,6 +519,30 @@ test('samples sharing a barcode, or with a blank or N barcode, are refused befor
   await expect(dialog.getByRole('button', { name: /^Load/ })).toBeDisabled();
 });
 
+test("kl-metapool's narrow prep (no tube or plate-detail columns, the 384 well as well_id_384) is read as amplicon v2, and says so", async ({ page, api }) => {
+  stubIbd(api, IBD_SAMPLES);
+  const dialog = await dropAmplicon(
+    page,
+    IBD_SAMPLES.map((b, i) => ({ name: b.name, barcode: ['AGCCTTCGTCGC', 'TCCATACCGGAA', 'AGCCCTGCTACA'][i], tube: b.tube })),
+    { drop: ['TubeCode', 'control_description', 'platemap_generation_date', 'vol_extracted_elution_ul'] }
+  );
+  await expect(dialog.getByText('Read as amplicon v2: well_id_384 as well_id.')).toBeVisible({ timeout: 150_000 });
+  await expect(dialog.getByText(/· amplicon v2 · 3 samples/)).toBeVisible();
+  await expect(dialog.getByText(/has no .* column/)).toHaveCount(0);
+});
+
+test('a sheet no layout takes names what the closest one lacks', async ({ page, api }) => {
+  stubIbd(api, IBD_SAMPLES);
+  const dialog = await dropAmplicon(
+    page,
+    IBD_SAMPLES.map((b) => ({ name: b.name, barcode: 'AGCCTTCGTCGC', tube: b.tube })),
+    { drop: ['barcode', 'TubeCode', 'control_description', 'platemap_generation_date', 'vol_extracted_elution_ul'] }
+  );
+  await expect(dialog.getByText('The sheet has no barcode column (the closest pre-prep layout, amplicon v2, needs it). Add it and drop the sheet again.')).toBeVisible({
+    timeout: 150_000
+  });
+});
+
 test('a library-prep sheet naming its study by handle (no legacy id) has that study picked', async ({ page, api }) => {
   stubIbd(api, IBD_SAMPLES);
   api
