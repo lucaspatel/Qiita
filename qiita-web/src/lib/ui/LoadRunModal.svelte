@@ -286,6 +286,7 @@
   };
   let run = $state.raw<Part<RunFound>>(idle);
   let runTimer: ReturnType<typeof setTimeout> | undefined;
+  let replacer = $state<HTMLInputElement>();
   let runSeq = 0;
   $effect(() => {
     const id = runId.trim();
@@ -819,7 +820,27 @@
 
       <section class="space-y-3">
         {@render heading('Sheet')}
-        <DropZone accept=".txt,.tsv,.csv,.db,.sqlite" {fileName} hint="Drop the pre-prep sheet (.txt), or a pre-flight .db" {onfile} />
+        <!-- Once a sheet is read, its name and Replace… stand where the drop zone was. -->
+        {#if read}
+          <div class="flex flex-wrap items-baseline gap-x-3">
+            <span class="font-medium text-gray-900">{fileName}</span>
+            <TextLink class="text-sm" onclick={() => replacer?.click()}>Replace…</TextLink>
+            <input
+              bind:this={replacer}
+              type="file"
+              accept=".txt,.tsv,.csv,.db,.sqlite"
+              class="hidden"
+              onchange={(e) => {
+                const el = e.currentTarget as HTMLInputElement;
+                const f = el.files?.[0];
+                el.value = '';
+                if (f) onfile(f);
+              }}
+            />
+          </div>
+        {:else}
+          <DropZone accept=".txt,.tsv,.csv,.db,.sqlite" {fileName} hint="Drop a pre-prep sheet, or a preflight file" {onfile} />
+        {/if}
         {#if busy && !progress}<Spinner label={busy} />{/if}
         {#if sheetErr}<Alert tone="error">{sheetErr}</Alert>{/if}
         {#if read}
@@ -883,14 +904,15 @@
           <div class="flex flex-wrap items-center gap-2">
             <TextInput mono class="w-96 max-w-full text-xs" placeholder="Run ID, e.g. 20260925_SL00377_0008_ASC2267726-SC3" aria-label="Run ID" bind:value={runId} invalid={run.state === 'error'} />
             {#if read.kind === 'pacbio'}<TextInput class="w-40 max-w-full" placeholder="Instrument model" aria-label="Instrument model" bind:value={model} />{/if}
+            <!-- The lookup's answer beside the ID it answers. -->
+            {#if run.state === 'busy'}<Spinner label="Looking for the run folder…" />
+            {:else if run.state === 'ok'}
+              <span class="text-sm text-gray-700">
+                ✓ Found{run.value.instrument_model ? `: ${run.value.instrument_model}` : ''}{run.value.run == null ? '' : ' · already registered in Qiita'}
+              </span>
+            {/if}
           </div>
-          {#if run.state === 'busy'}<Spinner label="Looking for the run folder…" />
-          {:else if run.state === 'error'}<Alert tone="error">{run.message}</Alert>
-          {:else if run.state === 'ok'}
-            <p class="text-gray-700">
-              ✓ Found{run.value.instrument_model ? `: ${run.value.instrument_model}` : ''}{run.value.run == null ? '' : ' · already registered in Qiita'}
-            </p>
-          {/if}
+          {#if run.state === 'error'}<Alert tone="error">{run.message}</Alert>{/if}
         </section>
 
         <section class="space-y-2">
