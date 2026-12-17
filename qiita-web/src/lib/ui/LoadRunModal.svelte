@@ -8,14 +8,14 @@
 </script>
 
 <script lang="ts">
-  // Load a sequenced run from its pre-flight or legacy pre-prep sheet: what
-  // `submit-bcl-convert`, `submit-golay-demux` and `submit-pacbio-ingest` do, with
+  // Load a sequenced run from its pre-flight or legacy pre-prep sheet, shown as one
+  // checklist with the next step named: what `submit-bcl-convert`, `submit-golay-demux` and `submit-pacbio-ingest` do, with
   // the sheet's type choosing which. Prepare presubmits the sheet (links its controls,
   // makes its extraction blanks' biosamples) and registration uses the file it returns;
   // past that, everything before Load only reads, so the plan is checked live against
   // the server as the form fills in. A load's state lives on the server, so
   // `?load=run&run=&pool=` follows it across a reload.
-  import { onDestroy } from 'svelte';
+  import { onDestroy, type Snippet } from 'svelte';
   import { page } from '$app/state';
   import { goto, beforeNavigate } from '$app/navigation';
   import { auth } from '$lib/auth.svelte';
@@ -34,6 +34,7 @@
     ASVS,
     barcodeProblems,
     failureText,
+    firstSentence,
     base64,
     protocolOf,
     legacyStudyId,
@@ -59,14 +60,13 @@
     type PoolVerdict,
     unbase64
   } from '$lib/registerRun';
-  import { STATE_TONE } from '$lib/tickets';
   import { loadFeatureTable, richness } from '$lib/featureTable';
   import Modal from './Modal.svelte';
   import LoginPrompt from './LoginPrompt.svelte';
   import Alert from './Alert.svelte';
-  import Badge from './Badge.svelte';
   import DropZone from './DropZone.svelte';
   import Spinner from './Spinner.svelte';
+  import Icon from './Icon.svelte';
   import Select from './Select.svelte';
   import Button from './Button.svelte';
   import TextInput from './TextInput.svelte';
@@ -80,13 +80,18 @@
   // --- who is loading ---
   type Me = { principal_idx: number; system_role: string; scopes: string[] };
   let me = $state.raw<Me | null | 'unreachable'>(null);
-  $effect(() => {
-    if (!auth.isSet) return;
+  // Only Load waits for it. Role, scopes and profile are the server's to refuse, in its words.
+  function retry() {
+    retries++;
+    checkMe();
+  }
+  function checkMe() {
+    me = null;
     api.whoami().then((r) => (me = r.ok ? (r.data as Me) : 'unreachable'));
+  }
+  $effect(() => {
+    if (auth.isSet) checkMe();
   });
-  // The form shows while who is loading is read, so the dialog opens at its size; only
-  // Load waits for it. Role, scopes and profile are the server's to refuse, in its words.
-  const gate = $derived(me === 'unreachable' ? 'Qiita can’t be reached. Try again in a minute.' : '');
 
   // --- the sheet ---
   let fileName = $state('');
@@ -96,22 +101,26 @@
   let base = $state.raw<PreflightRead | null>(null);
   /** The sheet registration uses: as read, then as presubmit returned it. */
   let read = $state.raw<PreflightRead | null>(null);
-  let busy = $state('');
+  let reading = $state(false);
+  /** This tab's Load is registering and starting the load. */
+  let loading = $state(false);
   let sheetErr = $state('');
   /** The sheet the last Load loaded: loading it again would only converge. */
   let loadedFrom = $state.raw<Uint8Array | null>(null);
-  let err = $state('');
+  /** Why the last Load stopped; `lost`: its answer never came, so it may have started. */
+  let err = $state.raw<{ message: string; lost: boolean } | null>(null);
 
-  const READING = 'Reading the sheet…';
   async function onfile(f: File) {
     base = read = null;
-    sheetErr = err = '';
+    sheetErr = '';
+    err = null;
     studyFor = {};
+    found = {};
     prep = idle;
     roster = idle;
     rosterFor = null;
     fileName = f.name;
-    busy = READING;
+    reading = true;
     const data = new Uint8Array(await f.arrayBuffer());
     fileSha = [...new Uint8Array(await crypto.subtle.digest('SHA-256', data))].map((b) => b.toString(16).padStart(2, '0')).join('');
     try {
@@ -121,9 +130,14 @@
       if (read.projects.some((p) => !p.export_entity_id)) await suggestStudies();
     } catch (e) {
       const head = new TextDecoder().decode(data.subarray(0, 4096)).split('\n')[0];
-      sheetErr = sheetErrorText(e instanceof Error ? e.message : String(e), head.includes('\t'));
+      const m = e instanceof Error ? e.message : String(e);
+      // A prep sheet's project and its Qiita id are one cell, project_name.
+      sheetErr =
+        /QiitaID cell is empty/.test(m) && head.split('\t').includes('project_name')
+          ? 'A row has no project_name. Fill it in and drop the sheet again.'
+          : sheetErrorText(m, head.includes('\t'));
     } finally {
-      busy = '';
+      reading = false;
     }
     // A sheet that names every study (itself, or by a legacy id) is prepared at once; a
     // study picked by hand waits for Prepare, since preparing writes to Qiita.
@@ -131,7 +145,6 @@
   }
   // A converted pre-flight is named for the file it came from.
   const poolFileName = $derived(base?.converted ? `${fileName.replace(/\.[^.]+$/, '')}.preflight.db` : fileName);
-  const loader = $derived(read ? LOADER[read.kind] : null);
   const nameOf = $derived(
     sampleLabels((read?.samples ?? []).map((s) => ({ key: s.item_id, name: s.sample_name ?? s.item_id, tube: s.matrix_tube_id })))
   );
@@ -145,6 +158,8 @@
   let studies = $state.raw<Readable[]>([]);
   /** Each project's study, by project_idx. */
   let studyFor = $state<Record<number, number | undefined>>({});
+  /** The projects whose study the sheet's id found, shown as found until changed. */
+  let found = $state<Record<number, boolean>>({});
 
   async function suggestStudies() {
     if (!studies.length) {
@@ -167,8 +182,27 @@
         if (id) byRecord.set(id, later[k].study_idx);
       });
     }
-    for (const p of open) studyFor[p.project_idx] = named(p.external_project_id!) ?? byRecord.get(p.external_project_id!);
+    for (const p of open) {
+      studyFor[p.project_idx] = named(p.external_project_id!) ?? byRecord.get(p.external_project_id!);
+      found[p.project_idx] = studyFor[p.project_idx] != null;
+    }
   }
+  /** Read the studies again (one was just made, or shared), keeping the picks made. */
+  async function lookAgain() {
+    const kept = { ...studyFor };
+    studies = [];
+    await suggestStudies();
+    for (const [k, v] of Object.entries(kept)) studyFor[Number(k)] ??= v;
+  }
+  /** Each project's samples on the sheet, blanks aside (they go with the plate). */
+  const projectCount = $derived.by(() => {
+    const b = base;
+    if (!b) return {};
+    const ctl = new Set(b.inputs.filter((i) => i.is_control).map((i) => i.input_sample_idx));
+    const n: Record<number, number> = {};
+    for (const s of b.samples) if (!ctl.has(s.input_sample_idx)) n[s.project_idx] = (n[s.project_idx] ?? 0) + 1;
+    return n;
+  });
 
   // --- presubmit: the sheet, with its studies written in, as Qiita readies it ---
   type Named = { name: string; message: string };
@@ -176,7 +210,7 @@
     | { state: 'idle' | 'busy' }
     | { state: 'ok'; created: string[]; named: number; warnings: Named[] }
     | { state: 'refused'; problems: Named[] }
-    | { state: 'error'; message: string; retry: boolean };
+    | { state: 'error'; message: string; retry: boolean; refile?: boolean };
   let prep = $state.raw<Prep>({ state: 'idle' });
 
   /** Write each picked study into the sheet (the browser's `convert-legacy`), presubmit
@@ -189,7 +223,7 @@
       return s ? [[p.project_idx, s.export_entity_id]] : [];
     });
     prep = { state: 'busy' };
-    err = '';
+    err = null;
     try {
       const sent = picks.length
         ? await pyworker.preflight({ op: 'studies', data: b.blob, projects: picks, reason: 'the Qiita study picked to load the run' })
@@ -208,8 +242,23 @@
       read = back;
       prep = { state: 'ok', ...presubmitted(sent.inputs, back.inputs), warnings: presubmitItems(res.data.warnings, sent.inputs, sent.projects) };
     } catch (e) {
+      const m = e instanceof Error ? e.message : String(e);
+      // A pre-flight holds each study on one project: two project names for one study.
+      const twice = /UNIQUE constraint failed: project\.study_export_entity_id/.test(m)
+        ? picks.map(([, qs]) => qs).find((qs, i, all) => all.indexOf(qs) !== i)
+        : undefined;
       // Before presubmit answered, nothing was written; after, its answer is kept above.
-      prep = { state: 'error', message: `The sheet can’t be prepared: ${e instanceof Error ? e.message : String(e)}`, retry: true };
+      prep = twice
+        ? {
+            state: 'error',
+            message: `${picks
+              .filter(([, qs]) => qs === twice)
+              .map(([k]) => b.projects.find((p) => p.project_idx === k)?.name)
+              .join(' and ')} are both ${twice}. Give them one project_name and drop the sheet again.`,
+            retry: false,
+            refile: true
+          }
+        : { state: 'error', message: `The sheet can’t be prepared: ${m}`, retry: true };
     }
   }
 
@@ -225,7 +274,10 @@
   let model = $state('');
   /** The non-retired prep protocols, or why they can't be read. */
   let protocols = $state.raw<PrepProtocol[] | string | undefined>(undefined);
+  /** Bumped by Retry when Qiita couldn't be reached: the reads that failed run again. */
+  let retries = $state(0);
   $effect(() => {
+    void retries;
     if (!auth.isSet) return;
     api.prepProtocols().then((r) => (protocols = r.ok ? (r.data as PrepProtocol[]).filter((p) => !p.retired) : r.detail));
   });
@@ -261,6 +313,37 @@
       else roster = { state: 'error', message: `The samples can’t be checked (${res.detail}). Try again, or ask a Qiita admin.` };
     });
   });
+  /** The samples by the study presubmit linked them to: each study's own samples, how
+   *  many of them the run already holds, and the blanks with the studies they're in. */
+  const perStudy = $derived.by(() => {
+    if (roster.state !== 'ok' || !read) return null;
+    const r = read;
+    const ctl = new Set(r.inputs.filter((i) => i.is_control).map((i) => i.input_sample_idx));
+    const bio = new Map(roster.value.map((x) => [x.item_id, x.biosample_idx]));
+    const onRun = new Set(verdict?.kind === 'overlap' ? verdict.pools.flatMap((p) => [...p.pool.items.values()]) : []);
+    const label = (s: (typeof r.samples)[number]) =>
+      s.refs?.primary_project.export_entity_id ?? r.projects.find((x) => x.project_idx === s.project_idx)?.export_entity_id ?? '?';
+    // eslint-disable-next-line svelte/prefer-svelte-reactivity -- local to the derived
+    const studies = new Map<string, { n: number; onRun: number }>();
+    // eslint-disable-next-line svelte/prefer-svelte-reactivity -- local to the derived
+    const blanks = new Map<string, { n: number; also: string[] }>();
+    for (const s of r.samples) {
+      const at = label(s);
+      if (ctl.has(s.input_sample_idx)) {
+        const also = (s.refs?.secondary_projects ?? []).map((p) => p.export_entity_id ?? '?');
+        const b = blanks.get(at) ?? { n: 0, also };
+        b.n++;
+        blanks.set(at, b);
+        continue;
+      }
+      const g = studies.get(at) ?? { n: 0, onRun: 0 };
+      g.n++;
+      if (onRun.has(bio.get(s.item_id) ?? -1)) g.onRun++;
+      studies.set(at, g);
+    }
+    return { studies: [...studies].map(([qs, g]) => ({ qs, ...g })), blanks: [...blanks].map(([qs, b]) => ({ qs, ...b })) };
+  });
+  const severalStudies = $derived(!!perStudy && (perStudy.studies.length > 1 || perStudy.blanks.some((b) => b.also.length)));
   /** Each project's samples, named by the study the sheet (as presubmit returned it) names. */
   const byStudy = $derived.by(() => {
     if (roster.state !== 'ok' || !read) return [];
@@ -288,6 +371,7 @@
   let replacer = $state<HTMLInputElement>();
   let runSeq = 0;
   $effect(() => {
+    void retries;
     const id = runId.trim();
     const kind = read?.kind;
     clearTimeout(runTimer);
@@ -408,9 +492,9 @@
   const blockers = $derived.by(() => {
     const out: string[] = [];
     if (!read) return out;
-    if (unpicked.length) out.push('pick the study');
+    if (unpicked.length) out.push((base?.projects.length ?? 0) > 1 ? `pick the study for ${unpicked[0].name}` : 'pick the study');
     else if (prep.state === 'refused' || prep.state === 'error') out.push('fix the samples');
-    else if (prep.state !== 'ok') out.push('prepare the samples');
+    else if (prep.state !== 'ok') out.push('check the samples');
     if (!read.samples.length) out.push('the sheet has no samples');
     if (prep.state === 'ok' && (read.problem || roster.state === 'refused' || roster.state === 'error')) out.push('fix the samples');
     if (badBarcodes) out.push('fix the barcodes');
@@ -420,7 +504,7 @@
     if (bams && (bams.missing.length || bams.ambiguous.length)) out.push('samples without a BAM');
     return out;
   });
-  const checking = $derived(prep.state === 'busy' || roster.state === 'busy' || run.state === 'busy' || pool.state === 'busy' || !!busy);
+  const checking = $derived(prep.state === 'busy' || roster.state === 'busy' || run.state === 'busy' || pool.state === 'busy' || reading);
   const ready = $derived(
     !!me &&
       me !== 'unreachable' &&
@@ -433,12 +517,15 @@
       protocolIdx != null &&
       !(asvs && asvRef === undefined) &&
       !(pool.state === 'ok' && pool.value.verdict.kind === 'overlap') &&
-      !busy &&
+      !reading &&
+      !loading &&
       loadedFrom !== read.blob
   );
 
   // --- loading ---
-  let progress = $state('');
+  /** How far this tab's Load got: registering the run and pool (0), the samples (1),
+   *  starting the load (2). */
+  let progress = $state.raw<{ step: 0 | 1 | 2; n?: number; of?: number }>({ step: 0 });
   async function load() {
     if (!ready || !read || roster.state !== 'ok' || run.state !== 'ok' || pool.state !== 'ok' || protocolIdx == null) return;
     if (!me || me === 'unreachable') return;
@@ -446,22 +533,22 @@
     const found = run.value;
     const plan = pool.value;
     const rows = roster.value;
-    err = '';
-    busy = 'Loading…';
+    err = null;
+    loading = true;
+    progress = { step: 0 };
+    let madeRunIdx: number | null = null;
     try {
-      progress = 'registering the run';
       const madeRun = await api.createRun({
         instrument_run_id: found.instrument_run_id,
         platform: platformOf(r0.kind),
         ...((found.instrument_model ?? model.trim()) ? { instrument_model: found.instrument_model ?? model.trim() } : {})
       });
       if (!madeRun.ok) throw new Error(`The run can’t be registered: ${madeRun.detail}`);
-      const runIdx = madeRun.data.sequencing_run_idx;
+      const runIdx = (madeRunIdx = madeRun.data.sequencing_run_idx);
       // This sheet's pool, if an earlier load registered it; else a new one.
       let poolIdx: number;
       if (plan.verdict.kind === 'same') poolIdx = plan.verdict.pool.sequenced_pool_idx;
       else {
-        progress = 'registering the pool';
         const madePool = await api.createPool(runIdx, { run_preflight_blob: base64(r0.blob), run_preflight_filename: poolFileName });
         if (!madePool.ok) throw new Error(`The pool can’t be registered: ${madePool.detail}`);
         poolIdx = madePool.data.sequenced_pool_idx;
@@ -486,7 +573,7 @@
           prepOf.set(row.item_id, was.prep_sample_idx);
           continue;
         }
-        progress = `registering sample ${n} of ${rows.length}`;
+        progress = { step: 1, n, of: rows.length };
         const s = await api.createSequencedSample(runIdx, poolIdx, {
           biosample_idx: row.biosample_idx,
           owner_idx: me.principal_idx,
@@ -510,7 +597,6 @@
       let pending = all;
       const { action_id, perSample } = LOADER[r0.kind];
       if (perSample && plan.ingest && plan.ingest.ingest_completed + plan.ingest.ingest_no_data) {
-        progress = 'checking which samples are loaded';
         const last = await Promise.all(
           all.map((s) => api.tickets({ all: true, prep_sample_idx: s.prep_sample_idx, action_id, limit: 1 }))
         );
@@ -530,24 +616,27 @@
             action_context: { sortmerna_reference_idx: asvRef, trim: ASVS.trim }
           };
       for (const [k, body] of bodies.entries()) {
-        progress = bodies.length > 1 ? `submitting ${k + 1} of ${bodies.length}` : 'submitting';
+        progress = { step: 2, n: k + 1, of: bodies.length };
         const t = await api.submitWorkTicket(body);
-        // A 409 is a load already in flight or done: converged, not failed.
+        // A 409 is a load already in flight or done: converged, not failed. No answer at
+        // all (status 0) may be one that started.
+        if (!t.ok && t.status === 0) throw Object.assign(new Error(t.detail), { lost: true });
         if (!t.ok && t.status !== 409) throw new Error(`The load can’t be started: ${t.detail}`);
       }
       loadedFrom = r0.blob;
-      poolRefresh++;
     } catch (e) {
       const m = e instanceof Error ? e.message : String(e);
-      err = `${/[.!?]$/.test(m) ? m : `${m}.`} Samples registered so far are kept; Load again to continue.`;
+      err = { message: /[.!?]$/.test(m) ? m : `${m}.`, lost: !!(e as { lost?: boolean }).lost };
     } finally {
-      busy = '';
-      progress = '';
+      loading = false;
+      // What the run holds now, so the plan and Load's count pick up where it got to.
+      if (madeRunIdx != null && run.state === 'ok' && run.value.run == null) run = { state: 'ok', value: { ...run.value, run: madeRunIdx } };
+      poolRefresh++;
     }
   }
 
   // Leaving mid-registration loses nothing (Load again converges), but say so.
-  const stay = () => busy === 'Loading…' && !confirm('The load is still registering samples. Leave anyway? Load the sheet again later to finish.');
+  const stay = () => loading && !confirm('The load is still registering samples. Leave anyway? Load the sheet again later to finish.');
   beforeNavigate((nav) => {
     if (nav.type !== 'goto' && stay()) nav.cancel();
   });
@@ -555,7 +644,7 @@
   let gone = false;
   onDestroy(() => (gone = true));
   $effect(() => {
-    if (busy !== 'Loading…') return;
+    if (!loading) return;
     const warn = (e: BeforeUnloadEvent) => e.preventDefault();
     addEventListener('beforeunload', warn);
     return () => removeEventListener('beforeunload', warn);
@@ -580,7 +669,9 @@
   const live = (x: WorkTicket) => ['pending', 'queued', 'processing'].includes(x.state);
   $effect(() => {
     const t = tracked;
+    // Read again once this tab's Load ends: what was read while it registered is stale.
     void poolRefresh;
+    if (loading) return;
     if (!t || !auth.isSet) {
       track = null;
       return;
@@ -597,11 +688,11 @@
         timer = setTimeout(poll, 5000);
         return;
       }
-      // While reads load, the rollup says it all. After, the pool's tickets say why a
-      // load failed and how the ASVs that follow it are doing.
-      const loading = c.data.ingest_in_flight > 0 || c.data.demux_state === 'in_flight';
+      // The rollup counts the reads; the pool's tickets say whether the load is queued or
+      // running, why it failed, and how the ASVs that follow it are doing.
+      const running = c.data.ingest_in_flight > 0 || c.data.demux_state === 'in_flight';
       let tickets: WorkTicket[] = [];
-      if (!loading) {
+      {
         const tk = await api.tickets({ all: true, sequenced_pool_idx: t.pool, limit: 50 });
         if (stop) return;
         // One per action: its completed ticket if any, else its running one, else its latest.
@@ -619,7 +710,7 @@
       }
       track = { c: c.data, tickets };
       const following = tickets.some((x) => (x.action_id === ASVS.action_id && live(x)) || (x.state === 'completed' && x.on_success && !x.follow_on_work_ticket_idx && !x.follow_on_error));
-      if (loading || following) timer = setTimeout(poll, 5000);
+      if (running || following || tickets.some(live)) timer = setTimeout(poll, 5000);
       else if (c.data.ingest_complete) outcomes(t, tickets);
     };
     poll();
@@ -699,6 +790,7 @@
       ft.samples.map((col, k) => ({ biosample: ft.biosampleOf[col], reads: reads[k], asvs: rich.get(col) ?? 0 }))
     );
   }
+  const v_overlap = (v: Extract<PoolVerdict, { kind: 'overlap' }>) => v.pools.reduce((a, p) => a + p.biosamples, 0);
   const OUTCOME_COLS: Col<Outcome>[] = [
     { name: 'sample', label: 'Sample', mono: true },
     { name: 'outcome', label: 'Outcome', filter: 'select' },
@@ -707,322 +799,503 @@
     { name: 'asvs', label: 'ASVs', align: 'right', sortable: true }
   ];
 
-  const PROBLEM_COLS: Col<{ name: string; message: string }>[] = [
-    { name: 'name', label: 'Sample', mono: true },
-    { name: 'message', label: 'Problem' }
-  ];
+  // --- what the dialog shows: one view, and in it the one step that needs the tech ---
+  const view = $derived(loading ? 'loading' : tracked && !err ? 'follow' : fileName ? 'form' : 'drop');
+  /** From a followed load back to the sheet (or the drop zone, after a reload). */
+  const unfollow = () => goto('?load=run', { replaceState: true, keepFocus: true, noScroll: true });
 
-  const STATE_WORDS: Record<string, string> = {
-    pending: 'waiting',
-    queued: 'queued',
-    processing: 'running',
-    completed: 'done',
-    failed: 'failed',
-    cancelled: 'cancelled',
-    no_data: 'no reads found'
+  type Tone = 'ok' | 'busy' | 'todo' | 'warn' | 'error' | 'off';
+  const protocolErr = $derived(
+    me === 'unreachable'
+      ? ''
+      : typeof protocols === 'string'
+      ? `The prep protocols can’t be read (${protocols}).`
+      : read && protocols && protocolIdx == null
+        ? `The ${protocol} prep protocol isn’t set up. Ask a Qiita admin.`
+        : ''
+  );
+  const sheetTone = $derived<Tone>(reading ? 'busy' : sheetErr || badBarcodes || protocolErr ? 'error' : tubesTwice.length ? 'warn' : 'ok');
+  const samplesTone = $derived<Tone>(
+    unpicked.length || prep.state === 'idle'
+      ? 'todo'
+      : prep.state === 'busy' || (prep.state === 'ok' && roster.state === 'busy')
+        ? 'busy'
+        : prep.state !== 'ok' || read?.problem || roster.state === 'refused' || roster.state === 'error'
+          ? 'error'
+          : prep.warnings.length
+            ? 'warn'
+            : 'ok'
+  );
+  const verdict = $derived(pool.state === 'ok' ? pool.value.verdict : null);
+  const runTone = $derived<Tone>(
+    !runId.trim()
+      ? 'todo'
+      : run.state === 'busy' || pool.state === 'busy'
+        ? 'busy'
+        : run.state === 'error' || pool.state === 'error' || verdict?.kind === 'overlap'
+          ? 'error'
+          : run.state === 'ok'
+            ? 'ok'
+            : 'todo'
+  );
+  const followHref = $derived(
+    verdict?.kind === 'same'
+      ? follow(run.state === 'ok' ? run.value.run : null, verdict.pool.sequenced_pool_idx, roster.state === 'ok' ? roster.value[0]?.primary_study_idx : undefined)
+      : ''
+  );
+  /** This sheet's pool is loaded or loading: the action is to see it, not to load. */
+  const seeInstead = $derived(earlier?.all ? 'See results' : earlier?.running ? 'See progress' : earlier?.failed && !toLoad ? 'See what happened' : '');
+  let showProblems = $state(false);
+  let showDetails = $state(false);
+  let showResults = $state(false);
+
+  // A Load whose answer was lost, and the run now shows it loading: it started.
+  $effect(() => {
+    if (err?.lost && (earlier?.running || earlier?.all)) err = null;
+  });
+
+  // --- following: each step's state, from the rollup and the pool's tickets ---
+  /** `empty`: some samples' loads found no reads. */
+  type StepView = { tone: Tone; text: string; why?: string; ticket?: WorkTicket; empty?: boolean };
+  const readsStep = $derived.by((): StepView | null => {
+    if (!track || !('c' in track)) return null;
+    const c = track.c;
+    const t = ingestTicket;
+    // A server older than the per-sample load counts: the job's state stands in.
+    if (c.ingest_completed == null)
+      return t ? { tone: TICKET_TONE[t.state] ?? 'todo', text: TICKET_WORDS[t.state] ?? t.state, ticket: t, why: t.state === 'failed' ? failureText(t.failure_reason) : undefined } : null;
+    if (c.ingest_not_submitted === c.sample_count && !t) return { tone: 'warn', text: 'Not started' };
+    if (t?.state === 'pending' || t?.state === 'queued') return { tone: 'busy', text: 'Waiting for a slot', ticket: t };
+    const n = c.sample_count;
+    if (c.ingest_in_flight) return { tone: 'busy', text: `${c.ingest_completed + c.ingest_no_data} of ${n}`, ticket: t };
+    const parts = [`${c.ingest_completed} loaded`];
+    if (c.ingest_no_data) parts.push(`${c.ingest_no_data} empty`);
+    if (c.ingest_failed) parts.push(`${c.ingest_failed} failed`);
+    if (c.ingest_cancelled) parts.push(`${c.ingest_cancelled} cancelled`);
+    // Cancelled is someone's choice, not a failure.
+    const tone: Tone = c.ingest_failed ? (c.ingest_completed ? 'warn' : 'error') : c.ingest_cancelled === n ? 'off' : 'ok';
+    const text = c.ingest_cancelled === n ? 'Cancelled' : c.ingest_failed === n ? 'Failed' : parts.join(' · ');
+    return { tone, text, ticket: t, empty: c.ingest_no_data > 0, why: c.ingest_failed && t?.state === 'failed' ? failureText(t.failure_reason) : undefined };
+  });
+  const asvStep = $derived.by((): StepView | null => {
+    const t = ingestTicket;
+    const a = asvTicket;
+    if (a) return { tone: TICKET_TONE[a.state] ?? 'todo', text: a.state === 'processing' && a.current_step_name ? `Running (${a.current_step_name})` : (TICKET_WORDS[a.state] ?? a.state), ticket: a, why: a.state === 'failed' ? failureText(a.failure_reason) : undefined };
+    if (!t || t.action_id !== LOADER.amplicon.action_id) return null;
+    if (!t.on_success) return { tone: 'off', text: `Not set up: no ${ASVS.reference} reference was loaded` };
+    if (t.follow_on_error) return { tone: 'error', text: 'Didn’t start', why: `${firstSentence(t.follow_on_error).replace(/([^.!?])$/, '$1.')} Ask a Qiita admin.` };
+    // The reads' row already says why nothing follows.
+    if (['failed', 'cancelled', 'no_data'].includes(t.state)) return null;
+    return { tone: 'todo', text: 'After the reads load' };
+  });
+  /** The pool's load stopped before it started, and this tab isn't the one loading it. */
+  const notStarted = $derived(readsStep?.text === 'Not started');
+
+  const TICKET_TONE: Record<string, Tone> = { pending: 'busy', queued: 'busy', processing: 'busy', completed: 'ok', failed: 'error', cancelled: 'off', no_data: 'off' };
+  const TICKET_WORDS: Record<string, string> = {
+    pending: 'Waiting for a slot',
+    queued: 'Waiting for a slot',
+    processing: 'Running',
+    completed: 'Done',
+    failed: 'Failed',
+    cancelled: 'Cancelled',
+    no_data: 'No reads found'
   };
 </script>
 
-
-{#snippet stateBadge(t: WorkTicket)}
-  <Badge tone={STATE_TONE[t.state]}>{STATE_WORDS[t.state] ?? t.state}</Badge>
+<!-- One step of a checklist: its state, its name, and what it says. -->
+{#snippet step(tone: Tone, title: string, body: Snippet)}
+  <li class="flex gap-3 py-3">
+    <span class="mt-0.5 flex size-5 shrink-0 items-center justify-center">
+      {#if tone === 'ok'}<span class="flex size-5 items-center justify-center rounded-full bg-green-600 text-white"><Icon name="check" class="size-3.5" /></span>
+      {:else if tone === 'busy'}<Spinner inline label="" />
+      {:else if tone === 'error'}<span class="flex size-5 items-center justify-center rounded-full bg-red-600 text-xs font-bold text-white">!</span>
+      {:else if tone === 'warn'}<span class="flex size-5 items-center justify-center rounded-full bg-amber-500 text-xs font-bold text-white">!</span>
+      {:else if tone === 'off'}<span class="size-3 rounded-full bg-gray-300"></span>
+      {:else}<span class="size-4 rounded-full border-2 border-gray-300"></span>{/if}
+    </span>
+    <div class="min-w-0 flex-1">
+      <p class="font-medium text-gray-900">{title}</p>
+      <div class="mt-0.5 space-y-1.5 text-gray-600">{@render body()}</div>
+    </div>
+  </li>
 {/snippet}
 
-{#snippet heading(title: string)}
-  <h4 class="mb-2 text-sm font-semibold text-gray-900">{title}</h4>
+{#snippet fix(text: string, action?: Snippet)}
+  <div class="flex flex-wrap items-center gap-x-3 gap-y-1">
+    <p class="text-red-700">{text}</p>
+    {#if action}{@render action()}{/if}
+  </div>
 {/snippet}
 
-<Modal bind:open title="Load a run" beforeclose={() => !stay()}>
+{#snippet replaceButton()}<Button size="xs" onclick={() => replacer?.click()}>Choose another file</Button>{/snippet}
+
+<Modal bind:open title="Load a run" size={showResults ? 'md' : 'sm'} beforeclose={() => !stay()}>
+  <input
+    bind:this={replacer}
+    type="file"
+    accept=".txt,.tsv,.csv,.db,.sqlite"
+    class="hidden"
+    onchange={(e) => {
+      const el = e.currentTarget as HTMLInputElement;
+      const f = el.files?.[0];
+      el.value = '';
+      if (f) onfile(f);
+    }}
+  />
+  <!-- Qiita unreachable: one notice for every check that failed with it. -->
+  {#if auth.isSet && me === 'unreachable'}
+    <Alert tone="error" class="mb-2">Can’t reach Qiita.{#snippet actions()}<Button size="xs" onclick={retry}>Retry</Button>{/snippet}</Alert>
+  {/if}
   {#if !auth.isSet}
     <LoginPrompt what="load runs" />
-  {:else if gate}
-    <Alert tone="warn">{gate}</Alert>
-  {:else}
-    <div class="space-y-6 text-sm">
-      {#if tracked && track && 'mismatch' in track}
-        <Alert tone="warn">
-          This link doesn’t match a load: pool {tracked.pool} isn’t on run {tracked.run}.
-          {#snippet actions()}<Button onclick={() => (open = false)}>Close</Button>{/snippet}
-        </Alert>
-      {:else if tracked}
-        <section>
-          <div class="mb-2 flex items-center justify-between gap-2">
-            <h4 class="text-sm font-semibold text-gray-900">{trackRun ? `Loading ${trackRun}` : 'Loading'}</h4>
-            <TextLink href="/sequencing/pool/{tracked.run}/{tracked.pool}" class="text-sm">Pool</TextLink>
-          </div>
-          {#if !track}
-            <Spinner label="Reading the load’s progress…" />
-          {:else if 'error' in track}
-            <Alert tone="warn">The load’s progress can’t be read ({track.error}). Trying again…</Alert>
-          {:else if 'c' in track}
-            {@const c = track.c}
-            {@const t = ingestTicket}
-            {@const failed = c.ingest_failed + c.ingest_cancelled}
-            <ul class="space-y-2">
-              {#if c.ingest_not_submitted === c.sample_count && !t}
-                <li class="text-amber-800">
-                  Stopped before the reads were loaded. Drop the pre-flight from “Download prepared pre-flight” below and Load to finish.
-                </li>
+  {:else if view === 'drop'}
+    <DropZone accept=".txt,.tsv,.csv,.db,.sqlite" hint="Drop the pre-prep sheet or preflight file" {onfile} />
+  {:else if view === 'loading'}
+    <!-- This tab is registering: say how far, and that closing stops it. -->
+    <p class="mb-1 truncate text-xs text-gray-500">{fileName}</p>
+    <ol class="divide-y divide-gray-100 text-sm">
+      {#snippet regRun()}{progress.step > 0 ? 'Done' : 'Working…'}{/snippet}
+      {#snippet regSamples()}
+        {#if progress.step === 1 && progress.of}
+          <span>{progress.n} of {progress.of}</span>
+          <span class="block h-1.5 w-full max-w-xs overflow-hidden rounded bg-gray-200"
+            ><span class="block h-full bg-teal-600 transition-[width]" style:width="{(100 * (progress.n ?? 0)) / progress.of}%"></span></span
+          >
+        {:else}{progress.step > 1 ? 'Done' : ''}{/if}
+      {/snippet}
+      {#snippet submit()}{progress.step === 2 ? 'Working…' : ''}{/snippet}
+      {@render step(progress.step > 0 ? 'ok' : 'busy', 'Register the run', regRun)}
+      {@render step(progress.step > 1 ? 'ok' : progress.step === 1 ? 'busy' : 'todo', 'Register the samples', regSamples)}
+      {@render step(progress.step === 2 ? 'busy' : 'todo', 'Start the load', submit)}
+    </ol>
+    <p class="mt-2 text-xs text-gray-500">Keep this open until the load starts.</p>
+  {:else if view === 'follow' && tracked}
+    {#if track && 'mismatch' in track}
+      {#snippet again()}<Button size="xs" onclick={unfollow}>Load a run</Button>{/snippet}
+      {@render fix(`This link doesn’t match a load: pool ${tracked.pool} isn’t on run ${tracked.run}.`, again)}
+    {:else}
+      <div class="mb-1 flex items-baseline justify-between gap-3 text-xs">
+        <span class="truncate font-mono text-gray-500">{trackRun ?? ''}</span>
+        <TextLink href="/sequencing/pool/{tracked.run}/{tracked.pool}">Pool page</TextLink>
+      </div>
+      {#if !track}
+        <Spinner label="Reading the load…" />
+      {:else if 'error' in track}
+        <Alert tone="warn">Can’t read the load’s progress ({track.error}). Trying again…</Alert>
+      {:else}
+        <ol class="divide-y divide-gray-100 text-sm">
+          {#if readsStep}
+            {@const r = readsStep}
+            {#snippet readsBody()}
+              {#if notStarted}
+                {#snippet finish()}<Button size="xs" onclick={unfollow}>{read ? 'Back to the sheet' : 'Drop the sheet again'}</Button>{/snippet}
+                <div class="flex flex-wrap items-center gap-x-3 gap-y-1">
+                  <p>The last load stopped before it started.</p>
+                  {@render finish()}
+                </div>
               {:else}
-                <li class="flex flex-wrap items-center gap-2">
-                  <span class="w-40 text-gray-600 sm:w-48">Reads loaded</span>
-                  <!-- A server older than the per-sample load counts: the job's state stands in. -->
-                  {#if c.ingest_completed == null}{#if t}<Badge tone={STATE_TONE[t.state]}>{t.state}</Badge>{/if}{:else}{c.ingest_completed + c.ingest_no_data} of {c.sample_count}{/if}
-                  {#if c.ingest_in_flight}<Badge tone={STATE_TONE.processing}>running</Badge>
-                  {:else if failed}<Badge tone={STATE_TONE.failed}>{failed} failed</Badge>
-                  {:else if c.ingest_complete}<Badge tone={STATE_TONE.completed}>done</Badge>{/if}
-                  {#if t?.state === 'processing' && t.current_step_name}<span class="text-xs text-gray-500">{t.current_step_name}</span>{/if}
-                  {#if t}<TextLink href="/tickets/{t.work_ticket_idx}" class="text-xs">Job details</TextLink>{/if}
-                  {#if t?.state === 'failed'}
-                    <span class="basis-full text-xs text-red-700">{failureText(t.failure_reason)} Ask a Qiita admin, with the job details link.</span>
-                  {/if}
-                </li>
+                <p class="flex flex-wrap items-center gap-x-3">
+                  <span class={r.tone === 'error' ? 'text-red-700' : ''}>{r.text}</span>
+                  {#if r.ticket}<TextLink href="/tickets/{r.ticket.work_ticket_idx}" class="text-xs">Job</TextLink>{/if}
+                </p>
+                {#if r.why}<p class="text-red-700">{r.why} Ask a Qiita admin, with the job link.</p>{/if}
+                {#if r.empty}
+                  <p class="text-xs text-gray-500">Empty: no reads found, which is normal for a clean blank.</p>
+                {/if}
+                {#if r.tone === 'off' && r.text === 'Cancelled'}
+                  <p class="text-xs text-gray-500">Someone stopped this load. {read ? '' : 'Drop the sheet again to load it.'}</p>
+                  {#if read}<Button size="xs" onclick={unfollow}>Back to the sheet</Button>{/if}
+                {/if}
               {/if}
-              {#if asvTicket}
-                <li class="flex flex-wrap items-center gap-2">
-                  <span class="w-40 text-gray-600 sm:w-48">ASVs</span>
-                  {@render stateBadge(asvTicket)}
-                  <TextLink href="/tickets/{asvTicket.work_ticket_idx}" class="text-xs">Job details</TextLink>
-                  {#if asvTicket.state === 'failed'}
-                    <span class="basis-full text-xs text-red-700">{failureText(asvTicket.failure_reason)} Ask a Qiita admin, with the job details link.</span>
-                  {/if}
-                </li>
-              {:else if t?.on_success}
-                <li class="flex flex-wrap items-center gap-2">
-                  <span class="w-40 text-gray-600 sm:w-48">ASVs</span>
-                  {#if t.follow_on_error}<span class="text-xs text-red-700">didn’t start: {t.follow_on_error}. Ask a Qiita admin.</span>
-                  {:else if ['failed', 'cancelled', 'no_data'].includes(t.state)}<Badge tone="gray">not run</Badge>
-                  {:else}<Badge tone="gray">after the reads load</Badge>{/if}
-                </li>
-              {/if}
-            </ul>
-            {#if outcome && 'error' in outcome}
-              <Alert tone="warn" class="mt-3">Done, but the per-sample results can’t be read ({outcome.error}). See the study’s page.</Alert>
-            {:else if outcome}
-              <p class="mt-3">
-                Done: {outcome.withAsvs} samples with ASVs{outcome.noAsvs ? `, ${outcome.noAsvs} with reads but no ASVs` : ''}{outcome.noReads
-                  ? `, ${outcome.noReads} with no reads after demultiplexing`
-                  : ''}.
+            {/snippet}
+            {@render step(r.tone, 'Reads', readsBody)}
+          {/if}
+          {#if asvStep}
+            {@const a = asvStep}
+            {#snippet asvBody()}
+              <p class="flex flex-wrap items-center gap-x-3">
+                <span class={a.tone === 'error' ? 'text-red-700' : ''}>{a.text}</span>
+                {#if a.ticket}<TextLink href="/tickets/{a.ticket.work_ticket_idx}" class="text-xs">Job</TextLink>{/if}
               </p>
-            {/if}
+              {#if a.why}<p class="text-red-700">{a.why}{a.ticket ? ' Ask a Qiita admin, with the job link.' : ''}</p>{/if}
+            {/snippet}
+            {@render step(a.tone, 'ASVs', asvBody)}
           {/if}
-          {#if outcome && 'rows' in outcome}
-            <div class="mt-3 -mx-4 border-y border-gray-200">
-              <Grid columns={OUTCOME_COLS} rows={outcome.rows} pageSize={25} searchPlaceholder="Filter samples…" />
-            </div>
-            {#if outcome.rows.some((r) => r.outcome === 'ASVs' && r.asvs == null)}
-              <p class="mt-2 text-xs text-gray-500">—: sequenced in another run too, so its ASVs can’t be told apart here.</p>
-            {/if}
+          {#if outcome}
+            {#snippet resultsBody()}
+              {#if 'error' in outcome!}
+                <p>Can’t read the per-sample results ({outcome.error}). See the study’s page.</p>
+              {:else if outcome}
+                <p>
+                  {plural(outcome.withAsvs, 'sample')} with ASVs<span class="text-gray-500"
+                    >{outcome.noAsvs ? ` · ${outcome.noAsvs} too few reads` : ''}{outcome.noReads ? ` · ${outcome.noReads} no reads` : ''}</span
+                  >
+                </p>
+                <TextLink class="text-xs" onclick={() => (showResults = !showResults)}>{showResults ? 'Hide' : 'Show'} each sample</TextLink>
+              {/if}
+            {/snippet}
+            {@render step('error' in outcome ? 'warn' : 'ok', 'Results', resultsBody)}
           {/if}
-        </section>
-      {/if}
-
-      <section class="space-y-3">
-        {@render heading('Sheet')}
-        <!-- Once a file is picked, its name and Replace… stand where the drop zone was. -->
-        {#if fileName}
-          <!-- One line: the file, what it holds, and what can be done with it. -->
-          <div class="flex flex-wrap items-baseline gap-x-3 gap-y-1">
-            <span class="font-medium text-gray-900">{fileName}</span>
-            {#if !read}
-              {#if busy === READING}<span class="text-gray-500">Reading…</span>{/if}
-            {:else}
-            <span class="text-gray-500"
-              >{read.samples.length} samples{read.projects.length ? ` · ${read.projects.map((p) => p.name).join(', ')}` : ''}</span
-            >
-            <span
-              class="text-xs text-gray-400"
-              title={base?.renamed && Object.keys(base.renamed).length
-                ? `Read as ${base.layout}: ${Object.entries(base.renamed)
-                    .map(([from, to]) => `${from} as ${to}`)
-                    .join(', ')}`
-                : undefined}>{read.layout ?? read.sheet_type ?? read.kind}{base?.renamed && Object.keys(base.renamed).length ? '*' : ''}</span
-            >
-            {/if}
-            <TextLink class="text-sm" onclick={() => replacer?.click()}>Replace…</TextLink>
-            {#if read}<TextLink class="text-sm" onclick={download}>Download</TextLink>{/if}
-            <input
-              bind:this={replacer}
-              type="file"
-              accept=".txt,.tsv,.csv,.db,.sqlite"
-              class="hidden"
-              onchange={(e) => {
-                const el = e.currentTarget as HTMLInputElement;
-                const f = el.files?.[0];
-                el.value = '';
-                if (f) onfile(f);
-              }}
-            />
+        </ol>
+        {#if outcome && 'rows' in outcome && showResults}
+          <div class="mt-1 -mx-4 border-y border-gray-200">
+            <Grid columns={OUTCOME_COLS} rows={outcome.rows} pageSize={25} searchPlaceholder="Filter samples…" />
           </div>
-        {:else}
-          <DropZone accept=".txt,.tsv,.csv,.db,.sqlite" {fileName} hint="Drop a pre-prep sheet, or a preflight file" {onfile} />
-        {/if}
-        {#if busy && busy !== READING && !progress}<Spinner label={busy} />{/if}
-        {#if sheetErr}<Alert tone="error">{sheetErr}</Alert>{/if}
-        {#if read}
-          {#if typeof protocols === 'string'}<Alert tone="error">The prep protocols can’t be read: {protocols}</Alert>
-          {:else if protocols && protocolIdx == null}<Alert tone="error">The {protocol} prep protocol isn’t set up (ask a Qiita admin).</Alert>{/if}
-          {#if tubesTwice.length}
-            <Alert tone="warn">
-              {tubesTwice.length === 1 ? 'A tube is' : `${tubesTwice.length} tubes are`} on the sheet under two sample names:
-              {tubesTwice
-                .slice(0, 4)
-                .map(([tube, ...names]) => `${tube} (${names.join(', ')})`)
-                .join('; ')}{tubesTwice.length > 4 ? '…' : ''}. Check the TubeCode column; if it’s a typo, fix the sheet and drop it again.
-            </Alert>
-          {/if}
-          {#if barcodes && badBarcodes}
-            <Alert tone="error">
-              Demultiplexing can’t tell these samples apart. Fix the barcodes and drop the sheet again:
-              <ul class="mt-1 list-disc pl-5 text-xs">
-                {#each barcodes.shared as [b, names] (b)}<li>{names.join(', ')} share barcode {b}</li>{/each}
-                {#each barcodes.bad as [name, b] (name)}<li>{name}: {b ? `barcode ${b} isn’t A/C/G/T` : 'no barcode'}</li>{/each}
-              </ul>
-            </Alert>
+          {#if outcome.rows.some((r) => r.outcome === 'ASVs' && r.asvs == null)}
+            <p class="mt-2 text-xs text-gray-500">—: sequenced in another run too, so its ASVs can’t be told apart here.</p>
           {/if}
         {/if}
-      </section>
+        {#if (readsStep?.tone === 'busy' || asvStep?.tone === 'busy')}
+          <p class="mt-2 text-xs text-gray-500">You can close this; the load keeps going. <TextLink href="/tickets">Jobs</TextLink> lists it.</p>
+        {/if}
+      {/if}
+    {/if}
+  {:else if read || fileName}
+    <ol class="divide-y divide-gray-100 text-sm">
+      <!-- Sheet: what was dropped, and anything in it to fix before going on. -->
+      {#snippet sheetBody()}
+        <p class="flex flex-wrap items-baseline gap-x-3">
+          <span class="min-w-0 truncate text-gray-900">{fileName}</span>
+          <TextLink class="text-xs" onclick={() => replacer?.click()}>Replace</TextLink>
+          {#if read}<TextLink class="text-xs" tone="muted" onclick={download}>Download</TextLink>{/if}
+        </p>
+        {#if reading}<p class="text-xs text-gray-500">Reading…</p>
+        {:else if read}
+          <p class="text-xs text-gray-500">
+            {plural(read.samples.length, 'sample')} · {base?.converted ? (read.layout ?? read.sheet_type) : 'preflight file'}{base?.renamed && Object.keys(base.renamed).length
+              ? ` · read ${Object.entries(base.renamed)
+                  .map(([from, to]) => `${from} as ${to}`)
+                  .join(', ')}`
+              : ''}
+          </p>
+        {/if}
+        {#if sheetErr}{@render fix(sheetErr, replaceButton)}{/if}
+        {#if protocolErr}{@render fix(protocolErr)}{/if}
+        {#if barcodes && badBarcodes}
+          <div class="text-red-700">
+            <p>Demultiplexing can’t tell these apart:</p>
+            <ul class="list-disc pl-5 text-xs">
+              {#each barcodes.shared as [b, names] (b)}<li>{names.join(', ')} share barcode {b}</li>{/each}
+              {#each barcodes.bad as [name, b] (name)}<li>{name}: {b ? `barcode ${b} isn’t A/C/G/T` : 'no barcode'}</li>{/each}
+            </ul>
+          </div>
+          {@render replaceButton()}
+        {/if}
+        {#if tubesTwice.length}
+          <div class="text-amber-800">
+            <p>Same tube under two names. If it’s a typo, fix the sheet and drop it again.</p>
+            <ul class="list-disc pl-5 text-xs">
+              {#each tubesTwice.slice(0, 4) as [tube, ...names] (tube)}<li>{names.join(' and ')}: tube {tube}</li>{/each}
+              {#if tubesTwice.length > 4}<li>and {tubesTwice.length - 4} more</li>{/if}
+            </ul>
+          </div>
+        {/if}
+      {/snippet}
+      {@render step(sheetTone, 'Sheet', sheetBody)}
 
       {#if read}
-        {#if base?.projects.some((p) => !p.export_entity_id)}
-          <section class="space-y-2">
-            {@render heading('Study')}
-            {#each base.projects.filter((p) => !p.export_entity_id) as p (p.project_idx)}
-              <div class="flex flex-wrap items-center gap-2">
-                <span class="w-40 truncate text-gray-700" title={p.name}>{p.name}</span>
-                <Select class="w-96 max-w-full" bind:value={studyFor[p.project_idx]} onchange={() => (prep = { state: 'idle' })} disabled={!!busy || prep.state === 'busy' || prep.state === 'ok'} aria-label="Study for {p.name}">
-                  <option value={undefined}>Pick the study…</option>
-                  {#each studies as s (s.study_idx)}<option value={s.study_idx}>{s.export_entity_id} · {s.title}</option>{/each}
-                </Select>
+        <!-- Study: only when the sheet doesn't name it. Checking the samples writes to
+             Qiita (it makes the blanks' biosamples), so it waits for a click. -->
+        {#if !reading && base?.projects.some((p) => !p.export_entity_id) && (unpicked.length || prep.state === 'idle')}
+          {#snippet studyBody()}
+            {@const several = base!.projects.length > 1}
+            <div class="grid items-center gap-x-3 gap-y-1.5 {several ? 'grid-cols-[auto_1fr]' : 'grid-cols-1'}">
+            {#each base!.projects.filter((p) => !p.export_entity_id) as p (p.project_idx)}
+              {@const picked = studies.find((s) => s.study_idx === studyFor[p.project_idx])}
+              <!-- One line a project: what the sheet calls it, then its study, found or to pick. -->
+              {#if several}<span class="text-gray-900">{p.name} <span class="text-xs text-gray-500">· {plural(projectCount[p.project_idx] ?? 0, 'sample')}</span></span>{/if}
+              <div class="flex min-w-0 flex-wrap items-center gap-x-2 gap-y-1">
+                {#if found[p.project_idx] && picked}
+                  <span class="text-gray-900">{picked.export_entity_id}</span><span class="min-w-0 truncate text-xs text-gray-500">{picked.title}</span>
+                  {#if prep.state !== 'busy' && prep.state !== 'ok'}<TextLink class="text-xs" tone="muted" onclick={() => (found[p.project_idx] = false)}>Change</TextLink>{/if}
+                {:else}
+                  <Select
+                    class="{several ? 'w-64' : 'w-80'} max-w-full"
+                    bind:value={studyFor[p.project_idx]}
+                    onchange={() => (prep = { state: 'idle' })}
+                    disabled={reading || prep.state === 'busy' || prep.state === 'ok'}
+                    aria-label="Study for {p.name}"
+                  >
+                    <option value={undefined}>{several ? 'Pick its study…' : `Pick the study for ${p.name}…`}</option>
+                    {#each studies as s (s.study_idx)}<option value={s.study_idx}>{s.export_entity_id} · {s.title}</option>{/each}
+                  </Select>
+                {/if}
               </div>
+              {#if studyFor[p.project_idx] == null && p.external_project_id}
+                <p class="col-span-full text-xs text-gray-500">
+                  No study you can see has id {p.external_project_id}.
+                  <TextLink class="text-xs" href="/studies" external>Create it</TextLink> or ask its owner to share it, then
+                  <TextLink class="text-xs" onclick={lookAgain}>look again</TextLink>.
+                </p>
+              {/if}
             {/each}
-            {#if unpicked.length && !busy}
-              <p class="text-xs text-gray-500">The sheet doesn’t name its Qiita study. Pick it.</p>
+            </div>
+            {#if !unpicked.length && prep.state === 'idle'}
+              <Button size="xs" variant="primary" onclick={prepare}>Check the samples</Button>
             {/if}
-          </section>
+          {/snippet}
+          {@render step('todo', 'Study', studyBody)}
         {/if}
 
-        <section class="space-y-3">
-          {@render heading('Run')}
-          <div class="flex flex-wrap items-center gap-2">
-            <TextInput mono class="w-96 max-w-full text-xs" placeholder="Run ID, e.g. 20260925_SL00377_0008_ASC2267726-SC3" aria-label="Run ID" bind:value={runId} invalid={run.state === 'error'} />
-            {#if read.kind === 'pacbio'}<TextInput class="w-40 max-w-full" placeholder="Instrument model" aria-label="Instrument model" bind:value={model} />{/if}
-            <!-- The lookup's answer beside the ID it answers; nothing while it looks. -->
-            {#if run.state === 'ok'}
-              <span class="text-sm text-gray-700">
-                ✓ Found{run.value.instrument_model ? `: ${run.value.instrument_model}` : ''}{run.value.run == null ? '' : ' · already registered in Qiita'}
-              </span>
-            {/if}
-          </div>
-          {#if run.state === 'error'}<Alert tone="error">{run.message}</Alert>{/if}
-        </section>
-
-        <section class="space-y-2">
-          {@render heading('Samples')}
-          {#if unpicked.length}
-            <p class="text-gray-500">Pick the study first.</p>
-          {:else if prep.state === 'idle'}
-            <div class="flex flex-wrap items-center gap-2">
-              <Button onclick={prepare} disabled={!!busy}>Prepare samples</Button>
-              <span class="text-xs text-gray-500">Links the controls and makes the blanks’ biosamples.</span>
-            </div>
-          {:else if prep.state === 'busy' || (prep.state === 'ok' && roster.state === 'busy')}<Spinner label="Checking the samples…" />
+        <!-- Samples: presubmit's answer, then each sample's biosample. -->
+        {#snippet samplesBody()}
+          {#if unpicked.length || prep.state === 'idle'}
+            <p class="text-gray-400">After the study is picked</p>
+          {:else if samplesTone === 'busy'}
+            <p>Checking {plural(read!.samples.length, 'sample')}…</p>
           {:else if prep.state === 'error'}
-            {#if prep.retry}
-              <Alert tone="error">{prep.message}
-                {#snippet actions()}<Button size="xs" onclick={prepare}>Try again</Button>{/snippet}
-              </Alert>
-            {:else}<Alert tone="error">{prep.message}</Alert>{/if}
+            {#snippet retry()}{#if prep.state === 'error' && prep.retry}<Button size="xs" onclick={prepare}>Try again</Button>{:else if prep.state === 'error' && prep.refile}{@render replaceButton()}{/if}{/snippet}
+            {@render fix(prep.message, retry)}
           {:else if prep.state === 'refused'}
-            <Alert tone="error">{plural(prep.problems.length, 'problem')}; nothing was changed. Fix the sheet and drop it again.</Alert>
-            <div class="-mx-4 border-y border-gray-200">
-              <Grid columns={PROBLEM_COLS} rows={prep.problems} pageSize={25} compact search={prep.problems.length > 10} count={false} columnMenu={false} />
-            </div>
+            {@const ps = prep.problems}
+            {@render fix(`${plural(ps.length, 'problem')} on the sheet. Nothing was changed; fix them and drop it again.`, replaceButton)}
+            <ul class="space-y-0.5 text-xs">
+              {#each showProblems ? ps : ps.slice(0, 4) as x, i (i)}<li><span class="font-mono text-gray-900">{x.name}</span>: {x.message}</li>{/each}
+            </ul>
+            {#if ps.length > 4}<TextLink class="text-xs" onclick={() => (showProblems = !showProblems)}>{showProblems ? 'Fewer' : `All ${ps.length}`}</TextLink>{/if}
           {:else if prep.state === 'ok'}
-            {#if read.problem}
-              <Alert tone="error">The samples can’t be checked: {read.problem}</Alert>
-            {:else if roster.state === 'ok'}
-              <p>
-                ✓ {plural(roster.value.length, 'sample')} in {byStudy.map((s) => (byStudy.length > 1 ? `${s.label} (${s.n})` : s.label)).join(', ')}{prep.created.length
-                  ? ` · biosamples made for ${prep.created.slice(0, 4).join(', ')}${prep.created.length > 4 ? ` and ${prep.created.length - 4} more` : ''}`
-                  : ''}{prep.named ? ` · ${prep.named} found by name` : ''}
-              </p>
+            {#if read!.problem}
+              {@render fix(`The samples can’t be checked: ${read!.problem}`)}
             {:else if roster.state === 'refused'}
               {@const ps = roster.failure.problems}
-              <Alert tone="error">
-                {ps.length} of {read.samples.length} samples aren’t in Qiita. Ask the study’s owner to add them, or remove those rows from the sheet:
-                <ul class="mt-1 list-disc pl-5 text-xs">
-                  {#each ps.slice(0, 8) as x (x.item_id)}<li>{nameOf.get(x.item_id)}: {x.message}</li>{/each}
-                  {#if ps.length > 8}<li>and {ps.length - 8} more</li>{/if}
+              {@render fix(`${ps.length} of ${read!.samples.length} samples aren’t in Qiita. Ask the study’s owner to add them, or remove those rows.`, replaceButton)}
+              <ul class="space-y-0.5 text-xs">
+                {#each showProblems ? ps : ps.slice(0, 4) as x (x.item_id)}<li><span class="font-mono text-gray-900">{nameOf.get(x.item_id)}</span>: {x.message}</li>{/each}
+              </ul>
+              {#if ps.length > 4}<TextLink class="text-xs" onclick={() => (showProblems = !showProblems)}>{showProblems ? 'Fewer' : `All ${ps.length}`}</TextLink>{/if}
+            {:else if roster.state === 'error'}
+              {@render fix(roster.message)}
+            {:else if roster.state === 'ok' && severalStudies && perStudy}
+              <!-- One line a study, then the plate's blanks and where they went. -->
+              <ul class="space-y-0.5">
+                {#each perStudy.studies as g (g.qs)}
+                  <li>
+                    <span class="text-gray-900">{g.qs}</span> · {plural(g.n, 'sample')}
+                    {#if g.onRun}<span class="text-amber-800"> — {g.onRun === g.n ? 'already on this run' : `${g.onRun} already on this run`}</span>
+                    {:else}<Icon name="check" class="inline size-3.5 text-green-600" label="ok" />{/if}
+                  </li>
+                {/each}
+                {#each perStudy.blanks as b (b.qs)}
+                  <li class="text-gray-500">{plural(b.n, 'blank')} · in {b.qs}{b.also.length ? `, linked to ${b.also.join(', ')}` : ''}</li>
+                {/each}
+              </ul>
+              {#if prep.created.length || prep.named || prep.warnings.length}
+                <TextLink class="text-xs" onclick={() => (showDetails = !showDetails)}>{prep.warnings.length ? plural(prep.warnings.length, 'note') : 'Details'}</TextLink>
+              {/if}
+              {#if showDetails}
+                <ul class="space-y-0.5 text-xs">
+                  {#if prep.created.length}<li>New biosamples for {plural(prep.created.length, 'blank')}: {prep.created.slice(0, 3).join(', ')}{prep.created.length > 3 ? '…' : ''}</li>{/if}
+                  {#if prep.named}<li>{prep.named} found by sample name</li>{/if}
+                  {#if perStudy.blanks.some((b) => b.also.length)}<li>Blanks go to the study of the plate’s first row and are linked to the plate’s other studies.</li>{/if}
+                  {#each prep.warnings as w, i (i)}<li class="text-amber-800"><span class="font-mono">{w.name}</span>: {w.message}</li>{/each}
                 </ul>
-              </Alert>
-            {:else if roster.state === 'error'}<Alert tone="error">{roster.message}</Alert>{/if}
-            {#if prep.warnings.length}
-              <Alert tone="warn">
-                <ul class="list-disc pl-5 text-xs">
-                  {#each prep.warnings.slice(0, 8) as w, i (i)}<li>{w.name}: {w.message}</li>{/each}
-                  {#if prep.warnings.length > 8}<li>and {prep.warnings.length - 8} more</li>{/if}
+              {/if}
+            {:else if roster.state === 'ok'}
+              <p class="flex flex-wrap items-baseline gap-x-3">
+                <span class="text-gray-900">{plural(roster.value.length, 'sample')} in {byStudy.map((s) => (byStudy.length > 1 ? `${s.label} (${s.n})` : s.label)).join(', ')}</span>
+                {#if prep.created.length || prep.named || prep.warnings.length}
+                  <TextLink class="text-xs" onclick={() => (showDetails = !showDetails)}
+                    >{prep.warnings.length ? plural(prep.warnings.length, 'note') : 'Details'}</TextLink
+                  >
+                {/if}
+              </p>
+              {#if showDetails}
+                <ul class="space-y-0.5 text-xs">
+                  {#if prep.created.length}<li>New biosamples for {plural(prep.created.length, 'blank')}: {prep.created.slice(0, 3).join(', ')}{prep.created.length > 3 ? '…' : ''}</li>{/if}
+                  {#if prep.named}<li>{prep.named} found by sample name</li>{/if}
+                  {#each prep.warnings as w, i (i)}<li class="text-amber-800"><span class="font-mono">{w.name}</span>: {w.message}</li>{/each}
                 </ul>
-              </Alert>
-            {/if}
-          {/if}
-
-          {#if pool.state === 'busy'}<Spinner label="Checking what the run already holds…" />
-          {:else if pool.state === 'error'}<Alert tone="error">{pool.message}</Alert>
-          {:else if pool.state === 'ok'}
-            {@const v = pool.value.verdict}
-            {@const runIdx = run.state === 'ok' ? run.value.run : null}
-            {#if v.kind === 'overlap'}
-              <Alert tone="error">
-                This run already holds {v.pools.reduce((a, p) => a + p.biosamples, 0)} of these samples, loaded from
-                {#each v.pools as p, i (p.pool.sequenced_pool_idx)}{i ? ', ' : ''}<TextLink href="/sequencing/pool/{runIdx ?? ''}/{p.pool.sequenced_pool_idx}"
-                    >{poolLabel(p.pool)}</TextLink
-                  >{/each}. To load this sheet instead, ask a Qiita admin to remove {v.pools.length === 1 ? 'that load' : 'those loads'} first.
-              </Alert>
-            {:else if v.kind === 'same'}
-              {@const href = follow(runIdx, v.pool.sequenced_pool_idx, roster.state === 'ok' ? roster.value[0].primary_study_idx : undefined)}
-              {@const e = earlier}
-              {#if e?.all}
-                <Alert tone="success">Already loaded from {poolLabel(v.pool)}. <TextLink {href}>Results</TextLink></Alert>
-              {:else if e?.running}
-                <Alert tone="info">Loading now: {e.done} of {e.of} done. <TextLink {href}>Follow it</TextLink></Alert>
-              {:else if e?.failed}
-                <Alert tone="warn">The last load failed for {e.failed} of {e.of} samples. Load tries again. <TextLink {href}>Why</TextLink></Alert>
-              {:else if e?.done}
-                <p class="text-gray-700">{e.done} of {e.of} already loaded; Load loads the rest.</p>
-              {:else if v.pool.items.size < read.samples.length}
-                <Alert tone="info">An earlier load stopped after {plural(v.pool.items.size, 'sample')}. Load finishes it.</Alert>
               {/if}
             {/if}
-            {#if toLoad && v.kind !== 'overlap' && loader}
-              <p class="text-gray-700">
-                Load will {toRegister ? `register ${plural(toRegister, 'sample')}, then ` : ''}{LOAD_WORDS[read.kind]}{asvs ? (asvRef ? ', then denoise them into ASVs' : ` (no ${ASVS.reference} reference loaded, so no ASVs)`) : ''}.
-              </p>
-            {/if}
-            {#if bams && (bams.missing.length || bams.ambiguous.length)}
-              <Alert tone="error">
-                {bams.missing.length ? `No BAM in the run folder for ${bams.missing.slice(0, 4).join(', ')}${bams.missing.length > 4 ? '…' : ''}. ` : ''}{bams.ambiguous.length
-                  ? `Barcode shared, so the reads can’t be told apart: ${bams.ambiguous.slice(0, 4).join(', ')}.`
-                  : ''}
-              </Alert>
-            {/if}
           {/if}
+        {/snippet}
+        {@render step(samplesTone, 'Samples', samplesBody)}
 
-          {#if busy && progress}<Spinner label={progress} />{/if}
-          {#if err}<Alert tone="error">{err}</Alert>{/if}
-          {#if !ready && !checking && blockers.length && !earlier?.all}
-            <p class="text-xs text-gray-500">To load: {blockers.join(', ')}.</p>
+        <!-- Run: its folder, and what Qiita already holds of it. -->
+        {#snippet runBody()}
+          <div class="flex flex-wrap items-center gap-x-3 gap-y-1">
+            <TextInput mono class="w-80 max-w-full text-xs" placeholder="Run folder name" aria-label="Run ID" bind:value={runId} invalid={run.state === 'error'} />
+            {#if read!.kind === 'pacbio'}<TextInput class="w-40 max-w-full" placeholder="Instrument model" aria-label="Instrument model" bind:value={model} />{/if}
+            {#if run.state === 'busy'}<span class="text-xs text-gray-500">Looking for it…</span>
+            {:else if run.state === 'ok'}<span class="text-xs text-gray-500">{run.value.instrument_model ?? 'Found'}{run.value.run == null ? '' : ' · in Qiita'}</span>{/if}
+          </div>
+          {#if !runId.trim()}<p class="text-xs text-gray-500">The sheet doesn’t name it. Enter the run folder’s name.</p>{/if}
+          {#if run.state === 'error' && me !== 'unreachable'}{@render fix(run.message)}{/if}
+          {#if pool.state === 'error'}{@render fix(pool.message)}{/if}
+          {#if verdict?.kind === 'overlap'}
+            {@const whole = severalStudies ? (perStudy?.studies.filter((g) => g.onRun) ?? []) : []}
+            <p class="text-red-700">
+              {whole.length ? whole.map((g) => (g.onRun === g.n ? `All ${g.n} ${g.qs} samples` : `${g.onRun} of ${g.n} ${g.qs} samples`)).join(' and ') : `${v_overlap(verdict)} of these samples`}
+              {v_overlap(verdict) === 1 ? 'is' : 'are'} already on this run, from
+              {#each verdict.pools as p, i (p.pool.sequenced_pool_idx)}{i ? ', ' : ''}<TextLink href="/sequencing/pool/{run.state === 'ok' ? run.value.run : ''}/{p.pool.sequenced_pool_idx}"
+                  >{poolLabel(p.pool)}</TextLink
+                >{/each}.
+              {#if whole.length && whole.length < (perStudy?.studies.length ?? 0)}Take {whole.length === 1 ? 'those rows' : 'their rows'} off the sheet and drop it again to load the rest, or ask a Qiita admin to remove that load.
+              {:else}Ask a Qiita admin to remove that load first.{/if}
+            </p>
+            {#if whole.length && whole.length < (perStudy?.studies.length ?? 0)}{@render replaceButton()}{/if}
+          {:else if verdict?.kind === 'same' && verdict.pool.items.size < read!.samples.length && !earlier?.done && !earlier?.running && !earlier?.failed}
+            <p>An earlier load stopped after {plural(verdict.pool.items.size, 'sample')}. Load finishes it.</p>
+          {:else if verdict?.kind === 'same' && earlier}
+            {@const e = earlier}
+            {#if e.all}<p class="text-gray-900">Already loaded.</p>
+            {:else if e.running}<p class="text-gray-900">Loading now: {e.done} of {e.of}.</p>
+            {:else if e.failed && toLoad}<p class="text-amber-800">The last load didn’t finish. Load runs it again. <TextLink href={followHref}>What happened</TextLink></p>
+            {:else if e.failed}<p class="text-amber-800">{e.failed} of {e.of} didn’t load last time. Ask a Qiita admin.</p>
+            {:else if e.done}<p>{e.done} of {e.of} already loaded; Load does the rest.</p>{/if}
           {/if}
-        </section>
+          {#if bams && (bams.missing.length || bams.ambiguous.length)}
+            {@render fix(
+              `${bams.missing.length ? `No BAM for ${bams.missing.slice(0, 4).join(', ')}${bams.missing.length > 4 ? '…' : ''}. ` : ''}${bams.ambiguous.length ? `Shared barcode: ${bams.ambiguous.slice(0, 4).join(', ')}.` : ''}`
+            )}
+          {/if}
+        {/snippet}
+        {@render step(runTone, 'Run', runBody)}
+
+        <!-- Load: what it will do once everything above checks out, or why the last one stopped. -->
+        {#if ready || err}
+          {#snippet loadBody()}
+            {#if err?.lost}
+              {#snippet check()}<Button size="xs" onclick={() => (err = null)}>See if it started</Button>{/snippet}
+              <div class="flex flex-wrap items-center gap-x-3 gap-y-1">
+                <p class="text-amber-800">The connection dropped while starting the load, so it may have started.</p>
+                {@render check()}
+              </div>
+            {:else if err}
+              {@render fix(err.message)}
+            {/if}
+            {#if ready && read}
+              <p>
+                Will {toRegister ? `register ${plural(toRegister, 'sample')}, ` : ''}{LOAD_WORDS[read.kind]}{asvs && asvRef ? ', then make ASVs' : ''}.
+              </p>
+              {#if asvs && !asvRef}<p class="text-xs text-amber-800">No {ASVS.reference} reference is loaded, so no ASVs.</p>{/if}
+            {/if}
+          {/snippet}
+          {@render step(err ? (err.lost ? 'warn' : 'error') : 'todo', 'Load', loadBody)}
+        {/if}
       {/if}
-    </div>
+    </ol>
   {/if}
+
   {#snippet footer()}
+    {#if view === 'form' && read}
+      <!-- The one thing standing between the tech and Load. -->
+      <p class="mr-auto self-center text-xs text-gray-500">
+        {#if me === 'unreachable'}<!-- the notice above says why -->
+        {:else if checking}Checking…
+        {:else if !ready && !seeInstead && blockers.length}Next: {blockers[0]}{/if}
+      </p>
+    {/if}
     <Button onclick={() => stay() || (open = false)}>Close</Button>
-    {#if read}
-      <Button variant="primary" disabled={!ready} onclick={load}>
-        {loadedFrom === read.blob ? 'Loaded' : earlier?.all ? 'Already loaded' : toLoad && pool.state === 'ok' && pool.value.verdict.kind !== 'overlap' ? `Load ${plural(toRegister || toLoad, 'sample')}` : 'Load'}
-      </Button>
+    {#if view === 'form' && read}
+      {#if seeInstead}
+        <Button variant="primary" href={followHref}>{seeInstead}</Button>
+      {:else}
+        <Button variant="primary" disabled={!ready} onclick={load}>
+          {loadedFrom === read.blob ? 'Loaded' : ready ? `Load ${plural(toRegister || toLoad, 'sample')}` : 'Load'}
+        </Button>
+      {/if}
     {/if}
   {/snippet}
 </Modal>

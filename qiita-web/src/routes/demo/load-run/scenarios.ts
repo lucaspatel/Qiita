@@ -1,5 +1,4 @@
 // The Load-a-run demo's scenarios: where each starts and how the mocked server behaves.
-// The demo page, its redesign page and the compare page all run these.
 import type { Knobs } from "./server.svelte";
 import type { SheetVariant } from "./data";
 
