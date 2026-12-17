@@ -104,7 +104,97 @@ export type SheetVariant =
   | "badBarcodes"
   | "meta"
   | "preflight"
-  | "controlTube";
+  | "controlTube"
+  | MultiVariant;
+
+/** A sheet whose plate holds several projects. Each project's samples sit together in
+ *  plate order; `study` is the study its biosamples are really in (null: not on Qiita).
+ *  The converter takes a project's Qiita id from the last `_` token of its name, and
+ *  gives the plate's blanks to the project of the plate's first row, linking them to
+ *  the plate's other projects too. */
+export type MultiVariant =
+  | "multi2"
+  | "multi3"
+  | "multiBlanks"
+  | "multiMixed"
+  | "multiSame"
+  | "multiUnmatched";
+type MultiProject = { name: string; tag: string; n: number; study: string | null };
+const ROB = (n: number): MultiProject => ({
+  name: PROJECT,
+  tag: "16596.RC",
+  n,
+  study: "QS8588",
+});
+const BAY = (name = "MissionBay_16801"): MultiProject => ({
+  name,
+  tag: "16801.MB",
+  n: 9,
+  study: "QS8601",
+});
+export const MULTI: Record<MultiVariant, MultiProject[]> = {
+  multi2: [ROB(25), BAY()],
+  multi3: [
+    ROB(20),
+    BAY(),
+    { name: "HomeGut_17020", tag: "17020.HG", n: 5, study: null },
+  ],
+  // The plate's first row is a Mission Bay sample, so its blanks go to that study.
+  multiBlanks: [BAY(), ROB(25)],
+  multiMixed: [ROB(25), BAY("MissionBay_QS8601")],
+  // One study under two project names: by legacy id, and by its QS id.
+  multiSame: [ROB(25), { ...ROB(9), name: "RobOct2026Class_QS8588", tag: "16596.RC2" }],
+  // A project name with no id after its last `_`: the whole name is read as the id.
+  multiUnmatched: [ROB(25), BAY("MissionBay")],
+};
+export const isMulti = (v: string): v is MultiVariant => v in MULTI;
+/** The Qiita id the converter reads from a project name. */
+export const projectId = (name: string) => name.split("_").pop()!;
+/** Each real sample's project (1-based, as the sheet numbers them); a blank's is the
+ *  plate's, the first project's. */
+function projectOf(v: SheetVariant, s: Sample): number {
+  if (!isMulti(v) || s.blank) return 1;
+  let i = s.i;
+  for (const [k, p] of MULTI[v].entries()) {
+    if (i < p.n) return k + 1;
+    i -= p.n;
+  }
+  return 1;
+}
+function nameIn(v: SheetVariant, s: Sample): string {
+  if (!isMulti(v) || s.blank) return s.name;
+  const k = projectOf(v, s);
+  const before = MULTI[v].slice(0, k - 1).reduce((a, p) => a + p.n, 0);
+  return `${MULTI[v][k - 1].tag}.${String(s.i - before + 1).padStart(2, "0")}`;
+}
+/** Each project's study, as the browser wrote it in: `1=QS8588;2=QS8601`. */
+export type Picks = Record<number, string | null>;
+export const encodePicks = (p: Picks) =>
+  Object.entries(p)
+    .map(([k, s]) => `${k}=${s ?? ""}`)
+    .join(";");
+export const decodePicks = (t: string): Picks =>
+  Object.fromEntries(
+    t
+      .split(";")
+      .filter(Boolean)
+      .map((x) => x.split("="))
+      .map(([k, s]) => [Number(k), s || null]),
+  );
+/** Each project's real study, as a sheet that names them would. */
+export const truePicks = (v: SheetVariant): Picks =>
+  isMulti(v)
+    ? Object.fromEntries(MULTI[v].map((p, k) => [k + 1, p.study]))
+    : { 1: STUDY.export_entity_id };
+/** The projects a sheet holds, numbered as the sheet numbers them. */
+export const sheetProjects = (v: SheetVariant) =>
+  isMulti(v) ? MULTI[v].map((p) => p.name) : [PROJECT];
+/** The real samples of each project, by its number. */
+export const projectSamples = (v: SheetVariant, k: number) =>
+  SAMPLES.filter((s) => !s.blank && projectOf(v, s) === k).map((s) => ({
+    ...s,
+    name: nameIn(v, s),
+  }));
 export const FILE_NAMES: Record<SheetVariant, string> = {
   v1: "RobOct2026Class_16596_prep.txt",
   v2: "RobOct2026Class_16596_prep_384.txt",
@@ -113,6 +203,12 @@ export const FILE_NAMES: Record<SheetVariant, string> = {
   meta: "RobOct2026Class_16596_meta.txt",
   preflight: "RobOct2026Class_16596.preflight.db",
   controlTube: "RobOct2026Class_16596_prep_tubes.txt",
+  multi2: "Plate_RobOct_MissionBay_prep.txt",
+  multi3: "Plate_RobOct_MissionBay_HomeGut_prep.txt",
+  multiBlanks: "Plate_MissionBay_RobOct_prep.txt",
+  multiMixed: "Plate_RobOct_MissionBay_QS_prep.txt",
+  multiSame: "Plate_RobOct_twice_prep.txt",
+  multiUnmatched: "Plate_RobOct_MissionBay_noid_prep.txt",
 };
 /** The pool file name the modal derives from a converted sheet's. */
 export const poolFile = (v: SheetVariant) =>
@@ -127,17 +223,19 @@ const enc = new TextEncoder();
 /** A blob that says what it is, so a later read of it (presubmit's answer) knows. */
 export const blob = (...parts: string[]) => enc.encode(parts.join("|"));
 
-/** The sheet as the browser reads it: before presubmit (`stage: 'read'`), with its study
- *  written in (`'studies'`), or as presubmit returned it (`'presubmitted'`). */
+/** The sheet as the browser reads it: before presubmit (`stage: 'read'`), with its
+ *  studies written in (`'studies'`), or as presubmit returned it (`'presubmitted'`). */
 export function sheetRead(
   v: SheetVariant,
   stage: "read" | "studies" | "presubmitted",
-  opts: { runId: string | null; study: string; nonce: string },
+  opts: { runId: string | null; studies: Picks; nonce: string },
 ): PreflightRead {
-  const samples = sheetSamples(v);
+  const samples = sheetSamples(v).map((s) => ({ ...s, name: nameIn(v, s) }));
   const meta = v === "meta";
   const pre = v === "preflight";
-  const study = stage === "read" && !pre ? null : opts.study;
+  const named = stage !== "read" || pre;
+  const studyOf = (k: number) => (named ? (opts.studies[k] ?? null) : null);
+  const names = sheetProjects(v);
   const after = stage === "presubmitted";
   const bc = (s: Sample) =>
     v === "badBarcodes" && s.i === 5
@@ -146,7 +244,7 @@ export function sheetRead(
         ? "NNNNACGTACGT"
         : s.barcode;
   return {
-    blob: blob(stage, v, opts.study, opts.nonce),
+    blob: blob(stage, v, encodePicks(opts.studies), opts.nonce),
     converted: !pre,
     kind: meta ? "illumina" : "amplicon",
     sheet_type: meta ? "metagenomic" : "amplicon",
@@ -169,15 +267,13 @@ export function sheetRead(
       platform: "Illumina",
       assay: "Amplicon",
     },
-    projects: [
-      {
-        project_idx: 1,
-        name: PROJECT,
-        external_project_id: LEGACY_ID,
-        bioproject_accession: null,
-        export_entity_id: study,
-      },
-    ],
+    projects: names.map((name, k) => ({
+      project_idx: k + 1,
+      name,
+      external_project_id: isMulti(v) ? projectId(name) : LEGACY_ID,
+      bioproject_accession: null,
+      export_entity_id: studyOf(k + 1),
+    })),
     inputs: samples.map((s) => ({
       locator: `plate RobOct2026Class_P1 well ${s.well}`,
       input_sample_idx: s.i + 1,
@@ -193,13 +289,16 @@ export function sheetRead(
       matrix_tube_id:
         v === "controlTube" && s.i === REAL + 6 ? SAMPLES[2].tube : s.tube,
       sample_type: s.blank ? "control blank" : "sample",
-      project_idx: 1,
+      project_idx: projectOf(v, s),
       export_entity_id: after ? s.qb : null,
       refs: after
         ? {
             biosample: { export_entity_id: s.qb },
-            primary_project: { export_entity_id: opts.study },
-            secondary_projects: [],
+            primary_project: { export_entity_id: studyOf(projectOf(v, s)) },
+            // A blank is linked to every other project on its plate too.
+            secondary_projects: s.blank
+              ? names.slice(1).map((_, k) => ({ export_entity_id: studyOf(k + 2) }))
+              : [],
           }
         : null,
       barcode: meta ? null : bc(s),
@@ -218,17 +317,20 @@ export function sheetText(v: SheetVariant, nonce: string): string {
     "TubeCode",
     "experiment_design_description",
     "run_prefix",
+    "project_name",
   ];
   if (v === "v2") head[3] = "well_id_384";
+  const names = sheetProjects(v);
   const rows = sheetSamples(v).map((s) =>
     [
-      s.name,
+      nameIn(v, s),
       s.barcode,
       "GTGYCAGCMGCCGCGGTAA",
       s.well,
       s.tube ?? "",
       "BIOM200 class",
       RUN_ID,
+      names[projectOf(v, s) - 1],
     ].join("\t"),
   );
   return [`#demo sheet=${v} nonce=${nonce}`, head.join("\t"), ...rows].join(

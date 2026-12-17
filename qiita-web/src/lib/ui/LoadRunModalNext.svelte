@@ -116,6 +116,7 @@
     sheetErr = '';
     err = null;
     studyFor = {};
+    found = {};
     prep = idle;
     roster = idle;
     rosterFor = null;
@@ -130,7 +131,12 @@
       if (read.projects.some((p) => !p.export_entity_id)) await suggestStudies();
     } catch (e) {
       const head = new TextDecoder().decode(data.subarray(0, 4096)).split('\n')[0];
-      sheetErr = sheetErrorText(e instanceof Error ? e.message : String(e), head.includes('\t'));
+      const m = e instanceof Error ? e.message : String(e);
+      // A prep sheet's project and its Qiita id are one cell, project_name.
+      sheetErr =
+        /QiitaID cell is empty/.test(m) && head.split('\t').includes('project_name')
+          ? 'A row has no project_name. Fill it in and drop the sheet again.'
+          : sheetErrorText(m, head.includes('\t'));
     } finally {
       reading = false;
     }
@@ -153,6 +159,8 @@
   let studies = $state.raw<Readable[]>([]);
   /** Each project's study, by project_idx. */
   let studyFor = $state<Record<number, number | undefined>>({});
+  /** The projects whose study the sheet's id found, shown as found until changed. */
+  let found = $state<Record<number, boolean>>({});
 
   async function suggestStudies() {
     if (!studies.length) {
@@ -175,8 +183,27 @@
         if (id) byRecord.set(id, later[k].study_idx);
       });
     }
-    for (const p of open) studyFor[p.project_idx] = named(p.external_project_id!) ?? byRecord.get(p.external_project_id!);
+    for (const p of open) {
+      studyFor[p.project_idx] = named(p.external_project_id!) ?? byRecord.get(p.external_project_id!);
+      found[p.project_idx] = studyFor[p.project_idx] != null;
+    }
   }
+  /** Read the studies again (one was just made, or shared), keeping the picks made. */
+  async function lookAgain() {
+    const kept = { ...studyFor };
+    studies = [];
+    await suggestStudies();
+    for (const [k, v] of Object.entries(kept)) studyFor[Number(k)] ??= v;
+  }
+  /** Each project's samples on the sheet, blanks aside (they go with the plate). */
+  const projectCount = $derived.by(() => {
+    const b = base;
+    if (!b) return {};
+    const ctl = new Set(b.inputs.filter((i) => i.is_control).map((i) => i.input_sample_idx));
+    const n: Record<number, number> = {};
+    for (const s of b.samples) if (!ctl.has(s.input_sample_idx)) n[s.project_idx] = (n[s.project_idx] ?? 0) + 1;
+    return n;
+  });
 
   // --- presubmit: the sheet, with its studies written in, as Qiita readies it ---
   type Named = { name: string; message: string };
@@ -184,7 +211,7 @@
     | { state: 'idle' | 'busy' }
     | { state: 'ok'; created: string[]; named: number; warnings: Named[] }
     | { state: 'refused'; problems: Named[] }
-    | { state: 'error'; message: string; retry: boolean };
+    | { state: 'error'; message: string; retry: boolean; refile?: boolean };
   let prep = $state.raw<Prep>({ state: 'idle' });
 
   /** Write each picked study into the sheet (the browser's `convert-legacy`), presubmit
@@ -216,8 +243,23 @@
       read = back;
       prep = { state: 'ok', ...presubmitted(sent.inputs, back.inputs), warnings: presubmitItems(res.data.warnings, sent.inputs, sent.projects) };
     } catch (e) {
+      const m = e instanceof Error ? e.message : String(e);
+      // A pre-flight holds each study on one project: two project names for one study.
+      const twice = /UNIQUE constraint failed: project\.study_export_entity_id/.test(m)
+        ? picks.map(([, qs]) => qs).find((qs, i, all) => all.indexOf(qs) !== i)
+        : undefined;
       // Before presubmit answered, nothing was written; after, its answer is kept above.
-      prep = { state: 'error', message: `The sheet can’t be prepared: ${e instanceof Error ? e.message : String(e)}`, retry: true };
+      prep = twice
+        ? {
+            state: 'error',
+            message: `${picks
+              .filter(([, qs]) => qs === twice)
+              .map(([k]) => b.projects.find((p) => p.project_idx === k)?.name)
+              .join(' and ')} are both ${twice}. Give them one project_name and drop the sheet again.`,
+            retry: false,
+            refile: true
+          }
+        : { state: 'error', message: `The sheet can’t be prepared: ${m}`, retry: true };
     }
   }
 
@@ -272,6 +314,37 @@
       else roster = { state: 'error', message: `The samples can’t be checked (${res.detail}). Try again, or ask a Qiita admin.` };
     });
   });
+  /** The samples by the study presubmit linked them to: each study's own samples, how
+   *  many of them the run already holds, and the blanks with the studies they're in. */
+  const perStudy = $derived.by(() => {
+    if (roster.state !== 'ok' || !read) return null;
+    const r = read;
+    const ctl = new Set(r.inputs.filter((i) => i.is_control).map((i) => i.input_sample_idx));
+    const bio = new Map(roster.value.map((x) => [x.item_id, x.biosample_idx]));
+    const onRun = new Set(verdict?.kind === 'overlap' ? verdict.pools.flatMap((p) => [...p.pool.items.values()]) : []);
+    const label = (s: (typeof r.samples)[number]) =>
+      s.refs?.primary_project.export_entity_id ?? r.projects.find((x) => x.project_idx === s.project_idx)?.export_entity_id ?? '?';
+    // eslint-disable-next-line svelte/prefer-svelte-reactivity -- local to the derived
+    const studies = new Map<string, { n: number; onRun: number }>();
+    // eslint-disable-next-line svelte/prefer-svelte-reactivity -- local to the derived
+    const blanks = new Map<string, { n: number; also: string[] }>();
+    for (const s of r.samples) {
+      const at = label(s);
+      if (ctl.has(s.input_sample_idx)) {
+        const also = (s.refs?.secondary_projects ?? []).map((p) => p.export_entity_id ?? '?');
+        const b = blanks.get(at) ?? { n: 0, also };
+        b.n++;
+        blanks.set(at, b);
+        continue;
+      }
+      const g = studies.get(at) ?? { n: 0, onRun: 0 };
+      g.n++;
+      if (onRun.has(bio.get(s.item_id) ?? -1)) g.onRun++;
+      studies.set(at, g);
+    }
+    return { studies: [...studies].map(([qs, g]) => ({ qs, ...g })), blanks: [...blanks].map(([qs, b]) => ({ qs, ...b })) };
+  });
+  const severalStudies = $derived(!!perStudy && (perStudy.studies.length > 1 || perStudy.blanks.some((b) => b.also.length)));
   /** Each project's samples, named by the study the sheet (as presubmit returned it) names. */
   const byStudy = $derived.by(() => {
     if (roster.state !== 'ok' || !read) return [];
@@ -420,7 +493,7 @@
   const blockers = $derived.by(() => {
     const out: string[] = [];
     if (!read) return out;
-    if (unpicked.length) out.push('pick the study');
+    if (unpicked.length) out.push((base?.projects.length ?? 0) > 1 ? `pick the study for ${unpicked[0].name}` : 'pick the study');
     else if (prep.state === 'refused' || prep.state === 'error') out.push('fix the samples');
     else if (prep.state !== 'ok') out.push('check the samples');
     if (!read.samples.length) out.push('the sheet has no samples');
@@ -1028,20 +1101,38 @@
              Qiita (it makes the blanks' biosamples), so it waits for a click. -->
         {#if !reading && base?.projects.some((p) => !p.export_entity_id) && (unpicked.length || prep.state === 'idle')}
           {#snippet studyBody()}
+            {@const several = base!.projects.length > 1}
+            <div class="grid items-center gap-x-3 gap-y-1.5 {several ? 'grid-cols-[auto_1fr]' : 'grid-cols-1'}">
             {#each base!.projects.filter((p) => !p.export_entity_id) as p (p.project_idx)}
-              <div class="flex flex-wrap items-center gap-2">
-                <Select
-                  class="w-80 max-w-full"
-                  bind:value={studyFor[p.project_idx]}
-                  onchange={() => (prep = { state: 'idle' })}
-                  disabled={reading || prep.state === 'busy' || prep.state === 'ok'}
-                  aria-label="Study for {p.name}"
-                >
-                  <option value={undefined}>Pick the study for {p.name}…</option>
-                  {#each studies as s (s.study_idx)}<option value={s.study_idx}>{s.export_entity_id} · {s.title}</option>{/each}
-                </Select>
+              {@const picked = studies.find((s) => s.study_idx === studyFor[p.project_idx])}
+              <!-- One line a project: what the sheet calls it, then its study, found or to pick. -->
+              {#if several}<span class="text-gray-900">{p.name} <span class="text-xs text-gray-500">· {plural(projectCount[p.project_idx] ?? 0, 'sample')}</span></span>{/if}
+              <div class="flex min-w-0 flex-wrap items-center gap-x-2 gap-y-1">
+                {#if found[p.project_idx] && picked}
+                  <span class="text-gray-900">{picked.export_entity_id}</span><span class="min-w-0 truncate text-xs text-gray-500">{picked.title}</span>
+                  {#if prep.state !== 'busy' && prep.state !== 'ok'}<TextLink class="text-xs" tone="muted" onclick={() => (found[p.project_idx] = false)}>Change</TextLink>{/if}
+                {:else}
+                  <Select
+                    class="{several ? 'w-64' : 'w-80'} max-w-full"
+                    bind:value={studyFor[p.project_idx]}
+                    onchange={() => (prep = { state: 'idle' })}
+                    disabled={reading || prep.state === 'busy' || prep.state === 'ok'}
+                    aria-label="Study for {p.name}"
+                  >
+                    <option value={undefined}>{several ? 'Pick its study…' : `Pick the study for ${p.name}…`}</option>
+                    {#each studies as s (s.study_idx)}<option value={s.study_idx}>{s.export_entity_id} · {s.title}</option>{/each}
+                  </Select>
+                {/if}
               </div>
+              {#if studyFor[p.project_idx] == null && p.external_project_id}
+                <p class="col-span-full text-xs text-gray-500">
+                  No study you can see has id {p.external_project_id}.
+                  <TextLink class="text-xs" href="/studies" external>Create it</TextLink> or ask its owner to share it, then
+                  <TextLink class="text-xs" onclick={lookAgain}>look again</TextLink>.
+                </p>
+              {/if}
             {/each}
+            </div>
             {#if !unpicked.length && prep.state === 'idle'}
               <Button size="xs" variant="primary" onclick={prepare}>Check the samples</Button>
             {/if}
@@ -1056,7 +1147,7 @@
           {:else if samplesTone === 'busy'}
             <p>Checking {plural(read!.samples.length, 'sample')}…</p>
           {:else if prep.state === 'error'}
-            {#snippet retry()}{#if prep.state === 'error' && prep.retry}<Button size="xs" onclick={prepare}>Try again</Button>{/if}{/snippet}
+            {#snippet retry()}{#if prep.state === 'error' && prep.retry}<Button size="xs" onclick={prepare}>Try again</Button>{:else if prep.state === 'error' && prep.refile}{@render replaceButton()}{/if}{/snippet}
             {@render fix(prep.message, retry)}
           {:else if prep.state === 'refused'}
             {@const ps = prep.problems}
@@ -1077,6 +1168,31 @@
               {#if ps.length > 4}<TextLink class="text-xs" onclick={() => (showProblems = !showProblems)}>{showProblems ? 'Fewer' : `All ${ps.length}`}</TextLink>{/if}
             {:else if roster.state === 'error'}
               {@render fix(roster.message)}
+            {:else if roster.state === 'ok' && severalStudies && perStudy}
+              <!-- One line a study, then the plate's blanks and where they went. -->
+              <ul class="space-y-0.5">
+                {#each perStudy.studies as g (g.qs)}
+                  <li>
+                    <span class="text-gray-900">{g.qs}</span> · {plural(g.n, 'sample')}
+                    {#if g.onRun}<span class="text-amber-800"> — {g.onRun === g.n ? 'already on this run' : `${g.onRun} already on this run`}</span>
+                    {:else}<Icon name="check" class="inline size-3.5 text-green-600" label="ok" />{/if}
+                  </li>
+                {/each}
+                {#each perStudy.blanks as b (b.qs)}
+                  <li class="text-gray-500">{plural(b.n, 'blank')} · in {b.qs}{b.also.length ? `, linked to ${b.also.join(', ')}` : ''}</li>
+                {/each}
+              </ul>
+              {#if prep.created.length || prep.named || prep.warnings.length}
+                <TextLink class="text-xs" onclick={() => (showDetails = !showDetails)}>{prep.warnings.length ? plural(prep.warnings.length, 'note') : 'Details'}</TextLink>
+              {/if}
+              {#if showDetails}
+                <ul class="space-y-0.5 text-xs">
+                  {#if prep.created.length}<li>New biosamples for {plural(prep.created.length, 'blank')}: {prep.created.slice(0, 3).join(', ')}{prep.created.length > 3 ? '…' : ''}</li>{/if}
+                  {#if prep.named}<li>{prep.named} found by sample name</li>{/if}
+                  {#if perStudy.blanks.some((b) => b.also.length)}<li>Blanks go to the study of the plate’s first row and are linked to the plate’s other studies.</li>{/if}
+                  {#each prep.warnings as w, i (i)}<li class="text-amber-800"><span class="font-mono">{w.name}</span>: {w.message}</li>{/each}
+                </ul>
+              {/if}
             {:else if roster.state === 'ok'}
               <p class="flex flex-wrap items-baseline gap-x-3">
                 <span class="text-gray-900">{plural(roster.value.length, 'sample')} in {byStudy.map((s) => (byStudy.length > 1 ? `${s.label} (${s.n})` : s.label)).join(', ')}</span>
@@ -1110,12 +1226,17 @@
           {#if run.state === 'error' && me !== 'unreachable'}{@render fix(run.message)}{/if}
           {#if pool.state === 'error'}{@render fix(pool.message)}{/if}
           {#if verdict?.kind === 'overlap'}
+            {@const whole = severalStudies ? (perStudy?.studies.filter((g) => g.onRun) ?? []) : []}
             <p class="text-red-700">
-              {v_overlap(verdict)} of these samples are already on this run, from
+              {whole.length ? whole.map((g) => (g.onRun === g.n ? `All ${g.n} ${g.qs} samples` : `${g.onRun} of ${g.n} ${g.qs} samples`)).join(' and ') : `${v_overlap(verdict)} of these samples`}
+              {v_overlap(verdict) === 1 ? 'is' : 'are'} already on this run, from
               {#each verdict.pools as p, i (p.pool.sequenced_pool_idx)}{i ? ', ' : ''}<TextLink href="/sequencing/pool/{run.state === 'ok' ? run.value.run : ''}/{p.pool.sequenced_pool_idx}"
                   >{poolLabel(p.pool)}</TextLink
-                >{/each}. Ask a Qiita admin to remove that load first.
+                >{/each}.
+              {#if whole.length && whole.length < (perStudy?.studies.length ?? 0)}Take {whole.length === 1 ? 'those rows' : 'their rows'} off the sheet and drop it again to load the rest, or ask a Qiita admin to remove that load.
+              {:else}Ask a Qiita admin to remove that load first.{/if}
             </p>
+            {#if whole.length && whole.length < (perStudy?.studies.length ?? 0)}{@render replaceButton()}{/if}
           {:else if verdict?.kind === 'same' && verdict.pool.items.size < read!.samples.length && !earlier?.done && !earlier?.running && !earlier?.failed}
             <p>An earlier load stopped after {plural(verdict.pool.items.size, 'sample')}. Load finishes it.</p>
           {:else if verdict?.kind === 'same' && earlier}

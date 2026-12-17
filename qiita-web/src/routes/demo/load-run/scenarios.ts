@@ -313,6 +313,55 @@ export const GROUPS: [string, Scenario[]][] = [
     ],
   ],
   [
+    "Several studies",
+    [
+      { id: "ms-two", label: "Two studies", start: { drop: "multi2" } },
+      {
+        id: "ms-three",
+        label: "Three, one not on Qiita",
+        start: { drop: "multi3" },
+      },
+      {
+        id: "ms-access",
+        label: "No access to one",
+        knobs: { access: "notOne" },
+        start: { drop: "multi2" },
+      },
+      {
+        id: "ms-blanks",
+        label: "Blanks shared on the plate",
+        start: { drop: "multiBlanks" },
+      },
+      {
+        id: "ms-loaded",
+        label: "One study already on the run",
+        knobs: { run: "studyLoaded" },
+        start: { drop: "multi2" },
+      },
+      {
+        id: "ms-noproject",
+        label: "Row with no project_name",
+        knobs: { sheet: "noProject" },
+        start: { drop: "user" },
+      },
+      {
+        id: "ms-unmatched",
+        label: "project_name matches no study",
+        start: { drop: "multiUnmatched" },
+      },
+      {
+        id: "ms-mixed",
+        label: "Legacy id + QS id",
+        start: { drop: "multiMixed" },
+      },
+      {
+        id: "ms-same",
+        label: "One study under two names",
+        start: { drop: "multiSame" },
+      },
+    ],
+  ],
+  [
     "Network",
     [
       {

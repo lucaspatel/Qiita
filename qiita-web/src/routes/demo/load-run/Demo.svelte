@@ -6,7 +6,7 @@
   import { goto } from '$app/navigation';
   import { page } from '$app/state';
   import { DEFAULT_KNOBS, install, knobs, loadingSince, log, reset, uninstall, type Knobs } from './server.svelte';
-  import { POOL_IDX, RUN_IDX, STUDY, sheetText, FILE_NAMES, type SheetVariant } from './data';
+  import { MULTI, POOL_IDX, RUN_IDX, STUDY, sheetText, FILE_NAMES, type MultiVariant, type SheetVariant } from './data';
   import { ALL, GROUPS } from './scenarios';
 
   let { Modal, path, title }: { Modal: Component<{ open?: boolean }, object, 'open'>; path: string; title: string } = $props();
@@ -15,23 +15,25 @@
   const KNOB_CHOICES: { [K in keyof Knobs]: Knobs[K][] } = {
     latency: ['fast', 'normal', 'slow'],
     network: ['up', 'down'],
-    sheet: ['v1', 'v2', 'repool', 'badBarcodes', 'meta', 'preflight', 'controlTube', 'refused', 'unrecognized', 'reading'],
+    sheet: ['v1', 'v2', 'repool', 'badBarcodes', 'meta', 'preflight', 'controlTube', ...(Object.keys(MULTI) as MultiVariant[]), 'refused', 'unrecognized', 'reading', 'noProject'],
     runIdOnSheet: ['yes', 'no', 'suffix'],
     studyNamed: [true, false],
     presubmit: ['ok', 'warnings', 'refused', 'noSampleName', 'busyThenOk', 'error500', 'timeout'],
-    run: ['new', 'otherPool', 'loaded', 'loading', 'failed', 'partial'],
+    run: ['new', 'otherPool', 'loaded', 'loading', 'failed', 'partial', 'studyLoaded'],
     load: ['ok', 'failAt40', 'conflict409', 'timeout', 'netDrop'],
     progress: ['advance', 'someFailed', 'jobFailed', 'cancelled', 'oldServer'],
     asv: ['completed', 'running', 'failed', 'didntStart', 'none'],
     whoami: ['ok', 'down'],
     inspect: ['ok', 'hang'],
-    reference: ['active', 'none']
+    reference: ['active', 'none'],
+    access: ['all', 'notOne']
   };
   const KNOB_HINT: Partial<Record<keyof Knobs, string>> = {
     sheet: 'a file you drop',
     run: 'what the run holds at start',
     progress: 'how a load goes',
-    asv: 'the ASV follow-on'
+    asv: 'the ASV follow-on',
+    access: 'notOne: no wet-lab role, one study not shared'
   };
 
   // The frame reads its scenario, and any knobs that override it, from its URL once.

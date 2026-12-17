@@ -20,9 +20,14 @@ import {
   RUN_IDX,
   SAMPLES,
   STUDY,
+  decodePicks,
+  isMulti,
   poolFile,
+  projectSamples,
+  sheetProjects,
   sheetRead,
   tableColumns,
+  truePicks,
   type SheetVariant,
 } from "./data";
 
@@ -31,7 +36,7 @@ import {
 export type Knobs = {
   latency: "fast" | "normal" | "slow";
   network: "up" | "down";
-  sheet: SheetVariant | "refused" | "unrecognized" | "reading";
+  sheet: SheetVariant | "refused" | "unrecognized" | "reading" | "noProject";
   runIdOnSheet: "yes" | "no" | "suffix";
   studyNamed: boolean;
   presubmit:
@@ -42,7 +47,15 @@ export type Knobs = {
     | "busyThenOk"
     | "error500"
     | "timeout";
-  run: "new" | "otherPool" | "loaded" | "loading" | "failed" | "partial";
+  /** `studyLoaded`: another pool on the run holds the RobOct class's 25 samples. */
+  run:
+    | "new"
+    | "otherPool"
+    | "loaded"
+    | "loading"
+    | "failed"
+    | "partial"
+    | "studyLoaded";
   load: "ok" | "failAt40" | "conflict409" | "timeout" | "netDrop";
   progress: "advance" | "someFailed" | "jobFailed" | "cancelled" | "oldServer";
   asv: "completed" | "running" | "failed" | "didntStart" | "none";
@@ -51,6 +64,8 @@ export type Knobs = {
   inspect: "ok" | "hang";
   /** The greengenes2 reference the ASV step needs. */
   reference: "active" | "none";
+  /** `notOne`: the caller is no wet-lab admin, and Mission Bay isn't shared with them. */
+  access: "all" | "notOne";
 };
 
 export const DEFAULT_KNOBS: Knobs = {
@@ -67,6 +82,7 @@ export const DEFAULT_KNOBS: Knobs = {
   whoami: "ok",
   inspect: "ok",
   reference: "active",
+  access: "all",
 };
 
 export const knobs = $state<Knobs>({ ...DEFAULT_KNOBS });
@@ -150,6 +166,23 @@ export function reset(since = 0) {
             sequenced_sample_idx: 89_001 + j,
           },
         ]),
+      ),
+      load: {
+        at: Date.now() - 86_400_000,
+        progress: "advance",
+        asv: "completed",
+      },
+    });
+  if (k.run === "studyLoaded")
+    world.pools.push({
+      idx: OTHER_POOL_IDX,
+      filename: "RobOct2026Class_16596_prep.preflight.db",
+      created_at: "2026-10-16T17:02:11Z",
+      meta: false,
+      // The class's 25 samples, loaded from their own sheet.
+      // eslint-disable-next-line svelte/prefer-svelte-reactivity -- server state, never rendered
+      items: new Map(
+        projectSamples("multi2", 1).map((s, j) => [String(j + 1), item(s.i)]),
       ),
       load: {
         at: Date.now() - 86_400_000,
@@ -442,6 +475,13 @@ const poolOf = (run: number, pool: number) =>
     ? world.pools.find((p) => p.idx === pool)
     : undefined;
 const STUDIES = [STUDY, ...OTHER_STUDIES];
+/** The studies the caller can see: all, for a wet-lab admin. */
+const visible = () =>
+  knobs.access === "notOne"
+    ? STUDIES.filter((s) => s.export_entity_id !== "QS8601")
+    : STUDIES;
+const idxOf = (qs: string | null | undefined) =>
+  STUDIES.find((s) => s.export_entity_id === qs)?.study_idx;
 const study = (s: (typeof STUDIES)[number]) => ({
   ...s,
   alias: null,
@@ -454,6 +494,12 @@ const study = (s: (typeof STUDIES)[number]) => ({
   updated_at: "2026-10-14T21:00:00Z",
 });
 const dec = new TextDecoder();
+type Ref = { export_entity_id?: string | null };
+type RosterRow = {
+  item_id: string;
+  primary_project?: Ref;
+  secondary_projects?: Ref[];
+};
 
 const mocks = {
   whoami: route("GET /auth/whoami", "tiny", () =>
@@ -464,7 +510,7 @@ const mocks = {
       kind: "human",
       principal_idx: 14,
       email: "wetlab@example.org",
-      system_role: "wet_lab_admin",
+      system_role: knobs.access === "notOne" ? "user" : "wet_lab_admin",
       scopes: ["biosample:write", "study:read", "study:write"],
       profile_complete: true,
     }),
@@ -490,22 +536,22 @@ const mocks = {
     ]),
   ),
   studies: route("GET /study", "light", () =>
-    ok({ studies: STUDIES.map(study), next_after_study_idx: null }),
+    ok({ studies: visible().map(study), next_after_study_idx: null }),
   ),
   studyRecord: route(
     (i: number) => `GET /study/${i}`,
     "light",
     (i: number) => {
-      const s = STUDIES.find((x) => x.study_idx === i);
-      if (!s) return no(404, "study not found");
+      const s = visible().find((x) => x.study_idx === i);
+      if (!s) return no(404, `study ${i} not found`);
       const old =
         s === STUDY
           ? knobs.studyNamed
             ? LEGACY_ID
             : null
-          : s.export_entity_id === "QS8412"
-            ? "15112"
-            : null;
+          : ({ QS8412: "15112", QS8601: "16801" } as Record<string, string>)[
+              s.export_entity_id
+            ] ?? null;
       return ok({
         ...study(s),
         extra_metadata: old ? { old_qiita_study_id: old } : {},
@@ -517,10 +563,14 @@ const mocks = {
     "heavy",
     (b64: string) => {
       world.presubmits++;
-      const [, v, qs, nonce] = dec
+      const [, v, picked, nonce] = dec
         .decode(Uint8Array.from(atob(b64), (c) => c.charCodeAt(0)))
         .split("|");
+      const picks = decodePicks(picked);
+      const qs = picks[1] ?? "";
       const k = knobs.presubmit;
+      if (knobs.access === "notOne")
+        return no(403, "requires system_role at least 'wet_lab_admin'");
       if (k === "timeout") return TIMEOUT(120);
       if (k === "error500") return no(500, "Internal Server Error");
       if (k === "busyThenOk" && world.presubmits === 1)
@@ -540,8 +590,25 @@ const mocks = {
           s,
           `no biosample in the study with export_entity_id '${qs}' has sample_name '${s.name}'`,
         );
-      const problems =
-        qs !== STUDY.export_entity_id
+      // A sheet of several projects: each project's samples are looked for in the
+      // study written in for it.
+      const multiProblems = isMulti(v)
+        ? sheetProjects(v as SheetVariant).flatMap((_, j) => {
+            const want = truePicks(v as SheetVariant)[j + 1];
+            const got = picks[j + 1];
+            return got === want
+              ? []
+              : projectSamples(v as SheetVariant, j + 1).map((s) =>
+                  problem(
+                    s,
+                    `no biosample in the study with export_entity_id '${got}' has sample_name '${s.name}'`,
+                  ),
+                );
+          })
+        : null;
+      const problems = multiProblems
+        ? multiProblems
+        : qs !== STUDY.export_entity_id
           ? reals.map(notFound)
           : k === "refused"
             ? [
@@ -582,7 +649,9 @@ const mocks = {
             ]
           : [];
       return ok({
-        presubmitted_preflight: btoa(["presubmitted", v, qs, nonce].join("|")),
+        presubmitted_preflight: btoa(
+          ["presubmitted", v, picked, nonce].join("|"),
+        ),
         warnings,
       });
     },
@@ -590,13 +659,16 @@ const mocks = {
   resolveRoster: route(
     "POST /biosample/resolve-roster",
     "light",
-    (rows: { item_id: string }[]) =>
+    (rows: RosterRow[]) =>
       ok({
         rows: rows.map((x) => ({
           item_id: x.item_id,
           biosample_idx: SAMPLES[Number(x.item_id) - 1].biosample_idx,
-          primary_study_idx: STUDY.study_idx,
-          secondary_study_idxs: [],
+          primary_study_idx:
+            idxOf(x.primary_project?.export_entity_id) ?? STUDY.study_idx,
+          secondary_study_idxs: (x.secondary_projects ?? []).flatMap(
+            (p) => idxOf(p.export_entity_id) ?? [],
+          ),
         })),
       }),
   ),
@@ -909,11 +981,18 @@ async function preflight(req: {
   const parts = text.split("|");
   if (req.op === "studies") {
     await sleep(delay("light"));
-    const [, v, , nonce] = parts;
+    const [, v, picked, nonce] = parts;
+    const picks = { ...decodePicks(picked), ...Object.fromEntries(req.projects ?? []) };
     say("studies");
+    // The pre-flight holds each study on one project only.
+    const ids = Object.values(picks).filter(Boolean);
+    if (new Set(ids).size < ids.length)
+      throw new Error(
+        "Traceback (most recent call last):\n  …\nsqlite3.IntegrityError: UNIQUE constraint failed: project.study_export_entity_id",
+      );
     return sheetRead(v as SheetVariant, "studies", {
       runId: runIdFor(),
-      study: req.projects?.[0]?.[1] ?? STUDY.export_entity_id,
+      studies: picks,
       nonce,
     });
   }
@@ -923,7 +1002,7 @@ async function preflight(req: {
     say("read (presubmitted)");
     return sheetRead(parts[1] as SheetVariant, "presubmitted", {
       runId: runIdFor(),
-      study: parts[2],
+      studies: decodePicks(parts[2]),
       nonce: parts[3],
     });
   }
@@ -940,13 +1019,17 @@ async function preflight(req: {
     throw new Error(
       "Traceback (most recent call last):\n  …\nValueError: missing required column(s): barcode, primer (closest: amplicon v1)",
     );
+  if (kind === "noProject")
+    throw new Error(
+      "ValueError: Validation errors:\n  [Bioinformatics] QiitaID cell is empty; every project requires a non-empty value",
+    );
   if (kind === "unrecognized")
     throw new Error(
       "ValueError: No registered pre-prep format matches this header",
     );
   return sheetRead(kind, "read", {
     runId: runIdFor(),
-    study: STUDY.export_entity_id,
+    studies: truePicks(kind),
     nonce,
   });
 }
