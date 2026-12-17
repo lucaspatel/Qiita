@@ -822,9 +822,22 @@
         {@render heading('Sheet')}
         <!-- Once a sheet is read, its name and Replace… stand where the drop zone was. -->
         {#if read}
-          <div class="flex flex-wrap items-baseline gap-x-3">
+          <!-- One line: the file, what it holds, and what can be done with it. -->
+          <div class="flex flex-wrap items-baseline gap-x-3 gap-y-1">
             <span class="font-medium text-gray-900">{fileName}</span>
+            <span class="text-gray-500"
+              >{read.samples.length} samples{read.projects.length ? ` · ${read.projects.map((p) => p.name).join(', ')}` : ''}</span
+            >
+            <span
+              class="text-xs text-gray-400"
+              title={base?.renamed && Object.keys(base.renamed).length
+                ? `Read as ${base.layout}: ${Object.entries(base.renamed)
+                    .map(([from, to]) => `${from} as ${to}`)
+                    .join(', ')}`
+                : undefined}>{read.layout ?? read.sheet_type ?? read.kind}{base?.renamed && Object.keys(base.renamed).length ? '*' : ''}</span
+            >
             <TextLink class="text-sm" onclick={() => replacer?.click()}>Replace…</TextLink>
+            <TextLink class="text-sm" onclick={download}>Download</TextLink>
             <input
               bind:this={replacer}
               type="file"
@@ -844,19 +857,6 @@
         {#if busy && !progress}<Spinner label={busy} />{/if}
         {#if sheetErr}<Alert tone="error">{sheetErr}</Alert>{/if}
         {#if read}
-          <p class="text-gray-700">
-            {read.run.platform} · {read.layout ?? read.sheet_type ?? read.kind} · {read.samples.length} samples{read.projects.length
-              ? ` · ${read.projects.map((p) => p.name).join(', ')}`
-              : ''} · {protocol}
-            <TextLink class="ml-2 text-xs" onclick={download}>{prep.state === 'ok' ? 'Download prepared pre-flight' : 'Download pre-flight'}</TextLink>
-          </p>
-          {#if base?.renamed && Object.keys(base.renamed).length}
-            <p class="text-xs text-gray-500">
-              Read as {base.layout}: {Object.entries(base.renamed)
-                .map(([from, to]) => `${from} as ${to}`)
-                .join(', ')}.
-            </p>
-          {/if}
           {#if typeof protocols === 'string'}<Alert tone="error">The prep protocols can’t be read: {protocols}</Alert>
           {:else if protocols && protocolIdx == null}<Alert tone="error">The {protocol} prep protocol isn’t set up (ask a Qiita admin).</Alert>{/if}
           {#if tubesTwice.length}
@@ -904,9 +904,8 @@
           <div class="flex flex-wrap items-center gap-2">
             <TextInput mono class="w-96 max-w-full text-xs" placeholder="Run ID, e.g. 20260925_SL00377_0008_ASC2267726-SC3" aria-label="Run ID" bind:value={runId} invalid={run.state === 'error'} />
             {#if read.kind === 'pacbio'}<TextInput class="w-40 max-w-full" placeholder="Instrument model" aria-label="Instrument model" bind:value={model} />{/if}
-            <!-- The lookup's answer beside the ID it answers. -->
-            {#if run.state === 'busy'}<Spinner label="Looking for the run folder…" />
-            {:else if run.state === 'ok'}
+            <!-- The lookup's answer beside the ID it answers; nothing while it looks. -->
+            {#if run.state === 'ok'}
               <span class="text-sm text-gray-700">
                 ✓ Found{run.value.instrument_model ? `: ${run.value.instrument_model}` : ''}{run.value.run == null ? '' : ' · already registered in Qiita'}
               </span>
