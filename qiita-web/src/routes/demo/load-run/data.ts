@@ -95,16 +95,30 @@ export const SAMPLES: Sample[] = WELLS.map((well, i) => {
   };
 });
 
-export type SheetVariant = "v1" | "v2" | "repool" | "badBarcodes";
+/** `meta`: a metagenomic sheet; `preflight`: a pre-flight file, which names its study
+ *  and needs no converting; `controlTube`: a blank given a real sample's tube. */
+export type SheetVariant =
+  | "v1"
+  | "v2"
+  | "repool"
+  | "badBarcodes"
+  | "meta"
+  | "preflight"
+  | "controlTube";
 export const FILE_NAMES: Record<SheetVariant, string> = {
   v1: "RobOct2026Class_16596_prep.txt",
   v2: "RobOct2026Class_16596_prep_384.txt",
   repool: "RobOct2026Class_16596_repool.txt",
   badBarcodes: "RobOct2026Class_16596_prep_fixed.txt",
+  meta: "RobOct2026Class_16596_meta.txt",
+  preflight: "RobOct2026Class_16596.preflight.db",
+  controlTube: "RobOct2026Class_16596_prep_tubes.txt",
 };
 /** The pool file name the modal derives from a converted sheet's. */
 export const poolFile = (v: SheetVariant) =>
-  FILE_NAMES[v].replace(/\.[^.]+$/, "") + ".preflight.db";
+  v === "preflight"
+    ? FILE_NAMES[v]
+    : FILE_NAMES[v].replace(/\.[^.]+$/, "") + ".preflight.db";
 
 export const sheetSamples = (v: SheetVariant) =>
   v === "repool" ? SAMPLES.slice(0, 48) : SAMPLES;
@@ -121,7 +135,9 @@ export function sheetRead(
   opts: { runId: string | null; study: string; nonce: string },
 ): PreflightRead {
   const samples = sheetSamples(v);
-  const study = stage === "read" ? null : opts.study;
+  const meta = v === "meta";
+  const pre = v === "preflight";
+  const study = stage === "read" && !pre ? null : opts.study;
   const after = stage === "presubmitted";
   const bc = (s: Sample) =>
     v === "badBarcodes" && s.i === 5
@@ -131,10 +147,16 @@ export function sheetRead(
         : s.barcode;
   return {
     blob: blob(stage, v, opts.study, opts.nonce),
-    converted: true,
-    kind: "amplicon",
-    sheet_type: "amplicon",
-    layout: v === "v2" ? "amplicon v2" : "amplicon v1",
+    converted: !pre,
+    kind: meta ? "illumina" : "amplicon",
+    sheet_type: meta ? "metagenomic" : "amplicon",
+    layout: pre
+      ? null
+      : meta
+        ? "metagenomic v100"
+        : v === "v2"
+          ? "amplicon v2"
+          : "amplicon v1",
     renamed: v === "v2" ? { well_id_384: "well_id" } : {},
     problem: after
       ? null
@@ -168,7 +190,8 @@ export function sheetRead(
       input_sample_idx: s.i + 1,
       sample_name: s.name,
       biosample_accession: null,
-      matrix_tube_id: s.tube,
+      matrix_tube_id:
+        v === "controlTube" && s.i === REAL + 6 ? SAMPLES[2].tube : s.tube,
       sample_type: s.blank ? "control blank" : "sample",
       project_idx: 1,
       export_entity_id: after ? s.qb : null,
@@ -179,7 +202,7 @@ export function sheetRead(
             secondary_projects: [],
           }
         : null,
-      barcode: bc(s),
+      barcode: meta ? null : bc(s),
       barcodes_are_rc: false,
     })),
   };

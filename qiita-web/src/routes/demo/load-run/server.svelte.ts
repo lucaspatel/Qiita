@@ -43,9 +43,14 @@ export type Knobs = {
     | "error500"
     | "timeout";
   run: "new" | "otherPool" | "loaded" | "loading" | "failed" | "partial";
-  load: "ok" | "failAt40" | "conflict409" | "timeout";
+  load: "ok" | "failAt40" | "conflict409" | "timeout" | "netDrop";
   progress: "advance" | "someFailed" | "jobFailed" | "cancelled" | "oldServer";
   asv: "completed" | "running" | "failed" | "didntStart" | "none";
+  whoami: "ok" | "down";
+  /** The run-folder lookup: answers, or never does (still searching). */
+  inspect: "ok" | "hang";
+  /** The greengenes2 reference the ASV step needs. */
+  reference: "active" | "none";
 };
 
 export const DEFAULT_KNOBS: Knobs = {
@@ -59,6 +64,9 @@ export const DEFAULT_KNOBS: Knobs = {
   load: "ok",
   progress: "advance",
   asv: "completed",
+  whoami: "ok",
+  inspect: "ok",
+  reference: "active",
 };
 
 export const knobs = $state<Knobs>({ ...DEFAULT_KNOBS });
@@ -80,6 +88,8 @@ type Pool = {
   filename: string;
   created_at: string;
   items: Map<string, PoolItem>;
+  /** A metagenomic pool: loaded by bcl-convert, with no ASVs after. */
+  meta: boolean;
   /** When its load was submitted, and how that load goes. */
   load: { at: number; progress: Knobs["progress"]; asv: Knobs["asv"] } | null;
 };
@@ -89,6 +99,7 @@ type World = {
   presubmits: number;
   failedOnce: boolean;
   timedOutOnce: boolean;
+  born: number;
 };
 let world: World = fresh();
 
@@ -99,6 +110,7 @@ function fresh(): World {
     presubmits: 0,
     failedOnce: false,
     timedOutOnce: false,
+    born: Date.now(),
   };
 }
 
@@ -126,6 +138,7 @@ export function reset(since = 0) {
       idx: OTHER_POOL_IDX,
       filename: "RobSep2026Class_16410_prep.preflight.db",
       created_at: "2026-10-16T17:02:11Z",
+      meta: false,
       // Another class's samples: no biosample in common.
       // eslint-disable-next-line svelte/prefer-svelte-reactivity -- server state, never rendered
       items: new Map(
@@ -154,6 +167,7 @@ export function reset(since = 0) {
       idx: POOL_IDX,
       filename: poolFile("v1"),
       created_at: "2026-10-16T18:40:03Z",
+      meta: false,
       items: items(k.run === "partial" ? 40 : 96),
       load:
         k.run === "partial"
@@ -175,8 +189,9 @@ export function loadingSince(ms: number) {
     world.pools.push(
       (p = {
         idx: POOL_IDX,
-        filename: poolFile("v1"),
+        filename: poolFile(knobs.sheet === "meta" ? "meta" : "v1"),
         created_at: "2026-10-16T18:40:03Z",
+        meta: knobs.sheet === "meta",
         items: items(96),
         load: null,
       }),
@@ -240,6 +255,8 @@ function route<A extends unknown[]>(
 const ADVANCE_MS = 5_000;
 const DONE_MS = 15_000;
 const ASV_MS = 9_000;
+/** A new load's ticket waits for a slot this long. */
+const PENDING_MS = 2_500;
 
 function completion(p: Pool) {
   const n = p.items.size;
@@ -329,6 +346,7 @@ function asvState(p: Pool): "processing" | "completed" | "failed" | null {
   const L = p.load;
   if (
     !L ||
+    p.meta ||
     L.asv === "none" ||
     L.asv === "didntStart" ||
     ["jobFailed", "cancelled", "oldServer"].includes(L.progress)
@@ -353,24 +371,30 @@ function tickets(p: Pool) {
   const old = L.progress === "oldServer";
   const running = old || e < DONE_MS;
   const state = running
-    ? "processing"
+    ? e < PENDING_MS
+      ? "pending"
+      : "processing"
     : L.progress === "jobFailed"
       ? "failed"
       : L.progress === "cancelled"
         ? "cancelled"
         : "completed";
   const asv = asvState(p);
-  const follow = L.asv !== "none";
+  const follow = L.asv !== "none" && !p.meta;
   const demux = {
     work_ticket_idx: 4101 + p.idx * 10,
-    action_id: "golay-demux",
+    action_id: p.meta ? "bcl-convert" : "golay-demux",
     action_version: "1.0.0",
     originator_principal_idx: 14,
     scope_target: scope,
-    action_context: { bcl_input_dir: RUN_FOLDER, amplicon: true },
+    action_context: { bcl_input_dir: RUN_FOLDER, amplicon: !p.meta },
     state,
     current_step_index: running ? 1 : null,
-    current_step_name: running ? "golay_demux" : null,
+    current_step_name: running
+      ? p.meta
+        ? "bcl_convert"
+        : "golay_demux"
+      : null,
     failure_reason:
       state === "failed"
         ? "container exited 1; stderr tail:\nWARN: 3 tiles have no clusters\nERROR: no reads matched any Golay barcode in Undetermined_S0_L001_R1_001.fastq.gz"
@@ -433,7 +457,10 @@ const dec = new TextDecoder();
 
 const mocks = {
   whoami: route("GET /auth/whoami", "tiny", () =>
-    ok({
+    // Down for the scenario's first seconds (the page shell asks too), so Retry works.
+    knobs.whoami === "down" && Date.now() - world.born < 3_000
+      ? no(502, "Bad Gateway")
+      : ok({
       kind: "human",
       principal_idx: 14,
       email: "wetlab@example.org",
@@ -578,6 +605,7 @@ const mocks = {
     "heavy",
     (b: { run_id?: string | null }) => {
       const id = b.run_id ?? "";
+      if (knobs.inspect === "hang") return new Promise<R>(() => {});
       if (id.includes("/")) return no(422, "run_id must be a bare folder name");
       if (id !== RUN_ID)
         return no(404, `no run folder matches ${id} under any ingest root`);
@@ -704,6 +732,7 @@ const mocks = {
         idx,
         filename,
         created_at: iso(Date.now()),
+        meta: filename === poolFile("meta"),
         items: new Map(),
         load: null,
       };
@@ -768,6 +797,11 @@ const mocks = {
       // The ticket was made; only its answer is lost.
       if (knobs.load === "timeout" && !world.timedOutOnce)
         return ((world.timedOutOnce = true), TIMEOUT(10));
+      if (knobs.load === "netDrop" && !world.timedOutOnce)
+        return (
+          (world.timedOutOnce = true),
+          no(0, "network error: TypeError: Failed to fetch")
+        );
       return ok(
         { work_ticket_idx: 4101 + pool.idx * 10, state: "pending" },
         202,
@@ -796,6 +830,20 @@ const mocks = {
         ),
         missing: [],
       }),
+  ),
+  references: route("GET /reference", "light", () =>
+    ok(
+      knobs.reference === "none"
+        ? []
+        : [
+            {
+              reference_idx: 4,
+              name: "greengenes2",
+              version: "2024.09",
+              status: "active",
+            },
+          ],
+    ),
   ),
   reference: route("GET /reference/4", "tiny", () =>
     ok({ reference_idx: 4, name: "gg2-2024.09", version: "2024.09" }),
