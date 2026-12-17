@@ -102,6 +102,7 @@
   let loadedFrom = $state.raw<Uint8Array | null>(null);
   let err = $state('');
 
+  const READING = 'Reading the sheet…';
   async function onfile(f: File) {
     base = read = null;
     sheetErr = err = '';
@@ -110,7 +111,7 @@
     roster = idle;
     rosterFor = null;
     fileName = f.name;
-    busy = 'Reading the sheet…';
+    busy = READING;
     const data = new Uint8Array(await f.arrayBuffer());
     fileSha = [...new Uint8Array(await crypto.subtle.digest('SHA-256', data))].map((b) => b.toString(16).padStart(2, '0')).join('');
     try {
@@ -224,25 +225,23 @@
   let model = $state('');
   /** The non-retired prep protocols, or why they can't be read. */
   let protocols = $state.raw<PrepProtocol[] | string | undefined>(undefined);
-  /** The ASV reference, once found among the loaded ones; null when it isn't loaded. */
-  let asvRef = $state<number | null | undefined>(undefined);
   $effect(() => {
     if (!auth.isSet) return;
     api.prepProtocols().then((r) => (protocols = r.ok ? (r.data as PrepProtocol[]).filter((p) => !p.retired) : r.detail));
   });
   const protocol = $derived(read ? protocolOf(read.kind, read.sheet_type) : '');
   const protocolIdx = $derived(Array.isArray(protocols) ? protocols.find((p) => p.name === protocol)?.prep_protocol_idx : undefined);
+  /** The ASV step's 16S reference: the newest active one by that name; null when none is loaded,
+   *  and the load then goes without ASVs rather than waiting on them. */
+  let asvRef = $state<number | null | undefined>(undefined);
   $effect(() => {
     if (read?.kind !== 'amplicon' || asvRef !== undefined) return;
     api.references().then((r) => {
-      const hit = r.ok
-        ? (r.data as Reference[]).find(
-            (x) => x.name === ASVS.reference.name && x.version === ASVS.reference.version && x.status === 'active'
-          )
-        : undefined;
-      asvRef = hit?.reference_idx ?? null;
+      const hits = r.ok ? (r.data as Reference[]).filter((x) => x.name === ASVS.reference && x.status === 'active') : [];
+      asvRef = hits.sort((a, b) => b.reference_idx - a.reference_idx)[0]?.reference_idx ?? null;
     });
   });
+  const asvs = $derived(read?.kind === 'amplicon');
 
   type Part<T> = { state: 'idle' | 'busy' } | { state: 'ok'; value: T } | { state: 'error'; message: string };
   const idle = { state: 'idle' } as const;
@@ -406,7 +405,6 @@
   const plural = (n: number, what: string) => `${n} ${what}${n === 1 ? '' : 's'}`;
   /** The projects still without a study. */
   const unpicked = $derived((base?.projects ?? []).filter((p) => !p.export_entity_id && studyFor[p.project_idx] == null));
-  const asvs = $derived(read?.kind === 'amplicon');
   const blockers = $derived.by(() => {
     const out: string[] = [];
     if (!read) return out;
@@ -419,7 +417,6 @@
     if (!runId.trim()) out.push('enter the run ID');
     else if (run.state === 'error') out.push('fix the run ID');
     if (read.kind === 'pacbio' && !model.trim()) out.push('enter the instrument model');
-    if (asvs && asvRef === null) out.push(`the ${ASVS.reference.name} reference isn’t loaded (ask a Qiita admin)`);
     if (bams && (bams.missing.length || bams.ambiguous.length)) out.push('samples without a BAM');
     return out;
   });
@@ -434,9 +431,9 @@
       toLoad > 0 &&
       !blockers.length &&
       protocolIdx != null &&
+      !(asvs && asvRef === undefined) &&
       !(pool.state === 'ok' && pool.value.verdict.kind === 'overlap') &&
       !busy &&
-      !(asvs && asvRef === undefined) &&
       loadedFrom !== read.blob
   );
 
@@ -768,7 +765,9 @@
                 </li>
               {:else}
                 <li class="flex flex-wrap items-center gap-2">
-                  <span class="w-40 text-gray-600 sm:w-48">Reads loaded</span>{c.ingest_completed + c.ingest_no_data} of {c.sample_count}
+                  <span class="w-40 text-gray-600 sm:w-48">Reads loaded</span>
+                  <!-- A server older than the per-sample load counts: the job's state stands in. -->
+                  {#if c.ingest_completed == null}{#if t}<Badge tone={STATE_TONE[t.state]}>{t.state}</Badge>{/if}{:else}{c.ingest_completed + c.ingest_no_data} of {c.sample_count}{/if}
                   {#if c.ingest_in_flight}<Badge tone={STATE_TONE.processing}>running</Badge>
                   {:else if failed}<Badge tone={STATE_TONE.failed}>{failed} failed</Badge>
                   {:else if c.ingest_complete}<Badge tone={STATE_TONE.completed}>done</Badge>{/if}
@@ -820,11 +819,14 @@
 
       <section class="space-y-3">
         {@render heading('Sheet')}
-        <!-- Once a sheet is read, its name and Replace… stand where the drop zone was. -->
-        {#if read}
+        <!-- Once a file is picked, its name and Replace… stand where the drop zone was. -->
+        {#if fileName}
           <!-- One line: the file, what it holds, and what can be done with it. -->
           <div class="flex flex-wrap items-baseline gap-x-3 gap-y-1">
             <span class="font-medium text-gray-900">{fileName}</span>
+            {#if !read}
+              {#if busy === READING}<span class="text-gray-500">Reading…</span>{/if}
+            {:else}
             <span class="text-gray-500"
               >{read.samples.length} samples{read.projects.length ? ` · ${read.projects.map((p) => p.name).join(', ')}` : ''}</span
             >
@@ -836,8 +838,9 @@
                     .join(', ')}`
                 : undefined}>{read.layout ?? read.sheet_type ?? read.kind}{base?.renamed && Object.keys(base.renamed).length ? '*' : ''}</span
             >
+            {/if}
             <TextLink class="text-sm" onclick={() => replacer?.click()}>Replace…</TextLink>
-            <TextLink class="text-sm" onclick={download}>Download</TextLink>
+            {#if read}<TextLink class="text-sm" onclick={download}>Download</TextLink>{/if}
             <input
               bind:this={replacer}
               type="file"
@@ -854,7 +857,7 @@
         {:else}
           <DropZone accept=".txt,.tsv,.csv,.db,.sqlite" {fileName} hint="Drop a pre-prep sheet, or a preflight file" {onfile} />
         {/if}
-        {#if busy && !progress}<Spinner label={busy} />{/if}
+        {#if busy && busy !== READING && !progress}<Spinner label={busy} />{/if}
         {#if sheetErr}<Alert tone="error">{sheetErr}</Alert>{/if}
         {#if read}
           {#if typeof protocols === 'string'}<Alert tone="error">The prep protocols can’t be read: {protocols}</Alert>
@@ -993,7 +996,7 @@
             {/if}
             {#if toLoad && v.kind !== 'overlap' && loader}
               <p class="text-gray-700">
-                Load will {toRegister ? `register ${plural(toRegister, 'sample')}, then ` : ''}{LOAD_WORDS[read.kind]}{asvs ? `, then denoise them into ASVs (${ASVS.reference.name}, trim ${ASVS.trim})` : ''}.
+                Load will {toRegister ? `register ${plural(toRegister, 'sample')}, then ` : ''}{LOAD_WORDS[read.kind]}{asvs ? (asvRef ? ', then denoise them into ASVs' : ` (no ${ASVS.reference} reference loaded, so no ASVs)`) : ''}.
               </p>
             {/if}
             {#if bams && (bams.missing.length || bams.ambiguous.length)}

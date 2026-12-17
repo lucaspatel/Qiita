@@ -63,7 +63,8 @@
     actions,
     notice,
     server = [],
-    fill = false
+    fill = false,
+    autoValidate = true
   }: {
     /** The fields, each checked whether shown or not. */
     columns: Column[];
@@ -98,6 +99,9 @@
     server?: Problem[];
     /** Fill a flex parent's remaining height (the grid scrolls within it) instead of `height`. */
     fill?: boolean;
+    /** Check the rows as they load. Off, nothing is checked until Validate; after that,
+     *  edits and picks keep the findings current. */
+    autoValidate?: boolean;
   } = $props();
 
   const ID = '__sample';
@@ -162,7 +166,7 @@
   } | null>(null);
   function resolve(axis: 'host' | 'sample', r: AxisResolution) {
     resolution = { ...resolution, [axis]: r };
-    runValidate();
+    if (autoValidate || outcome) runValidate();
   }
 
   // Other samples start over: their changes, picks and findings mean nothing here.
@@ -187,7 +191,7 @@
   $effect(() => {
     if (loading || !rows.length || checkedRows === rows) return;
     checkedRows = rows;
-    runValidate();
+    if (autoValidate || outcome) runValidate();
   });
 
   // A change made while a check runs waits for it, then checks again.
@@ -294,7 +298,7 @@
     historyV++;
     changes = history.now;
     pending = new Set([...pending, ...cells]);
-    runValidate();
+    if (autoValidate || outcome) runValidate();
   }
   const change = (next: Changes) => show(history.record(next));
   const undo = () => show(history.undo());

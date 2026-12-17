@@ -184,13 +184,13 @@ export function sharedTubes(samples: { sample_name: string | null; matrix_tube_i
   return [...by].filter(([, n]) => n.size > 1).map(([tube, n]) => [tube, ...n]);
 }
 
-/** What an amplicon load is followed by: Deblur ASVs, with the settings the
- *  lab's 16S runs use (the CLI's `--then-action-id amplicon --then-action-version
- *  1.1.0 --then-context-json`), so loading an amplicon run makes its ASVs. */
+/** What an amplicon load is followed by: Deblur ASVs (the CLI's `--then-action-id amplicon
+ *  --then-action-version 1.1.0`). SortMeRNA pre-filters against the newest active
+ *  `reference` loaded; trim 150 is the GG2 V4 catalog's length. */
 export const ASVS = {
   action_id: 'amplicon',
   action_version: '1.1.0',
-  reference: { name: 'silva-88-otus', version: '1' },
+  reference: 'greengenes2',
   trim: 150
 } as const;
 

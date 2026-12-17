@@ -72,7 +72,10 @@
   // id as a repeat only within one field, so a sheet stored under a second field
   // would duplicate every biosample: use the study's own (a unique text field)
   // and offer a name only for a study that has none yet.
-  const NEW_ID_FIELD = 'owner sample name';
+  // A study with no id field yet gets one named as the server's legacy sample_name lookup
+  // finds it (`preflight_presubmit.LEGACY_SAMPLE_NAME_DISPLAY_NAME`), so a run's pre-prep
+  // resolves its samples here.
+  const NEW_ID_FIELD = SAMPLE_NAME;
   let idFields = $state<string[] | null>(null);
   let idFieldName = $state(NEW_ID_FIELD);
   // The study's and the global fields, read to describe each field that the report
