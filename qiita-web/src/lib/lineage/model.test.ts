@@ -162,6 +162,23 @@ describe('buildLineage', () => {
     expect(group(buildLineage(inputs({ tables: new Map([[key, new Map([['SAMEA1', 42]])]]) })), 'long_read_metagenomics').nodes.some((n) => n.kind === 'product')).toBe(false);
   });
 
+  it("stands an ASVs node in for a pool's run until its table is in: in flight or failed", () => {
+    const run = (state: PoolTicket['state'], tables = new Map()) =>
+      group(buildLineage(inputs({ tables, poolTickets: new Map([[10, [{ work_ticket_idx: 13, action_id: 'amplicon', state }]]]) })), 'rapid_16s');
+    const g = run('processing');
+    expect(g.nodes.find((n) => n.id === 'asvs:amplicon')).toMatchObject({ label: 'ASVs', action: 'amplicon', counts: { pending: 2, completed: 1 } });
+    expect(g.edges).toContainEqual({ source: READS_NODE, target: 'asvs:amplicon' });
+    const cell = (gr: typeof g, label: string) => gr.samples.find((s) => s.label === label)!.cells['asvs:amplicon'];
+    expect(cell(g, 'SAMEA1')).toEqual({ state: 'pending', value: null, ticket: 13 });
+    expect(cell(g, 'QB13')).toEqual({ state: 'completed', value: 0, note: 'No reads' });
+    expect(cell(run('failed'), 'SAMEA1')).toEqual({ state: 'failed', value: null, ticket: 13 });
+    // A completed run is drawn from its table, and a running one over a pool a table
+    // already holds adds no second node.
+    expect(run('completed').nodes.some((n) => n.id === 'asvs:amplicon')).toBe(false);
+    const key = tableKey(tableRef(amplicon));
+    expect(run('processing', new Map([[key, new Map([['SAMEA1', 42]])]])).nodes.some((n) => n.id === 'asvs:amplicon')).toBe(false);
+  });
+
   it('marks a deprecated run and everything built on it superseded, and hides them on request', () => {
     const base = inputs();
     const g = group(
