@@ -10,6 +10,7 @@
   import DropZone from '$lib/ui/DropZone.svelte';
   import Alert from '$lib/ui/Alert.svelte';
   import Button from '$lib/ui/Button.svelte';
+  import Checkbox from '$lib/ui/Checkbox.svelte';
   import TextLink from '$lib/ui/TextLink.svelte';
   import { errorText } from '$lib/ui/PanelMessage.svelte';
   import MetadataSheet from './MetadataSheet.svelte';
@@ -205,7 +206,20 @@
   const stored = $derived(
     storedRead ? alreadyStored(sheet.names, metadataRows, studyMetadata.samples, idFieldName.trim()) : { same: [], differ: [] }
   );
-  const leftOut = $derived(new Set([...stored.same, ...stored.differ]));
+  // A blank with no tube code can't be matched to its well when its run loads, which
+  // accessions it from the pre-prep, tube and all; sent now, it would be a second copy.
+  const SAMPLE_TYPE = /^sample_type$/i;
+  const blanks = $derived.by(() => {
+    const tube = effective.find((c) => c.key === tubeColumn);
+    const type = headers.find((h) => SAMPLE_TYPE.test(h));
+    return sheet.names.flatMap((n, r) =>
+      (/(^|\.)blank\./i.test(n) || (type && /blank|control/i.test(sheet.rows[r]?.[type] ?? ''))) && !/[0-9]/.test(tube?.values[r] ?? '')
+        ? [r]
+        : []
+    );
+  });
+  let dropBlanks = $state(true);
+  const leftOut = $derived(new Set([...stored.same, ...stored.differ, ...(dropBlanks ? blanks : [])]));
   const toSend = $derived(sheet.names.flatMap((_, r) => (leftOut.has(r) ? [] : [r])));
 
   // Every column the rows may carry, in sheet order: the server reads a listed column
@@ -415,6 +429,13 @@
         {#snippet lead()}
           <span class="truncate text-sm font-medium text-gray-900" title={fileName}>{fileName}</span>
           <TextLink class="text-sm" onclick={() => picker?.click()}>Replace…</TextLink>
+          {#if blanks.length}
+            <Checkbox
+              bind:checked={dropBlanks}
+              label="Drop {blanks.length} blank{blanks.length === 1 ? '' : 's'}"
+              title="Blanks with no tube code. Each is added when its run loads, from the pre-prep."
+            />
+          {/if}
           {#if idFields && idFields.length > 1}
             <Select bind:value={idFieldName} class="w-44" aria-label="Store sample names as">
               {#each idFields as f (f)}<option value={f}>{f}</option>{/each}
