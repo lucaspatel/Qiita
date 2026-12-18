@@ -181,7 +181,7 @@ authorization models:
 | Route | Caller | Cohort source | Authorization |
 |---|---|---|---|
 | `POST /alignment/ticket/doget` | service account, `ticket:doget` | the work ticket's `action_context` | scope, then a re-check of what the runner resolver validated at submit: 409 if the alignment was deprecated or a prep_sample is no longer `completed` (for the de novo arm: only the prep_samples whose assembly completed, plus a 409 if the assembly run was deprecated or a prep_sample's assembly gate left `completed` / `no_data`) |
-| `POST /alignment/{alignment_idx}/ticket/doget` | human, `alignment:doget` | the request body | `Tier.VIEWER` on every study each `prep_sample_idx` links to, all-or-nothing, plus a completeness re-check; then 409 for any prep_sample that does not resolve to this alignment in its group (`definition_resolver`) |
+| `POST /alignment/{alignment_idx}/ticket/doget` | human, `alignment:doget` | the request body | each `prep_sample_idx` readable at `Tier.VIEWER` (`filter_prep_samples_caller_can_read`), all-or-nothing, plus a completeness re-check; then 409 for any prep_sample that does not resolve to this alignment in its group (`definition_resolver`) |
 
 The second exists because a scientist pulling their own data has no runner
 upstream to have validated anything. It is also the only place that validation
@@ -399,20 +399,24 @@ reproducibility key.
 `POST /feature-table` (and `qiita feature-table select`, which writes what it answers)
 serves the other kind of feature table: one whose values a run already stored, one per
 (processed sample, feature), so the table is a selection rather than a computation. The
-methods that store values this way are `SOURCES` in `stored_feature_table.py`; amplicon
-is one. The request names a method, its parameters and a cohort, never a run; the
-control plane chooses the method's matching runs, and refuses runs whose features do not
-compare (`Source.merge_keys`, `Source.reference_keys`). A reference among the parameters
-is named, and reported back, by its public `(name, version)`. Because nothing has to be computed
+methods that store values this way are `SOURCES` in `stored_feature_table.py`: amplicon
+(counts per ASV) and sylph-profile (taxonomic and sequence abundance per reference
+genome). The request names a method, its parameters, which of the method's values it
+wants when the method stores more than one, and a cohort, never a run; the control plane
+chooses the method's matching runs, and refuses runs whose features do not compare
+(`Source.merge_keys`, `Source.reference_keys`). A reference among the parameters is
+named, and reported back, by its public `(name, version)`. Because nothing has to be computed
 over the cohort, it reads the values over Flight, relabels them in its own DuckDB
-through the same `qiita_common.analytic` relabel the client-side table uses
-(`ft.FEATURE_AXIS` here, `ft.GENOME_AXIS` there), and answers one Arrow IPC stream: a
-row per value carrying its feature's sequence and md5 and, when the request names a
-reference, its lineage under it, with the columns (JSON) and the row count in the
+through the same `qiita_common.analytic` relabel the client-side table uses (the
+method's axis here, `ft.FEATURE_AXIS` for ASVs and `ft.STORED_GENOME_AXIS` for genomes;
+`ft.GENOME_AXIS` there), and answers one Arrow IPC stream: a row per value carrying,
+for an ASV, its sequence and md5 and, when the request names a reference, its lineage
+under it (a genome's is its member features' in that reference, read from
+`qiita.feature_genome`), with the columns (JSON) and the row count in the
 schema's metadata (`qiita_common.feature_table_stream` says how a reader knows it is
 whole). Authorization and the identifier mints are the ones described above. The
 values ticket is not one alignment run: it names the cohort's runs and prep_samples as
-two lists (`amplicon_cohort_where` in `query.rs`), which the data plane applies
+two lists (`stored_cohort_where` in `query.rs`), which the data plane applies
 independently, so the control plane keeps only the cohort's own (run, prep_sample)
 pairs (`stage_cohort_values`). The lineage tickets are scoped to the reference and a chunk
 of the table's features each. The CLI writes the bundle, BIOM included, with `feature-table

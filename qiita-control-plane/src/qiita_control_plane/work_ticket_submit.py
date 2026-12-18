@@ -20,6 +20,7 @@ from pydantic import ValidationError
 from qiita_common.actions import (
     FASTQ_PATH_CONTEXT_KEYS,
     PATH_SUFFIX,
+    POOL_DEMUX_ACTION_IDS,
     UPLOAD_IDX_SUFFIX,
     Audience,
 )
@@ -52,10 +53,14 @@ from .error_responses import raises
 from .ingest_path import IngestPathError, named_host_paths, resolve_ingest_path
 from .repositories._sample_helpers import SampleEntityKind
 from .repositories.prep_sample import fetch_active_study_idxs_for_prep_sample
+from .repositories.reference_handle import reference_label
 from .repositories.reference_index import active_krepp_build
 
 _log = logging.getLogger(__name__)
 
+
+# The 409 reason when another ticket holds the same scope target and action.
+_MSG_IN_FLIGHT = "another ticket for this (scope_target, action) is in flight"
 
 # Names of the unique partial indexes that enforce
 # disallow-without-delete atomically. Defined in migration
@@ -208,7 +213,8 @@ async def _check_disallow_without_delete(
     uniqueness — a naive re-run double-registers them. There is no
     result-deletion gate for a pool (the result is lake rows, not a single
     minted row), so this check itself refuses a re-submit over a COMPLETED pool
-    ticket unless `force=True` (gated to wet_lab_admin+ at the route). What
+    ticket unless `force=True` (gated to wet_lab_admin+ at the route). On a pool,
+    the demux actions block each other (`_pool_action_filter`). What
     forcing costs, and the recovery that avoids it, are stated once in
     `FORCE_RESUBMIT_EXPLANATION`, which the 409 below carries.
 
@@ -221,7 +227,9 @@ async def _check_disallow_without_delete(
     backstop): a forced re-run legitimately creates a second ticket that itself
     reaches COMPLETED, so a `WHERE state='completed'` unique index would be
     wrong. Two concurrent non-forced submits racing past it is the same
-    accepted TOCTOU class as the rest of this check."""
+    accepted TOCTOU class as the rest of this check, and so are two demux
+    submits on one pool that differ in action or version: the in-flight index
+    keys on one (action_id, action_version)."""
     (
         study_idx,
         prep_idx,
@@ -230,6 +238,8 @@ async def _check_disallow_without_delete(
         sequenced_pool_idx,
         block_idx,
     ) = _scope_target_columns(scope_target)
+    pool_action_match, pool_action_args = _pool_action_filter(action_id, action_version)
+    n = len(pool_action_args)
     if scope_target["kind"] == ScopeTargetKind.REFERENCE.value:
         existing = await pool.fetchval(
             "SELECT work_ticket_idx FROM qiita.work_ticket"
@@ -257,12 +267,11 @@ async def _check_disallow_without_delete(
     elif scope_target["kind"] == ScopeTargetKind.SEQUENCED_POOL.value:
         existing = await pool.fetchval(
             "SELECT work_ticket_idx FROM qiita.work_ticket"
-            " WHERE action_id = $1 AND action_version = $2"
-            "   AND sequenced_pool_idx = $3"
-            "   AND state = ANY($4::qiita.work_ticket_state[])"
+            f" WHERE {pool_action_match}"
+            f"   AND sequenced_pool_idx = ${n + 1}"
+            f"   AND state = ANY(${n + 2}::qiita.work_ticket_state[])"
             " LIMIT 1",
-            action_id,
-            action_version,
+            *pool_action_args,
             sequenced_pool_idx,
             list(NON_TERMINAL_WORK_TICKET_STATES),
         )
@@ -296,12 +305,18 @@ async def _check_disallow_without_delete(
             list(NON_TERMINAL_WORK_TICKET_STATES),
         )
     if existing is not None:
+        if (
+            scope_target["kind"] == ScopeTargetKind.SEQUENCED_POOL.value
+            and action_id in POOL_DEMUX_ACTION_IDS
+        ):
+            reason = (
+                f"a demux ticket ({', '.join(POOL_DEMUX_ACTION_IDS)}) for this pool is in flight"
+            )
+        else:
+            reason = _MSG_IN_FLIGHT
         raise HTTPException(
             status_code=status.HTTP_409_CONFLICT,
-            detail={
-                "reason": "another ticket for this (scope_target, action) is in flight",
-                "blocking_work_ticket_idx": existing,
-            },
+            detail={"reason": reason, "blocking_work_ticket_idx": existing},
         )
 
     # Sequenced-pool only: refuse a re-submit over an already-COMPLETED pool
@@ -310,12 +325,11 @@ async def _check_disallow_without_delete(
     if scope_target["kind"] == ScopeTargetKind.SEQUENCED_POOL.value and not force:
         completed = await pool.fetchval(
             "SELECT work_ticket_idx FROM qiita.work_ticket"
-            " WHERE action_id = $1 AND action_version = $2"
-            "   AND sequenced_pool_idx = $3"
-            "   AND state = $4::qiita.work_ticket_state"
+            f" WHERE {pool_action_match}"
+            f"   AND sequenced_pool_idx = ${n + 1}"
+            f"   AND state = ${n + 2}::qiita.work_ticket_state"
             " LIMIT 1",
-            action_id,
-            action_version,
+            *pool_action_args,
             sequenced_pool_idx,
             WorkTicketState.COMPLETED.value,
         )
@@ -324,14 +338,26 @@ async def _check_disallow_without_delete(
                 status_code=status.HTTP_409_CONFLICT,
                 detail={
                     "reason": (
-                        "a ticket for this pool and action has already COMPLETED, so "
-                        "the pool's reads are already stored. Pass force=true "
-                        "(`qiita submit-bcl-convert --force`) to submit anyway. "
+                        "a ticket for this pool and action (for a demux action: any "
+                        f"of {', '.join(POOL_DEMUX_ACTION_IDS)}) has already "
+                        "COMPLETED, so the pool's reads are already stored. Pass "
+                        "force=true (the submit command's --force) to submit anyway. "
                         f"{FORCE_RESUBMIT_EXPLANATION}"
                     ),
                     "blocking_work_ticket_idx": completed,
                 },
             )
+
+
+def _pool_action_filter(action_id: str, action_version: str) -> tuple[str, list[Any]]:
+    """The work_ticket predicate (its placeholders start at $1) and its arguments for
+    the tickets that block `(action_id, action_version)` on a sequenced_pool. A
+    pool's demux actions
+    (`POOL_DEMUX_ACTION_IDS`) all store the pool's reads, so any of them, at any
+    version, blocks another; every other action blocks only itself."""
+    if action_id in POOL_DEMUX_ACTION_IDS:
+        return "action_id = ANY($1::text[])", [list(POOL_DEMUX_ACTION_IDS)]
+    return "action_id = $1 AND action_version = $2", [action_id, action_version]
 
 
 async def _check_prep_sample_study_access(
@@ -669,8 +695,8 @@ async def _check_active_krepp_build(pool: asyncpg.Pool, reference_idx: int) -> N
             status_code=status.HTTP_422_UNPROCESSABLE_CONTENT,
             detail={
                 "reason": (
-                    f"reference {reference_idx} has no active krepp build to place on"
-                    " (docs/runbooks/krepp-index.md)"
+                    f"reference {await reference_label(pool, reference_idx)} has no active"
+                    " krepp build to place on (docs/runbooks/krepp-index.md)"
                 ),
                 PLACEMENT_REFERENCE_IDX_BINDING: reference_idx,
             },
@@ -920,7 +946,7 @@ async def submit_work_ticket_core(
     # INSERT and the failed→pending scope reset are ONE transaction so a fresh
     # submit never half-applies — mirrors the `/run` redrive path's single-
     # transaction guarantee. A reference this new ticket binds to may sit at
-    # `failed` from a prior ticket (a `reference load --reference-idx N` retry);
+    # `failed` from a prior ticket (a `reference load --resume` retry);
     # the reference FSM's only legal exit from `failed` is `→ pending`, so
     # without the reset the run's first status PATCH (`failed → hashing`) is
     # illegal and the ticket dies immediately. Binding them atomically means an
@@ -985,7 +1011,7 @@ async def submit_work_ticket_core(
             raise HTTPException(
                 status_code=status.HTTP_409_CONFLICT,
                 detail={
-                    "reason": "another ticket for this (scope_target, action) is in flight",
+                    "reason": _MSG_IN_FLIGHT,
                 },
             ) from exc
         raise
@@ -1022,7 +1048,7 @@ async def _reset_failed_reference_scope_for_dispatch(
     `failed → hashing`) is illegal and the run dies immediately. BOTH
     dispatch paths need it: a `/run` redrive of the SAME failed ticket, and a
     fresh `POST /work-ticket` bound to an existing reference that a prior
-    ticket left at `failed` (the `reference load --reference-idx N` retry).
+    ticket left at `failed` (the `reference load --resume` retry).
 
     Only references at `failed` are touched: `transition_reference_status`
     is the single source of truth for the matrix, and `→ pending` is legal

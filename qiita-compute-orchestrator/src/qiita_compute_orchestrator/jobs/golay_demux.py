@@ -1,17 +1,19 @@
 """Golay-barcode demux of a pool's multiplexed 16S run into the DuckLake `read`
-table — the amplicon analog of ingest_reads. It runs after bcl_convert, which
-sent every decodable read to Undetermined (the dummy sheet) and emitted the Golay
-I1 index, and reads that convert_dir's I1/R1/R2 FASTQs directly.
+table — the amplicon analog of ingest_reads. It reads the pool's multiplexed
+I1/R1/R2 FASTQs from one of two sources: a bcl_convert output directory whose dummy
+sheet sent every decodable read to Undetermined and emitted the Golay I1 index, or
+three FASTQ paths named in the inputs.
 
 Two halves: demux (build the Golay cloud, pair I1 against R1/R2 by record order with
 I1 reverse-complemented, assign each read to its prep_sample) and ingest (mint a
-sequence_idx range per prep_sample, write the sorted read.parquet). The I1 index keys the
+sequence_idx range per prep_sample, write its reads as sorted parts). The I1 index keys the
 record, so R1 and R2 land under the same prep_sample; R2 is persisted as
 sequence2/qual2 in `read` (deblur is R1-only, matching the GG2 V4 catalog).
 
 The per-prep_sample mint + sorted write is the shared `read_staging` core `ingest_reads`
-and `ingest_ena_reads` use; golay only differs in re-numbering each prep_sample's slice of
-the pooled demux intermediate (see the `write_sorted_reads` call below).
+and `ingest_ena_reads` use. golay passes `pooled=True`: its intermediate holds every
+prep_sample's reads, so each prep_sample's rows are filtered and renumbered (see
+`write_read_parts`).
 """
 
 from __future__ import annotations
@@ -19,9 +21,10 @@ from __future__ import annotations
 import asyncio
 import itertools
 import math
+import stat
 from pathlib import Path
 
-from pydantic import BaseModel
+from pydantic import BaseModel, model_validator
 from qiita_common.api_paths import compute_reads_staging_path
 from qiita_common.backend_failure import StepNoData
 from qiita_common.illumina import GOLAY_BARCODE_LENGTH
@@ -36,7 +39,7 @@ from ..miint import (
     open_miint_conn,
     resolve_duckdb_memory_gb,
 )
-from ..read_staging import hardlink, write_sorted_reads
+from ..read_staging import check_durable_start, link_read_parts, write_read_parts
 from ..sequence_range_retry import mint_or_reuse_sequence_range
 
 YAML_STEP_NAME = "golay_demux"
@@ -49,10 +52,12 @@ _DUCKDB_THREADS = 8
 _DUCKDB_FALLBACK_MEMORY_GB = 8
 
 # extended binary Golay [24,12,8], the EMP 16S barcode code. a 12-nt barcode is
-# 24 bits at 2 bits/nt (A=11 C=00 T=10 G=01); the 4096 codewords are the valid
-# barcodes. `errors` is bit-distance to the nearest codeword; <=3 correctable,
-# >=4 ambiguous. generated in-job from the systematic generator below, so no
-# vendored table or fixed operator path.
+# 24 bits at 2 bits/nt (A=11 C=00 T=10 G=01), so one base substitution is 1 or 2
+# bit-errors (A<->C and G<->T flip both bits); the 4096 codewords are the valid
+# barcodes. `errors` is bit-distance to the nearest codeword; the code's minimum
+# distance of 8 makes <=3 correctable and >=4 ambiguous (Hamady & Knight 2009,
+# Genome Research 19:1141). generated in-job from the systematic generator below,
+# so no vendored table or fixed operator path.
 #
 # systematic generator: codeword(m) = (m<<12) | parity(m); the parity basis was
 # extracted from the code itself.
@@ -96,7 +101,7 @@ _HALF_TO_DNA = tuple(_bits_to_dna(half)[6:] for half in range(1 << 12))
 def _golay_cloud_rows(max_errors: int) -> list[tuple[str, str, int]]:
     """(raw, corrected, errors) for every codeword and its neighbors within
     `max_errors` flips. neighbors are unique for max_errors<=3, so no dedup.
-    default threshold 1.5 gives radius 1 and 102,400 rows."""
+    radius 1 is 102,400 rows; radius 3 is 9,523,200."""
     flips = [
         (k, sum(1 << bit for bit in combo))
         for k in range(max_errors + 1)
@@ -139,34 +144,63 @@ def _build_golay_cloud(conn, max_errors: int) -> None:
 class Inputs(BaseModel):
     """input contract for golay_demux.
 
+    The pool's multiplexed reads come one of two ways, exactly one per ticket:
     convert_dir: the bcl_convert step's output dir, holding the pool's Undetermined
         I1/R1/R2 FASTQs (no per-prep_sample demux happened upstream — the dummy sheet
         sent every decodable read to Undetermined and emitted the Golay I1 index).
+    index_reads_path / forward_reads_path / reverse_reads_path: the same three
+        files named directly, for a run whose multiplexed FASTQs already exist and
+        have no BCL folder (a run carried over from legacy Qiita). reverse is
+        optional, as R2 is in convert_dir.
     barcode_map: runner-staged roster (prep_sample_idx, barcode, barcodes_are_rc);
         the RC flag is per-prep_sample provenance.
-    golay_error_threshold: max Golay errors to accept a match (EMP: 1.5). the
-        decode cloud is generated in-job; this bounds its radius.
+    golay_error_threshold: a read is assigned when its index read's barcode is
+        fewer Golay bit-errors than this from a roster barcode (the `golay_codes`
+        filter in `_run_demux`); it also bounds the decode cloud's radius. the
+        default reaches `_MAX_CORRECTABLE`. it is the value a ticket that
+        omits the threshold runs with: the runner passes the threshold only when
+        the ticket sets it.
     reads_staging_root: scratch root for the durable per-prep_sample copies.
     """
 
-    convert_dir: Path
+    convert_dir: Path | None = None
+    index_reads_path: Path | None = None
+    forward_reads_path: Path | None = None
+    reverse_reads_path: Path | None = None
     barcode_map: Path
-    golay_error_threshold: float = 1.5
+    golay_error_threshold: float = 3.5
     reads_staging_root: Path
     sequenced_pool_idx: int
     sequencing_run_idx: int
     work_ticket_idx: int
 
+    @model_validator(mode="after")
+    def one_read_source(self) -> Inputs:
+        named = (
+            self.index_reads_path is not None
+            or self.forward_reads_path is not None
+            or self.reverse_reads_path is not None
+        )
+        if self.convert_dir is not None and named:
+            raise ValueError("give convert_dir or the read paths, not both")
+        if self.convert_dir is None:
+            if self.index_reads_path is None or self.forward_reads_path is None:
+                raise ValueError(
+                    "without convert_dir, index_reads_path and forward_reads_path are required"
+                )
+        return self
 
-class _UndeterminedReads(BaseModel):
-    """The I1/R1/R2 FASTQs bcl_convert wrote for the pool's Undetermined reads."""
+
+class _MultiplexedReads(BaseModel):
+    """The pool's multiplexed I1/R1/R2 FASTQs: bcl_convert's Undetermined output, or
+    the paths named in the inputs."""
 
     index_reads_path: Path
     forward_reads_path: Path
     reverse_reads_path: Path | None = None
 
 
-def _find_undetermined(convert_dir: Path) -> _UndeterminedReads:
+def _find_undetermined(convert_dir: Path) -> _MultiplexedReads:
     """Locate the Undetermined I1/R1/R2 FASTQs in a bcl_convert output dir.
 
     Requires exactly one I1 and one R1 (single-lane MiSeq Rapid 16S); a multi-lane
@@ -185,7 +219,7 @@ def _find_undetermined(convert_dir: Path) -> _UndeterminedReads:
             f"expected exactly one Undetermined {tag} FASTQ in {convert_dir}, found {len(hits)}"
         )
 
-    return _UndeterminedReads(
+    return _MultiplexedReads(
         index_reads_path=one("I1", required=True),
         forward_reads_path=one("R1", required=True),
         reverse_reads_path=one("R2", required=False),
@@ -194,7 +228,7 @@ def _find_undetermined(convert_dir: Path) -> _UndeterminedReads:
 
 def _run_demux(
     inputs: Inputs,
-    reads: _UndeterminedReads,
+    reads: _MultiplexedReads,
     demuxed_out: Path,
     duckdb_tmp: Path,
     *,
@@ -261,7 +295,7 @@ def _run_demux(
         if n_i1 != n_fr:
             raise ValueError(f"I1 and R1 record counts differ ({n_i1} vs {n_fr})")
         # assign prep_sample_idx by the Golay match; non-matching reads drop. sorted by
-        # prep_sample_idx so each per-sample write prunes instead of full-scanning.
+        # prep_sample_idx so each per-prep_sample write prunes instead of full-scanning.
         conn.execute(
             "COPY (SELECT gc.prep_sample_idx, fr.sequence_index, fr.read_id, "
             "             fr.sequence1, fr.qual1, fr.sequence2, fr.qual2 "
@@ -273,7 +307,7 @@ def _run_demux(
 
 
 def _sample_counts(demuxed_out: Path, duckdb_tmp: Path, *, memory_gb: int) -> list[tuple[int, int]]:
-    """(prep_sample_idx, read_count) per sample, ascending; empty if no match."""
+    """(prep_sample_idx, read_count) per prep_sample, ascending; empty if no match."""
     with open_conn() as conn:
         apply_duckdb_settings(conn, duckdb_tmp, memory_gb=memory_gb, threads=_DUCKDB_THREADS)
         rows = conn.execute(
@@ -288,11 +322,26 @@ async def execute(inputs: Inputs, workspace: Path) -> dict[str, Path]:
     """demux the pool's FASTQ and ingest per-prep_sample reads. returns
     {"read_staging_dir": workspace}; StepNoData when no read matches a barcode."""
     workspace = workspace.resolve()
-    inputs.convert_dir = inputs.convert_dir.resolve()
     inputs.barcode_map = inputs.barcode_map.resolve()
-    if not inputs.convert_dir.is_dir():
-        raise FileNotFoundError(f"golay_demux convert_dir not found: {inputs.convert_dir}")
-    reads = _find_undetermined(inputs.convert_dir)
+    if inputs.convert_dir is not None:
+        inputs.convert_dir = inputs.convert_dir.resolve()
+        # stat, not is_dir(): see the input check below.
+        try:
+            mode = inputs.convert_dir.stat().st_mode
+        except FileNotFoundError:
+            raise FileNotFoundError(
+                f"golay_demux convert_dir not found: {inputs.convert_dir}"
+            ) from None
+        if not stat.S_ISDIR(mode):
+            raise ValueError(f"golay_demux convert_dir is not a directory: {inputs.convert_dir}")
+        reads = _find_undetermined(inputs.convert_dir)
+    else:
+        assert inputs.index_reads_path is not None and inputs.forward_reads_path is not None
+        reads = _MultiplexedReads(
+            index_reads_path=inputs.index_reads_path,
+            forward_reads_path=inputs.forward_reads_path,
+            reverse_reads_path=inputs.reverse_reads_path,
+        )
     reads.index_reads_path = reads.index_reads_path.resolve()
     reads.forward_reads_path = reads.forward_reads_path.resolve()
     required = [reads.index_reads_path, reads.forward_reads_path, inputs.barcode_map]
@@ -300,8 +349,12 @@ async def execute(inputs: Inputs, workspace: Path) -> dict[str, Path]:
         reads.reverse_reads_path = reads.reverse_reads_path.resolve()
         required.append(reads.reverse_reads_path)
     for p in required:
-        if not p.exists():
-            raise FileNotFoundError(f"golay_demux input not found: {p}")
+        # stat, not exists(): exists() is False when a parent directory may not be
+        # searched, which would report a permission problem as a missing file.
+        try:
+            p.stat()
+        except FileNotFoundError:
+            raise FileNotFoundError(f"golay_demux input not found: {p}") from None
 
     workspace.mkdir(parents=True, exist_ok=True)
     register_dir = workspace / "read"
@@ -332,23 +385,24 @@ async def execute(inputs: Inputs, workspace: Path) -> dict[str, Path]:
                         work_ticket_idx=inputs.work_ticket_idx,
                         step_name=YAML_STEP_NAME,
                     )
-                    # The demux intermediate numbers reads across ALL prep_samples, so
-                    # re-number this prep_sample's slice 1..count with ROW_NUMBER before
-                    # applying the mint offset (ingest_reads' source is already
-                    # per-prep_sample and passes sequence_index verbatim).
-                    await asyncio.to_thread(
-                        write_sorted_reads,
-                        demuxed,
-                        prep_sample_idx=prep_sample_idx,
-                        sequence_idx_start=start,
-                        out_path=durable,
-                        duckdb_tmp=duckdb_tmp,
-                        memory_gb=memory_gb,
-                        threads=_DUCKDB_THREADS,
-                        local_index_sql="ROW_NUMBER() OVER (ORDER BY sequence_index)",
-                        where_sql=f"prep_sample_idx = {int(prep_sample_idx)}",
-                    )
-                    hardlink(durable, register_dir / f"{prep_sample_idx}.parquet")
+                    # A retry of this ticket reuses its own range, so a copy that an
+                    # earlier attempt wrote holds these same reads; a mask may be reading
+                    # it. The mint stays first: another ticket's range is still refused.
+                    if durable.exists():
+                        await asyncio.to_thread(check_durable_start, durable, start)
+                    else:
+                        await asyncio.to_thread(
+                            write_read_parts,
+                            demuxed,
+                            prep_sample_idx=prep_sample_idx,
+                            sequence_idx_start=start,
+                            out_dir=durable,
+                            duckdb_tmp=duckdb_tmp,
+                            memory_gb=memory_gb,
+                            threads=_DUCKDB_THREADS,
+                            pooled=True,
+                        )
+                    link_read_parts(durable, register_dir, prep_sample_idx)
         finally:
             demuxed.unlink(missing_ok=True)
 

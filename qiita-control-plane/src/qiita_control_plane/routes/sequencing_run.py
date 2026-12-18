@@ -51,6 +51,7 @@ sequenced_sample bulk-id read, and the single-sequenced-sample read/PATCH live i
 the sibling sequenced_sample route module.
 """
 
+import asyncio
 import base64
 import json
 from collections.abc import Mapping
@@ -138,6 +139,7 @@ from ..actions.sequenced_pool import (
 )
 from ..auth.guards import (
     COHORT_MIN_TIER,
+    fetch_readable_biosample_handles,
     filter_prep_samples_caller_can_read,
     require_caller_owns_run,
     require_complete_profile,
@@ -174,7 +176,6 @@ from ..repositories.alignment_definition import (
     list_completed_alignment_samples,
     list_pool_prep_sample_idxs,
 )
-from ..repositories.biosample import fetch_biosample_handles
 from ..repositories.mask_definition import MaskDefinitionDeprecated
 from ..repositories.sequencing_run import (
     PayloadMismatch,
@@ -328,7 +329,14 @@ async def get_sequencing_run(
     return SequencingRunResponse.model_validate(data)
 
 
-@router.post(PATH_SEQUENCING_RUN_SEQUENCED_POOL, status_code=201, responses=error_responses(409))
+_MSG_EXPLICIT_POOL_IDX_REQUIRES_SYSTEM_ADMIN = (
+    "creating a sequenced_pool at an explicit sequenced_pool_idx requires system_admin"
+)
+
+
+@router.post(
+    PATH_SEQUENCING_RUN_SEQUENCED_POOL, status_code=201, responses=error_responses(403, 409)
+)
 async def create_sequenced_pool(
     sequencing_run_idx: Annotated[int, Field(gt=0)],
     body: SequencedPoolCreateRequest,
@@ -360,7 +368,15 @@ async def create_sequenced_pool(
     permanent uniqueness rule — distinct pools must differ in both content and
     filename). The no-preflight case (both blob and filename NULL) is outside
     both partial indexes and always returns 201.
+
+    An explicit `body.sequenced_pool_idx` (the band reserved for legacy Qiita
+    preps) comes with a preflight (422 otherwise, so the no-preflight 201 above
+    never carries one) and is accepted only from a system_admin, 403 otherwise. An idx already in
+    use is a 409, and so is a same-content pool that exists at a different idx.
     """
+    if body.sequenced_pool_idx is not None and not user.has_role_at_least(SystemRole.SYSTEM_ADMIN):
+        raise HTTPException(status_code=403, detail=_MSG_EXPLICIT_POOL_IDX_REQUIRES_SYSTEM_ADMIN)
+
     async with tx() as conn:
         try:
             sequenced_pool_idx, created = await insert_sequenced_pool(
@@ -370,7 +386,12 @@ async def create_sequenced_pool(
                 run_preflight_filename=body.run_preflight_filename,
                 created_by_idx=user.principal_idx,
                 extra_metadata=body.extra_metadata,
+                idx=body.sequenced_pool_idx,
             )
+        except asyncpg.UniqueViolationError as exc:
+            if exc.constraint_name == "sequenced_pool_pkey":
+                raise HTTPException(status_code=409, detail="sequenced_pool_idx already in use")
+            raise
         except PayloadMismatch as exc:
             raise HTTPException(
                 status_code=409,
@@ -894,10 +915,12 @@ async def get_sequenced_pool_alignment_cohort(
                 include_deprecated_upstream=include_deprecated_upstream,
             )
         if exact and prep_sample_idxs:
-            cohort, left_out = await _exact_cohort(snapshot, alignment_idx, prep_sample_idxs)
+            cohort, left_out = await _exact_cohort(
+                snapshot, caller, alignment_idx, prep_sample_idxs
+            )
         elif admitted:
             cohort, left_out = await _upstream_read_cohort(
-                snapshot, alignment_idx, cohort, admitted, as_of_event
+                snapshot, caller, alignment_idx, cohort, admitted, as_of_event
             )
     return PoolAlignmentCohort(
         sequencing_run_idx=sequencing_run_idx,
@@ -910,6 +933,7 @@ async def get_sequenced_pool_alignment_cohort(
 
 async def _upstream_read_cohort(
     snapshot: TxConnFactory,
+    caller: HumanUser,
     alignment_idx: int,
     cohort: list[int],
     admitted: frozenset[DefinitionKind],
@@ -929,30 +953,38 @@ async def _upstream_read_cohort(
             groups=await load_groups_as_of(conn, as_of_event),
         )
         left = upstream_read_left_out(resolution.samples.values())
-        return await _with_handles(conn, cohort, left)
+        return await _with_handles(conn, caller, cohort, left)
 
 
 async def _with_handles(
-    conn: asyncpg.Connection, cohort: list[int], left: list[SampleResolution]
+    conn: asyncpg.Connection,
+    caller: HumanUser,
+    cohort: list[int],
+    left: list[SampleResolution],
 ) -> tuple[list[int], list[PoolAlignmentCohortLeftOut]]:
     """`cohort` less `left`, and `left` as listing entries with their biosample's
-    accession and `QB<n>` handle."""
-    handles = await fetch_biosample_handles(conn, [r.prep_sample_idx for r in left])
-    gone = {r.prep_sample_idx for r in left}
-    return sorted(ps for ps in cohort if ps not in gone), [
+    accession and `QB<n>` handle, both None when the caller may not read that
+    biosample (`fetch_readable_biosample_handles`)."""
+    handles = await fetch_readable_biosample_handles(
+        conn, caller=caller, prep_sample_idxs=[r.prep_sample_idx for r in left]
+    )
+    entries = [
         PoolAlignmentCohortLeftOut(
             prep_sample_idx=r.prep_sample_idx,
-            biosample_accession=handles[r.prep_sample_idx][0],
-            biosample_export_entity_id=handles[r.prep_sample_idx][1],
+            biosample_accession=handle.biosample_accession if handle else None,
+            biosample_export_entity_id=handle.export_entity_id if handle else None,
             state=r.state,
             reason=r.reason,
         )
         for r in left
+        for handle in [handles.get(r.prep_sample_idx)]
     ]
+    gone = {r.prep_sample_idx for r in left}
+    return sorted(ps for ps in cohort if ps not in gone), entries
 
 
 async def _exact_cohort(
-    snapshot: TxConnFactory, alignment_idx: int, prep_sample_idxs: list[int]
+    snapshot: TxConnFactory, caller: HumanUser, alignment_idx: int, prep_sample_idxs: list[int]
 ) -> tuple[list[int], list[PoolAlignmentCohortLeftOut]]:
     """`prep_sample_idxs` read under `alignment_idx` alone (`resolve_exact`): those it
     resolves `processed`, and those it leaves out (`definition_resolver.NO_RUN_TO_READ`
@@ -968,7 +1000,7 @@ async def _exact_cohort(
             ps for ps, r in resolution.samples.items() if r.state is SampleResolutionState.PROCESSED
         ]
         left = exact_read_left_out(resolution.samples.values())
-        _, entries = await _with_handles(conn, processed, left)
+        _, entries = await _with_handles(conn, caller, processed, left)
     return sorted(processed), entries
 
 
@@ -1513,7 +1545,8 @@ async def delete_sequenced_pool(
     # Durable per-sample staged read copies — reaped only AFTER the teardown
     # commits, so an aborted teardown (re-gate 409) never strips the staged
     # inputs from a surviving in-flight job. Best-effort; never fails the delete.
-    staged_reads_reaped = reap_staged_reads(staging_root, prep_sample_idxs)
+    # Off the event loop: each copy is a directory of parts to remove.
+    staged_reads_reaped = await asyncio.to_thread(reap_staged_reads, staging_root, prep_sample_idxs)
 
     return SequencedPoolDeleteResponse(
         sequenced_pool_idx=sequenced_pool_idx,

@@ -33,7 +33,10 @@ from qiita_common.sylph_constants import (
     SYLPH_REFERENCE_INDEX_IDX_BINDING,
 )
 
-from qiita_control_plane.actions.library import finalize_sylph_sample_gate
+from qiita_control_plane.actions.library import (
+    finalize_sylph_sample_gate,
+    mint_sylph_identifiers,
+)
 from qiita_control_plane.actions.reference import (
     ReferenceDeleteBlocked,
     assert_reference_deletable,
@@ -295,6 +298,12 @@ async def test_refuses_a_reference_with_no_database(seeded):
         _resolve(seeded, await _seed_ticket(seeded), **{SYLPH_REFERENCE_IDX_BINDING: bare})
     )
     assert "has no sylph database" in reason
+    name, version = await seeded["pool"].fetchrow(
+        "SELECT name, version FROM qiita.reference WHERE reference_idx = $1", bare
+    )
+    # A user submits sylph-profile, so the refusal names the reference as they do.
+    assert f"reference {name} {version} has no sylph database" in reason
+    assert f"reference {bare} " not in reason
 
 
 async def test_refuses_a_reference_that_is_not_active(seeded):
@@ -306,19 +315,38 @@ async def test_refuses_a_reference_that_is_not_active(seeded):
     assert "must be 'active'" in reason
 
 
-async def test_refuses_a_database_built_below_the_profile_rate(seeded):
+async def test_refuses_a_database_built_below_the_profile_rate(seeded, caplog):
     """A database below the reads' c ends the process inside sylph (duckdb-miint#566),
     so it is refused here."""
     low = await _seed_database(seeded["pool"], seeded["reference_idx"], c=10)
-    reason = await _bad_input(_resolve(seeded, await _seed_ticket(seeded)))
-    assert f"sylph database {low} was built at k={SYLPH_PROFILE_K}, c=10" in reason
+    with caplog.at_level("WARNING", logger="qiita_control_plane.runner"):
+        reason = await _bad_input(_resolve(seeded, await _seed_ticket(seeded)))
+    # The reason names the reference; the log names the row, for the operator.
+    assert f"reference_index_idx={low} was built at" in caplog.text
+    label = await _reference_label_of(seeded)
+    assert (
+        f"the sylph database this ticket uses, of reference {label}, was built at"
+        f" k={SYLPH_PROFILE_K}, c=10"
+    ) in reason
 
 
 async def test_refuses_a_database_built_at_another_k(seeded):
     """sylph ends the process on a k mismatch too (its `get_stats` exits on either)."""
-    other_k = await _seed_database(seeded["pool"], seeded["reference_idx"], k=21)
+    await _seed_database(seeded["pool"], seeded["reference_idx"], k=21)
     reason = await _bad_input(_resolve(seeded, await _seed_ticket(seeded)))
-    assert f"sylph database {other_k} was built at k=21" in reason
+    label = await _reference_label_of(seeded)
+    assert f"the sylph database this ticket uses, of reference {label}, was built at k=21" in (
+        reason
+    )
+
+
+async def _reference_label_of(seeded) -> str:
+    """`name version` of the seeded reference, how a failure reason names it."""
+    name, version = await seeded["pool"].fetchrow(
+        "SELECT name, version FROM qiita.reference WHERE reference_idx = $1",
+        seeded["reference_idx"],
+    )
+    return f"{name} {version}"
 
 
 async def test_gate_pending_then_completed(seeded):
@@ -363,6 +391,46 @@ async def test_finalize_refuses_a_missing_gate_row(seeded):
             processing_idx=bound["processing_idx"],
             prep_sample_idx=seeded["prep_sample_idx"],
         )
+
+
+async def _qms(pool, processing_idx: int) -> list:
+    return await pool.fetch(
+        "SELECT prep_sample_idx, export_id, created_by_idx FROM qiita.exported_identifier"
+        " WHERE processing_idx = $1 AND NOT retired",
+        processing_idx,
+    )
+
+
+async def test_the_mint_refuses_a_sample_its_gate_has_not_completed(seeded):
+    pool = seeded["pool"]
+    bound = await _dispatch(seeded, await _seed_ticket(seeded))
+    key = {"processing_idx": bound["processing_idx"], "prep_sample_idx": seeded["prep_sample_idx"]}
+    mint = {**key, "created_by_idx": seeded["principal_idx"]}
+    with pytest.raises(RuntimeError, match="is missing, not completed"):
+        await mint_sylph_identifiers(pool, **mint)
+    await _create_sylph_gate_pending(pool, **key)
+    with pytest.raises(RuntimeError, match="is pending, not completed"):
+        await mint_sylph_identifiers(pool, **mint)
+    await _record_sylph_gate_no_data(pool, **key)
+    with pytest.raises(RuntimeError, match="is no_data, not completed"):
+        await mint_sylph_identifiers(pool, **mint)
+    assert await _qms(pool, key["processing_idx"]) == []
+
+
+async def test_the_mint_names_a_completed_sample_once(seeded):
+    pool = seeded["pool"]
+    bound = await _dispatch(seeded, await _seed_ticket(seeded))
+    key = {"processing_idx": bound["processing_idx"], "prep_sample_idx": seeded["prep_sample_idx"]}
+    await _create_sylph_gate_pending(pool, **key)
+    await finalize_sylph_sample_gate(pool, **key)
+    mint = {**key, "created_by_idx": seeded["principal_idx"]}
+    await mint_sylph_identifiers(pool, **mint)
+    [qm] = await _qms(pool, key["processing_idx"])
+    assert qm["prep_sample_idx"] == seeded["prep_sample_idx"]
+    assert qm["created_by_idx"] == seeded["principal_idx"]
+    # A retried step mints nothing new and keeps the handle.
+    await mint_sylph_identifiers(pool, **mint)
+    assert await _qms(pool, key["processing_idx"]) == [qm]
 
 
 async def test_accepts_a_database_built_above_the_profile_rate(seeded):
@@ -434,17 +502,23 @@ async def test_the_newest_build_ticket_wins_over_a_later_registration(seeded):
     assert bindings[SYLPH_REFERENCE_INDEX_IDX_BINDING] == newer
 
 
-async def test_a_database_without_its_build_ticket_fails_loud(seeded):
+async def test_a_database_without_its_build_ticket_fails_loud(seeded, caplog):
+    """The error names the reference; the log names the row, for the operator."""
     pool, ref = seeded["pool"], seeded["reference_idx"]
-    await pool.execute(
+    broken = await pool.fetchval(
         "INSERT INTO qiita.reference_index (reference_idx, index_type, fs_path, params)"
-        " VALUES ($1, $2, '/x.syl2db', $3::jsonb)",
+        " VALUES ($1, $2, '/x.syl2db', $3::jsonb) RETURNING reference_index_idx",
         ref,
         INDEX_TYPE_SYLPH,
         json.dumps({SYLPH_PARAM_K: SYLPH_PROFILE_K, SYLPH_PARAM_C: SYLPH_PROFILE_C}),
     )
-    with pytest.raises(RuntimeError, match="records no work_ticket_idx"):
+    with (
+        caplog.at_level("ERROR", logger="qiita_control_plane.runner"),
+        pytest.raises(RuntimeError, match="records no work_ticket_idx") as exc_info,
+    ):
         await _resolve(seeded, await _seed_ticket(seeded))
+    assert f"reference {await _reference_label_of(seeded)} records" in str(exc_info.value)
+    assert f"reference_index_idx={broken} records no work_ticket_idx" in caplog.text
 
 
 async def test_a_redispatch_waits_out_a_removal_of_its_database(seeded):

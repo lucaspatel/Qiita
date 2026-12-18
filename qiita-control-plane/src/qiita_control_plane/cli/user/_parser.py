@@ -79,6 +79,7 @@ from qiita_common.models.ena_import import (
     ENA_IMPORT_BATCH_LIST_MAX_LIMIT,
 )
 from qiita_common.placement_constants import DEFAULT_CAP_FRACTION
+from qiita_common.sylph_constants import SYLPH_REFERENCE_PARAMETER
 from qiita_common.work_ticket_constants import (
     FORCE_RESUBMIT_EXPLANATION,
 )
@@ -89,6 +90,7 @@ from .._host_contig_flag import add_user_host_contig_flag_subparsers
 from .._host_filter_profile import add_user_host_filter_profile_subparsers
 from .._reference_derivation import add_user_reference_derivation_subparsers
 from .._reference_exclusion import add_user_exclusion_subparsers
+from .._reference_handle import add_reference_argument
 from .._watch import DEFAULT_POLL_INTERVAL_SECONDS, DEFAULT_POLL_TIMEOUT_SECONDS
 from ._helpers import (
     _OUTPUT_FLAG,
@@ -119,10 +121,12 @@ from .biosample import (
     _RETURN_KEY_FLAG,
     _TSV_FILE_FLAG,
     _UNIQUE_FIELD_NAME_FLAG,
+    PREP_SAMPLE_LINK_COLUMN,
     _handle_biosample_bulk_create,
     _handle_biosample_bulk_link,
     _handle_biosample_create,
     _handle_biosample_lookup,
+    _handle_prep_sample_bulk_link,
 )
 from .ena_import import (
     _handle_ena_import_list,
@@ -180,6 +184,8 @@ from .sequencing import (
 from .stored_feature_table import (
     SELECT_KEY_CHOICES,
     SELECT_METHOD_CHOICES,
+    SELECT_VALUE_CHOICES,
+    SELECT_VALUE_HELP,
     _handle_feature_table_select,
 )
 from .study import (
@@ -237,7 +243,11 @@ def _add_follow_on_args(subparser: argparse.ArgumentParser) -> None:
     group.add_argument("--then-action-version", help="action_version of the follow-on ticket")
     group.add_argument(
         "--then-context-json",
-        help="the follow-on's action context as a JSON object (default {})",
+        help=(
+            "the follow-on's action context as a JSON object (default {}). Name a"
+            ' reference as \'{"sortmerna_reference": {"name": N, "version": V}}\';'
+            " the CLI sends it as sortmerna_reference_idx, the key that the action takes."
+        ),
     )
 
 
@@ -1380,6 +1390,37 @@ def _build_parser() -> argparse.ArgumentParser:
         read_path=f"{PATH_PREP_SAMPLE_PREFIX}{PATH_PREP_SAMPLE_STUDY_LIST}",
     )
 
+    p_prepsample_bulk_link = p_prepsample_sub.add_parser(
+        "bulk-link",
+        help=(
+            "Link existing prep_samples into a study, named by a TSV file or as a"
+            " sequenced pool's, in one all-or-nothing request"
+            " (POST /study/{S}/prep-sample/bulk-link)"
+        ),
+    )
+    _add_study_arg(p_prepsample_bulk_link)
+    prep_sample_link_selector = p_prepsample_bulk_link.add_mutually_exclusive_group(required=True)
+    prep_sample_link_selector.add_argument(
+        _TSV_FILE_FLAG,
+        type=Path,
+        help=(
+            f"tab-separated file with a header row; the column headed {PREP_SAMPLE_LINK_COLUMN!r}"
+            " holds one prep_sample idx per row, none repeated, and every other column is"
+            " ignored. Every one is linked, or none is."
+        ),
+    )
+    prep_sample_link_selector.add_argument(
+        "--sequenced-pool-idx",
+        type=int,
+        help=(
+            "link the pool's non-retired prep_samples whose biosample is linked to the"
+            " study; the others are listed under not_in_study. Nothing is linked if the"
+            " pool holds a non-retired prep_sample you may not link, or one whose"
+            " biosample is linked to the study and whose link to the study is retired"
+        ),
+    )
+    p_prepsample_bulk_link.set_defaults(handler=_handle_prep_sample_bulk_link)
+
     prep_sample_study_field_path = f"{PATH_STUDY_PREFIX}{PATH_PREP_SAMPLE_STUDY_FIELD_BY_STUDY}"
 
     p_prepsample_create_field = p_prepsample_sub.add_parser(
@@ -1570,11 +1611,13 @@ def _build_parser() -> argparse.ArgumentParser:
 
     # `processing list` / `show` / `samples` — the mask twin. See
     # `cli/user/processing.py` for which identity these discover and why.
-    p_processing = sub.add_parser("processing", help="Assembly-run discovery (read-only)")
+    p_processing = sub.add_parser(
+        "processing", help="Processing-run discovery: assembly, amplicon, sylph (read-only)"
+    )
     p_processing_sub = p_processing.add_subparsers(dest="processing_cmd", required=True)
     p_processing_list = p_processing_sub.add_parser(
         "list",
-        help="List assembly runs with their per-run prep_sample tallies (GET /processing)",
+        help="List processing runs with their per-run prep_sample tallies (GET /processing)",
     )
     p_processing_list.add_argument(
         "--sequenced-pool-idx",
@@ -1584,7 +1627,7 @@ def _build_parser() -> argparse.ArgumentParser:
     p_processing_list.add_argument(
         "--prep-sample-idx",
         type=int,
-        help="Only runs this prep_sample was assembled under",
+        help="Only runs this prep_sample was processed under",
     )
     p_processing_list.add_argument(
         "--status",
@@ -1595,7 +1638,7 @@ def _build_parser() -> argparse.ArgumentParser:
 
     p_processing_show = p_processing_sub.add_parser(
         "show",
-        help="Print one run's assembly config (GET /processing/{processing_idx})",
+        help="Print one run's config (GET /processing/{processing_idx})",
     )
     p_processing_show.add_argument("--processing-idx", type=int, required=True)
     p_processing_show.set_defaults(handler=_handle_processing_show)
@@ -1603,7 +1646,7 @@ def _build_parser() -> argparse.ArgumentParser:
     p_processing_samples = p_processing_sub.add_parser(
         "samples",
         help=(
-            "List the prep_samples assembled under one run, with their assembly state"
+            "List the prep_samples processed under one run, with their state in its gate"
             " (GET /processing/{processing_idx}/prep-sample)"
         ),
     )
@@ -1718,7 +1761,7 @@ def _build_parser() -> argparse.ArgumentParser:
 
     # `feature-table build` — the client-side recipe: two REST maps, two Flight
     # streams, the analytic, and the relabel to public handles, all on the caller's
-    # own machine. There is no --reference-idx: the alignment records
+    # own machine. There is no --reference: the alignment records
     # the reference it ran against.
     p_feature_table = sub.add_parser(
         "feature-table", help="Build a feature table from an alignment (client-side)"
@@ -2014,6 +2057,14 @@ def _build_parser() -> argparse.ArgumentParser:
         help="The method whose stored values make the table.",
     )
     p_ft_select.add_argument(
+        "--value",
+        choices=SELECT_VALUE_CHOICES,
+        help=(
+            "Which of the method's stored values the table carries; needed when the method"
+            f" stores more than one ({SELECT_VALUE_HELP})."
+        ),
+    )
+    p_ft_select.add_argument(
         "--parameter",
         action="append",
         metavar="KEY=VALUE",
@@ -2021,8 +2072,9 @@ def _build_parser() -> argparse.ArgumentParser:
             "Draw only on runs with this setting (repeatable). The method's runs over the"
             " cohort must agree on the settings that make features comparable; when they"
             " do not, the refusal lists the ones found to choose from. A reference setting"
-            f" ({SORTMERNA_REFERENCE_PARAMETER}) takes its name and version as JSON:"
-            f""" {SORTMERNA_REFERENCE_PARAMETER}='{{"name": "NAME", "version": "VERSION"}}'."""
+            f" ({SORTMERNA_REFERENCE_PARAMETER}, {SYLPH_REFERENCE_PARAMETER}) takes its name"
+            " and version as JSON:"
+            f""" {SYLPH_REFERENCE_PARAMETER}='{{"name": "NAME", "version": "VERSION"}}'."""
         ),
     )
     select_cohort = p_ft_select.add_mutually_exclusive_group(required=True)
@@ -2056,7 +2108,7 @@ def _build_parser() -> argparse.ArgumentParser:
         action="store_true",
         help=(
             "Keep only the features that the --taxonomy reference classifies at one rank or"
-            " more, in the table, its sequences and its lineage. Done on this machine, on"
+            " more, in the table, its sequences (if any) and its lineage. Done on this machine, on"
             " the table it downloaded; the identifier map still names every column, and"
             " the manifest records how many features were dropped."
         ),
@@ -2079,7 +2131,8 @@ def _build_parser() -> argparse.ArgumentParser:
         help=(
             "Where to write the table. The rest of the bundle is named after it:"
             " <stem>.exported-identifier.json, <stem>.manifest.json,"
-            " <stem>.sequences.parquet and, with --taxonomy, <stem>.taxonomy.parquet."
+            " <stem>.sequences.parquet for a method whose features are sequences and, with"
+            " --taxonomy, <stem>.taxonomy.parquet."
         ),
     )
     p_ft_select.set_defaults(handler=_handle_feature_table_select)
@@ -2108,8 +2161,9 @@ def _build_parser() -> argparse.ArgumentParser:
     target_group.add_argument(
         "--scope-target-json",
         help=(
-            "Verbatim scope_target as a JSON object — escape hatch for"
-            " non-prep_sample scope kinds (study_prep, reference)"
+            "The scope_target as a JSON object — escape hatch for"
+            " non-prep_sample scope kinds (study_prep, reference). Name a reference"
+            ' as \'{"kind": "reference", "reference": {"name": N, "version": V}}\'.'
         ),
     )
     p_ticket_submit.add_argument(
@@ -2120,7 +2174,10 @@ def _build_parser() -> argparse.ArgumentParser:
             ' \'{"fastq_path": "/abs/filename_prefix_R1.fastq",'
             ' "reverse_fastq_path": "/abs/filename_prefix_R2.fastq"}\' — each'
             " fastq basename must start with the sequenced-sample's"
-            " --pool-item-id."
+            " --pool-item-id. Name a reference as"
+            ' \'{"sylph_reference": {"name": N, "version": V}}\', the form'
+            " `ticket status` prints; it is sent as the sylph_reference_idx the"
+            " action takes."
         ),
     )
     p_ticket_submit.add_argument(
@@ -2318,8 +2375,8 @@ def _build_parser() -> argparse.ArgumentParser:
     p_reference_list = p_reference_sub.add_parser(
         "list",
         help=(
-            "List references (idx/name/version/status/is_host + built index types),"
-            " with optional filters — discover the idx for --host-rype-reference-idx etc."
+            "List references (name/version/status/is_host + built index types),"
+            " with optional filters — discover the name and version for --host-rype-reference etc."
         ),
     )
     p_reference_list.add_argument(
@@ -2341,11 +2398,12 @@ def _build_parser() -> argparse.ArgumentParser:
         "load",
         help=("Upload FASTA + optional inputs and run the reference-add workflow end-to-end"),
     )
-    # Reference selection — XOR enforced inside the handler so the help
-    # output reads cleanly; argparse's mutually_exclusive_group can't
-    # express "either A+B together, or C alone."
-    p_reference_load.add_argument("--name", help="New reference name (paired with --version)")
-    p_reference_load.add_argument("--version", help="New reference version (paired with --name)")
+    p_reference_load.add_argument(
+        "--name", required=True, help="Reference name (paired with --version)"
+    )
+    p_reference_load.add_argument(
+        "--version", required=True, help="Reference version (paired with --name)"
+    )
     p_reference_load.add_argument(
         "--kind",
         default="sequence_reference",
@@ -2353,9 +2411,12 @@ def _build_parser() -> argparse.ArgumentParser:
         help="Reference kind for newly-created references (default: sequence_reference)",
     )
     p_reference_load.add_argument(
-        "--reference-idx",
-        type=int,
-        help="Bind to an existing reference instead of creating one",
+        "--resume",
+        action="store_true",
+        help=(
+            "Load into the existing reference named by --name/--version instead of"
+            " creating it. Without --resume, a name and version already taken are refused."
+        ),
     )
     p_reference_load.add_argument(
         "--host",
@@ -2418,7 +2479,7 @@ def _build_parser() -> argparse.ArgumentParser:
             " references, so the new name would become a second genome for the sequence"
             " in every reference that holds it. Use it when the new names are intended,"
             " such as a sequence shared by two organisms. To retry a refused load, pass"
-            " --reference-idx set to the reference_idx the refused load printed."
+            " the same --name and --version with --resume."
         ),
     )
     # Index selection + build params, scoped by index type: rype knobs apply to
@@ -2514,13 +2575,17 @@ def _build_parser() -> argparse.ArgumentParser:
     # Parquet. A user feature (reference:read — both the member route and the
     # reference DoGet ticket route accept it), and the end-to-end verification that
     # a genome round-trips with all its contigs incl. a shared plasmid. One output
-    # file per genome: <reference_idx>.<genome_idx>.{fasta.gz|parquet}.
+    # file per genome: <name>_<version>.<genome_idx>.{fasta.gz|parquet} (`_export_file_stem`).
     p_reference_export = p_reference_sub.add_parser(
         "export",
         help="Export one or more genomes' sequences (FASTA.gz or Parquet)",
     )
-    p_reference_export.add_argument(
-        "--reference-idx", type=int, required=True, dest="reference_idx"
+    add_reference_argument(
+        p_reference_export,
+        "--reference",
+        dest="reference",
+        required=True,
+        help="The reference holding the genomes, by name and version.",
     )
     p_reference_export.add_argument(
         "--genome-idx",
@@ -2655,8 +2720,9 @@ def _build_parser() -> argparse.ArgumentParser:
         "--force",
         action="store_true",
         help=(
-            "Submit anyway when a COMPLETED bcl-convert ticket already exists"
-            f" for this pool, instead of being refused. {FORCE_RESUBMIT_EXPLANATION}"
+            "Submit anyway when a COMPLETED demux ticket (bcl-convert, golay-demux or"
+            " golay-demux-fastq, any version) already exists for this pool, instead of"
+            f" being refused. {FORCE_RESUBMIT_EXPLANATION}"
         ),
     )
     p_submit_bcl.set_defaults(handler=_handle_submit_bcl_convert)
@@ -2897,17 +2963,20 @@ def _build_parser() -> argparse.ArgumentParser:
             "Bundled operator gesture for the golay-demux workflow (Rapid 16S):"
             " mint (or reuse) a sequencing-run row, attach a sequenced-pool with"
             " the preflight blob, and submit ONE pool-scoped golay-demux ticket"
-            " over the run resolved from --instrument-run-id."
+            " over the run resolved from --instrument-run-id (or, in FASTQ mode, one"
+            " golay-demux-fastq ticket over the named FASTQs)."
         ),
         description=(
             "Submit a golay-demux work-ticket end-to-end. The run folder is resolved"
             " from --instrument-run-id server-side; the ticket converts it with a"
             " dummy sheet (every decodable read to Undetermined, the Golay I1 emitted)"
-            " and demuxes on the Golay barcode. The per-sample Golay barcode_map is"
-            " read from the preflight's amplicon_sample rows and carried in"
+            " and demuxes on the Golay barcode. In FASTQ mode (--index-reads) nothing is"
+            " resolved and a golay-demux-fastq ticket demuxes the named FASTQs. The"
+            " per-prep_sample Golay barcode_map is read from the preflight's"
+            " amplicon_sample rows and carried in"
             " action_context; at run time the runner re-checks it against the"
             " preflight stored on the pool and fails the ticket if it differs. Run +"
-            " pool are find-or-create and the per-sample roster is create-missing, so a"
+            " pool are find-or-create and the per-prep_sample roster is create-missing, so a"
             " re-run after a partial failure converges without operator cleanup."
         ),
     )
@@ -2917,7 +2986,8 @@ def _build_parser() -> argparse.ArgumentParser:
         help=(
             "The sequencing run id (the BCL run-folder name / RunInfo.xml <Run Id>)."
             " The control plane resolves it to the run folder and reads the instrument"
-            " identity from RunInfo.xml; the submitter never names a host path."
+            " identity from RunInfo.xml, so the submitter names no host path. In FASTQ"
+            " mode it is recorded as given."
         ),
     )
     p_submit_golay.add_argument(
@@ -2945,10 +3015,39 @@ def _build_parser() -> argparse.ArgumentParser:
         "--force",
         action="store_true",
         help=(
-            "Re-submit even when a COMPLETED golay-demux ticket already exists for"
-            " this pool (a re-run re-registers the pool's reads into the lake —"
-            " DuckLake has no uniqueness). Requires wet_lab_admin or system_admin."
+            "Re-submit even when a COMPLETED demux ticket (bcl-convert, golay-demux or"
+            " golay-demux-fastq, any version) already exists for this pool (a re-run"
+            " re-registers the pool's reads into the lake — DuckLake has no"
+            " uniqueness). Requires wet_lab_admin or system_admin."
         ),
+    )
+    p_submit_golay.add_argument(
+        "--sequenced-pool-idx",
+        type=int,
+        default=None,
+        help=(
+            "Create (or reuse) the pool at this explicit idx, in the band reserved"
+            f" below {LEGACY_IDX_RESERVED_CEILING} for preps carried over from legacy"
+            " Qiita. system_admin only. Omitted: a new pool's idx is minted."
+        ),
+    )
+    fastq = p_submit_golay.add_argument_group(
+        "FASTQ mode",
+        "For a run whose multiplexed FASTQs already exist and that has no BCL folder"
+        " (such as one carried over from legacy Qiita). --instrument-run-id is then"
+        " taken as given rather than resolved to a run folder, and the ticket is"
+        " golay-demux-fastq. The paths are absolute host paths, inside the directories"
+        " that the deploy allows ingest from (PATH_INGEST_ROOTS).",
+    )
+    fastq.add_argument("--index-reads", default=None, help="The Golay index-read (I1) FASTQ.")
+    fastq.add_argument("--forward-reads", default=None, help="The forward-read (R1) FASTQ.")
+    fastq.add_argument(
+        "--reverse-reads", default=None, help="The reverse-read (R2) FASTQ, if the run has one."
+    )
+    fastq.add_argument(
+        "--instrument-model",
+        default=None,
+        help="The run's instrument model (e.g. 'Illumina MiSeq'); recorded on the sequencing run.",
     )
     _add_follow_on_args(p_submit_golay)
     p_submit_golay.set_defaults(handler=_handle_submit_golay_demux)
@@ -3012,7 +3111,7 @@ def _build_parser() -> argparse.ArgumentParser:
             " as a read_mask over the reads bcl-convert already stored — this"
             " command does NOT parse FASTQ or re-store reads. The host reference"
             " is a property of THIS filtering config, not of the prep_sample:"
-            " --host-rype-reference-idx (with optional --host-minimap2-reference-idx)"
+            " --host-rype-reference (with optional --host-minimap2-reference)"
             " names the reference(s) every prep_sample in the pool is depleted against."
             " Omit them to run QC-only with host filtering disabled (a pass-through"
             " for the whole pool). Because reads are stored once and masks are"
@@ -3039,34 +3138,34 @@ def _build_parser() -> argparse.ArgumentParser:
         required=True,
         help="sequenced_pool_idx whose prep_samples to fan out over.",
     )
-    p_submit_hf.add_argument(
-        "--host-rype-reference-idx",
-        type=int,
-        default=None,
+    add_reference_argument(
+        p_submit_hf,
+        "--host-rype-reference",
+        dest="host_rype_reference",
         help=(
-            "ACTIVE host reference_idx whose rype (.ryxdi) index every prep_sample in"
+            "ACTIVE host reference whose rype (.ryxdi) index every prep_sample in"
             " the pool is depleted against for this submission. Omit to run the"
             " whole pool QC-only with host filtering disabled. Checked ACTIVE +"
             " carrying a rype index up front. Re-submitting the same pool against a"
             " different reference produces a second, side-by-side read mask."
         ),
     )
-    p_submit_hf.add_argument(
-        "--host-minimap2-reference-idx",
-        type=int,
-        default=None,
+    add_reference_argument(
+        p_submit_hf,
+        "--host-minimap2-reference",
+        dest="host_minimap2_reference",
         help=(
-            "Optional ACTIVE host reference_idx whose minimap2 (.mmi) index drives"
+            "Optional ACTIVE host reference whose minimap2 (.mmi) index drives"
             " the second host-filter pass on rype's survivors. Requires"
-            " --host-rype-reference-idx. Omit for a rype-only host filter."
+            " --host-rype-reference. Omit for a rype-only host filter."
         ),
     )
-    p_submit_hf.add_argument(
-        "--syndna-reference-idx",
-        type=int,
-        default=None,
+    add_reference_argument(
+        p_submit_hf,
+        "--syndna-reference",
+        dest="syndna_reference",
         help=(
-            "ACTIVE reference_idx whose minimap2 (.mmi) index identifies SynDNA"
+            "ACTIVE reference whose minimap2 (.mmi) index identifies SynDNA"
             " spike-ins. REQUIRED for a PacBio absquant pool (sheet_type"
             " pacbio_absquant); rejected otherwise. Build it with --no-rype-index"
             " --minimap2-preset map-hifi (the spike-in inserts are the subject"
@@ -3078,7 +3177,7 @@ def _build_parser() -> argparse.ArgumentParser:
         action="store_true",
         help=(
             "Bypass per-prep_sample host-filter resolution entirely and apply the given"
-            " --host-*-reference-idx pool-wide, blanks included (with none given,"
+            " --host-*-reference pool-wide, blanks included (with none given,"
             " disable host filtering pool-wide). The escape hatch for when a prep_sample's"
             " host_taxon_id metadata is wrong or absent and you know better."
         ),
@@ -3115,8 +3214,8 @@ def _build_parser() -> argparse.ArgumentParser:
         description=(
             "Plan + submit a pool's read masking as bulk BLOCKS in a single server"
             " call. Same filtering semantics and preflight as"
-            " submit-host-filter-pool — --host-rype-reference-idx (with optional"
-            " --host-minimap2-reference-idx) names the reference(s) every prep_sample is"
+            " submit-host-filter-pool — --host-rype-reference (with optional"
+            " --host-minimap2-reference) names the reference(s) every prep_sample is"
             " depleted against, or omit both for a QC-only pass-through; each is"
             " checked ACTIVE + carrying its index up front — but the server"
             " partitions the pool by mask identity, tiles each partition into fixed"
@@ -3139,22 +3238,22 @@ def _build_parser() -> argparse.ArgumentParser:
         required=True,
         help="sequenced_pool_idx whose prep_samples to tile into blocks.",
     )
-    p_submit_block.add_argument(
-        "--host-rype-reference-idx",
-        type=int,
-        default=None,
+    add_reference_argument(
+        p_submit_block,
+        "--host-rype-reference",
+        dest="host_rype_reference",
         help=(
-            "ACTIVE host reference_idx whose rype (.ryxdi) index every prep_sample in the"
+            "ACTIVE host reference whose rype (.ryxdi) index every prep_sample in the"
             " pool is depleted against. Omit to plan the whole pool QC-only."
         ),
     )
-    p_submit_block.add_argument(
-        "--host-minimap2-reference-idx",
-        type=int,
-        default=None,
+    add_reference_argument(
+        p_submit_block,
+        "--host-minimap2-reference",
+        dest="host_minimap2_reference",
         help=(
-            "Optional ACTIVE host reference_idx whose minimap2 (.mmi) index drives"
-            " the second host-filter pass. Requires --host-rype-reference-idx."
+            "Optional ACTIVE host reference whose minimap2 (.mmi) index drives"
+            " the second host-filter pass. Requires --host-rype-reference."
         ),
     )
     p_submit_block.add_argument(
@@ -3162,7 +3261,7 @@ def _build_parser() -> argparse.ArgumentParser:
         action="store_true",
         help=(
             "Bypass per-prep_sample host-filter resolution and apply the given"
-            " --host-*-reference-idx pool-wide (with none given, disable host"
+            " --host-*-reference pool-wide (with none given, disable host"
             " filtering pool-wide)."
         ),
     )
@@ -3187,7 +3286,7 @@ def _build_parser() -> argparse.ArgumentParser:
         description=(
             "Plan + submit a pool's bulk-block sharded alignment. Aligns the prep_samples"
             " whose reads are masked-complete under --mask-idx against the sharded"
-            " --reference-idx, tiling them into blocks and dispatching one"
+            " --reference, tiling them into blocks and dispatching one"
             " work-ticket per block under the per-alignment fan-out throttle."
             " Alignment does NOT re-derive the mask config: you name the mask the"
             " reads were produced under, so a pool masked any way (per-prep_sample or"
@@ -3210,12 +3309,13 @@ def _build_parser() -> argparse.ArgumentParser:
         required=True,
         help="sequenced_pool_idx whose masked prep_samples to align.",
     )
-    p_submit_align.add_argument(
-        "--reference-idx",
-        type=int,
+    add_reference_argument(
+        p_submit_align,
+        "--reference",
+        dest="reference",
         required=True,
         help=(
-            "ACTIVE reference_idx to align against. Must be sharded (router +"
+            "ACTIVE reference to align against. Must be sharded (router +"
             " per-aligner shard indexes built); the server refuses with 409"
             " otherwise."
         ),
@@ -3260,7 +3360,8 @@ def _build_parser() -> argparse.ArgumentParser:
             " `fully_processed` is set when every sequenced_sample is ingested and"
             " processed, and at least one has stored reads; `ingest_complete` and"
             " `complete` (host-masking) report the two stages alone. `demux_state` is"
-            " the pool's bcl-convert or golay-demux ticket's state, `not_applicable`"
+            " the state of the pool's demux ticket (bcl-convert, golay-demux or"
+            " golay-demux-fastq), `not_applicable`"
             " for a pool loaded without one. Compute-on-read: it never drifts when a"
             " sequenced_sample is re-processed, withdrawn, or deleted."
         ),

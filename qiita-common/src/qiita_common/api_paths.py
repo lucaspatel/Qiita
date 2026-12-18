@@ -339,6 +339,9 @@ class LibraryPrimitive(StrEnum):
     # workflow that declares it. See
     # qiita_control_plane.actions.library.finalize_sylph_sample_gate.
     FINALIZE_SYLPH_SAMPLE = "finalize-sylph-sample"
+    # Sylph: mint the public QM identifier of the ticket's processed sample, as the
+    # ticket's originator. See qiita_control_plane.actions.library.mint_sylph_identifiers.
+    MINT_SYLPH_IDENTIFIERS = "mint-sylph-identifiers"
 
 
 # =============================================================================
@@ -507,9 +510,9 @@ def compute_upload_staging_path(staging_root: Path, upload_idx: int) -> Path:
 def compute_reads_staging_path(staging_root: Path, prep_sample_idx: int) -> Path:
     """Canonical filesystem path for a prep_sample's durable staged reads.
 
-    The bcl-convert ``ingest_reads`` step writes each sample's full
-    ``read.parquet`` here once (in addition to registering it into the
-    DuckLake ``read`` table). It is the input the repeatable read-mask
+    A read-storage job writes each prep_sample's full reads here once, as a
+    directory of parts (in addition to registering them into the DuckLake
+    ``read`` table). It is the input the repeatable read-mask
     workflow binds as ``reads`` — masks read the stored sequences from
     this stable, prep_sample-addressable copy rather than re-deriving
     them from FASTQ, so a second host reference is a new mask over the
@@ -680,8 +683,7 @@ URL_ALIGNMENT_COHORT_DOGET = f"{URL_ALIGNMENT_PREFIX}{PATH_ALIGNMENT_COHORT_DOGE
 # /definition-group/* — per-sample resolution across a definition group
 # =============================================================================
 # POST .../resolve: the member of a mask, alignment or processing group that each
-# named prep_sample resolves to (human, prep_sample:read, VIEWER on every study of
-# every prep_sample).
+# named prep_sample resolves to (human, prep_sample:read, VIEWER on each prep_sample).
 
 PATH_DEFINITION_GROUP_PREFIX = "/definition-group"
 PATH_DEFINITION_GROUP_RESOLVE = "/resolve"
@@ -1231,6 +1233,9 @@ PATH_PREP_SAMPLE_RETIRED = "/{prep_sample_idx}/retired"
 # (PATCH).
 PATH_PREP_SAMPLE_STUDY_FIELD_BY_STUDY = "/{study_idx}/prep-sample-field"
 PATH_PREP_SAMPLE_STUDY_FIELD_BY_IDX = "/{study_idx}/prep-sample-field/{study_field_idx}"
+# Link existing prep_samples into the study, all or nothing (POST). Hangs off the
+# /study router, like the biosample bulk link it follows.
+PATH_PREP_SAMPLE_BULK_LINK_BY_STUDY = "/{study_idx}/prep-sample/bulk-link"
 
 # =============================================================================
 # /exported-identifier — the public handle a published table carries per sample
@@ -1292,6 +1297,7 @@ URL_PREP_SAMPLE_STUDY_LIST = f"{URL_PREP_SAMPLE_PREFIX}{PATH_PREP_SAMPLE_STUDY_L
 URL_PREP_SAMPLE_RETIRED = f"{URL_PREP_SAMPLE_PREFIX}{PATH_PREP_SAMPLE_RETIRED}"
 URL_PREP_SAMPLE_STUDY_FIELD_BY_STUDY = f"{URL_STUDY_PREFIX}{PATH_PREP_SAMPLE_STUDY_FIELD_BY_STUDY}"
 URL_PREP_SAMPLE_STUDY_FIELD_BY_IDX = f"{URL_STUDY_PREFIX}{PATH_PREP_SAMPLE_STUDY_FIELD_BY_IDX}"
+URL_PREP_SAMPLE_BULK_LINK_BY_STUDY = f"{URL_STUDY_PREFIX}{PATH_PREP_SAMPLE_BULK_LINK_BY_STUDY}"
 
 
 # =============================================================================

@@ -32,7 +32,7 @@ The live deployment partitions `study.idx`, `prep_sample.idx` and `sequenced_poo
 
 Schema migrations fast-forward the implicit identity sequences for `qiita.study.idx`, `qiita.prep_sample.idx` and `qiita.sequenced_pool.idx` past the reserved block; existing rows in `[1, 25000)` are untouched. The threshold itself is pinned on each column in the Postgres catalog via `COMMENT ON COLUMN`, so `\d+ qiita.study`, `\d+ qiita.prep_sample` and `\d+ qiita.sequenced_pool` surface the invariant without consulting the migration history. The bump is one-way: the down steps of the migrations that made it drop their column comments and leave the sequences where they are, because rewinding a sequence would reissue ids already minted.
 
-A study enters the reserved band through `POST /api/v1/study` with an explicit `study_idx` (`qiita study create --study-idx`), which only a system_admin may send. The ceiling the API checks against is `LEGACY_IDX_RESERVED_CEILING` in `qiita_common.models.study`. No path writes an explicit `prep_sample.idx` or `sequenced_pool.idx`.
+A study enters the reserved band through `POST /api/v1/study` with an explicit `study_idx` (`qiita study create --study-idx`), and a sequenced_pool through `POST /api/v1/sequencing-run/{sequencing_run_idx}/sequenced-pool` with an explicit `sequenced_pool_idx`; only a system_admin may send either. The ceiling the API checks against is `LEGACY_IDX_RESERVED_CEILING` in `qiita_common.models.study`. No path writes an explicit `prep_sample.idx`.
 
 The reservation is intentionally scoped to `study` and `prep_sample` — those are the identifiers legacy callers will continue to quote — and `sequenced_pool`, the closest analog of a legacy prep, so legacy preps can migrate into pools under their ids. Adjacent rows (`biosample`, `sequenced_sample`, `sequencing_run`, `prep_protocol`, the per-row `*_metadata` / `*_field_exception` tables, references) receive freshly-minted identifiers during the legacy import rather than preserving their originals, so their identity sequences are left on the default start.
 
@@ -307,12 +307,21 @@ bypass role reads every study.
 
 A read or mint that names prep_samples outside a study's path (a cohort in the
 request body, a prep_sample idx, a study named in the query, or the prep_samples
-of a pool or run) admits a prep_sample only when the rule holds on every study
-it is still linked to (`auth.guards.filter_prep_samples_caller_can_read`). A discovery read leaves out
-a prep_sample that fails it, and a mint or a read of one prep_sample refuses.
-A read under a study's path (`/api/v1/study/{idx}/…`) decides on that study
-alone: a prep_sample linked to it is readable there even when it is also linked
-to a study the caller cannot read.
+of a pool or run) admits a prep_sample when the rule holds on any one study it is
+still linked to (`auth.guards.filter_prep_samples_caller_can_read`). A discovery
+read leaves out a prep_sample that fails it, and a mint or a read of one
+prep_sample refuses. A read under a study's path (`/api/v1/study/{idx}/…`)
+decides on that study alone. Both rules admit a prep_sample linked to a study the
+caller can read.
+
+Access follows the prep_sample, not its biosample. A biosample in a public study
+and a private one can have prep_samples linked to either: those linked to the
+public study are readable by every signed-in caller, and one linked to the
+private study alone only by that study's readers. Linking a prep_sample into
+another study opens it to that study's readers. A link is made with the
+prep_sample, by whichever path creates it, or later by
+`POST /api/v1/study/{idx}/prep-sample/bulk-link`, whose gate says who may share an
+existing prep_sample.
 
 A biosample's global record (`GET /api/v1/biosample/{idx}`) is readable by its
 owner, and through any one active link to a study whose data the caller may

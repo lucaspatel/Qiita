@@ -144,6 +144,7 @@ from ..repositories.mask_definition import (
     transition_mask_definition_status,
 )
 from ..repositories.reference_derivation import get_derivation
+from ..repositories.reference_handle import reference_label
 from ..repositories.syndna_read_count import (
     fetch_mask_syndna_references,
     fetch_syndna_export_roster,
@@ -448,8 +449,8 @@ async def get_syndna_read_count_route(
     response is marked `deprecated`.
 
     **Authorization is all-or-nothing, never narrowed**, because the response is a
-    table: every study that a selected prep_sample is linked to must admit the
-    caller at ``Tier.VIEWER`` (403 otherwise; wet_lab_admin and above bypass). A named study and
+    table: the caller must read every selected prep_sample at ``Tier.VIEWER``
+    (`filter_prep_samples_caller_can_read`; 403 otherwise). A named study and
     named prep_samples are authorized before any lookup, so a 403 rather than a 404
     or 409 answers a selector the caller cannot read (a study that does not exist
     selects nothing: 404, or 409 when prep_samples are also named). A pool-only
@@ -569,7 +570,8 @@ async def get_syndna_read_count_route(
                 status_code=409,
                 detail=(
                     f"stored counts for prep_sample {c['prep_sample_idx']} name feature"
-                    f" {c['feature_idx']}, which is not in SynDNA reference {reference_idx}"
+                    f" {c['feature_idx']}, which is not in SynDNA reference"
+                    f" {await reference_label(pool, reference_idx)}"
                 ),
             )
         counts[c["prep_sample_idx"]][position] = c["read_count"]

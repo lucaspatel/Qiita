@@ -27,6 +27,7 @@ import asyncpg
 import duckdb
 import pytest
 from qiita_common.actions import (
+    ASSEMBLY_SAMPLE_TABLE,
     FASTQ_TO_PARQUET_ACTION_ID,
     LONG_READ_ASSEMBLY_ACTION_ID,
     READ_MASK_ACTION_ID,
@@ -335,18 +336,21 @@ async def pending_work_ticket(postgres_pool, reference_add_action, reference_idx
     action_id, version = reference_add_action
     fasta = tmp_path / "input.fasta"
     fasta.write_text(">seq1\nACGT\n")
+    originator_principal_idx = 1
     idx = await postgres_pool.fetchval(
         "INSERT INTO qiita.work_ticket ("
         "  action_id, action_version, originator_principal_idx,"
         "  scope_target_kind, reference_idx, action_context"
-        ") VALUES ($1, $2, 1, 'reference', $3, $4::jsonb) RETURNING work_ticket_idx",
+        ") VALUES ($1, $2, $3, 'reference', $4, $5::jsonb) RETURNING work_ticket_idx",
         action_id,
         version,
+        originator_principal_idx,
         reference_idx,
         json.dumps({"fasta_path": str(fasta)}),
     )
     yield {
         "work_ticket_idx": idx,
+        "originator_principal_idx": originator_principal_idx,
         "reference_idx": reference_idx,
         "fasta_path": fasta,
         "action": (action_id, version),
@@ -4536,7 +4540,8 @@ async def test_resolve_host_filter_two_reference_minimap2_missing_its_index(
 
 
 async def test_resolve_host_filter_two_reference_unknown_rype_reference(postgres_pool):
-    """An unknown host_rype_reference_idx → BAD_INPUT naming the field."""
+    """An unknown host_rype_reference_idx → BAD_INPUT naming the field, not the idx:
+    fastq-to-parquet is open to the `user` role, whose CLI never shows a reference_idx."""
     from qiita_control_plane.runner import _resolve_host_filter_indexes
 
     with pytest.raises(BackendFailure) as ei:
@@ -4548,7 +4553,8 @@ async def test_resolve_host_filter_two_reference_unknown_rype_reference(postgres
             },
         )
     assert ei.value.kind == FailureKind.BAD_INPUT
-    assert "host_rype_reference_idx" in ei.value.reason
+    assert "the reference given as host_rype_reference_idx does not exist" in ei.value.reason
+    assert "999999999" not in ei.value.reason
 
 
 async def test_resolve_host_filter_two_reference_rejects_mixed_layouts(
@@ -4693,6 +4699,34 @@ async def test_resolve_qc_adapters_writes_parquet(
     assert rows == [(7, "AGATGGGG"), (9, "CTGTCTC")]
 
 
+async def test_resolve_qc_adapters_fetch_failure_names_the_reference(
+    postgres_pool, reference_idx, tmp_path, monkeypatch
+):
+    """A DoGet failure's reason names the adapter reference by name and version: the
+    ticket is fastq-to-parquet's, a workflow the `user` role runs."""
+    from qiita_control_plane import runner
+
+    await _make_adapter_reference(postgres_pool, reference_idx)
+    name, version = await postgres_pool.fetchrow(
+        "SELECT name, version FROM qiita.reference WHERE reference_idx = $1", reference_idx
+    )
+
+    def fail(_url, _ticket):
+        raise RuntimeError("data plane down")
+
+    monkeypatch.setattr(runner, "_do_get_reference_sequence_chunks", fail)
+    with pytest.raises(BackendFailure) as ei:
+        await runner._resolve_qc_adapters(
+            postgres_pool,
+            default_adapter_reference_idx=reference_idx,
+            data_plane_url="grpc://unused",
+            signing_key=b"x" * 32,
+            workspace=tmp_path,
+        )
+    assert f"adapter sequences for reference {name} {version} from" in ei.value.reason
+    assert f"reference {reference_idx} " not in ei.value.reason
+
+
 async def test_resolve_qc_adapters_unconfigured(postgres_pool, tmp_path):
     """No configured default → SUBMISSION BAD_INPUT (no DB lookup needed)."""
     from qiita_control_plane import runner
@@ -4801,6 +4835,11 @@ async def test_resolve_sortmerna_ref_non_active(postgres_pool, reference_idx, tm
     )
     assert "'pending'" in failure.reason
     assert "SortMeRNA" in failure.reason
+    name, version = await postgres_pool.fetchrow(
+        "SELECT name, version FROM qiita.reference WHERE reference_idx = $1", reference_idx
+    )
+    # amplicon is open to users, so the refusal names the reference as they do.
+    assert f"reference {name} {version} status is 'pending'" in failure.reason
 
 
 async def test_resolve_sortmerna_ref_wrong_kind(postgres_pool, reference_idx, tmp_path):
@@ -5149,7 +5188,7 @@ async def test_stage_shard_mapping_raises_when_no_assignment(
 
 
 async def test_plan_shards_arm_stages_router_on_fanout(
-    postgres_pool, reference_idx, tmp_path, monkeypatch
+    postgres_pool, reference_idx, pending_work_ticket, tmp_path, monkeypatch
 ):
     """On a real fan-out (N > 0) the plan-shards arm returns router_pending True
     and a staged shard_mapping Parquet built from the shard assignment. The
@@ -5163,11 +5202,13 @@ async def test_plan_shards_arm_stages_router_on_fanout(
     entry = WorkflowAction(kind="action", name="plan-shards", inputs=[], outputs=[])
     ref_scope = {"kind": "reference", "reference_idx": reference_idx}
     # Seed the assignment the fan-out would have written; the arm stages the
-    # mapping from it. (plan_and_submit_shards is stubbed, so no work_ticket /
-    # status transition is needed.)
+    # mapping from it. plan_and_submit_shards is stubbed, so the ticket row is read
+    # only for its originator.
     feats = await _add_shard_members(postgres_pool, reference_idx, [0, 1])
+    seen = {}
 
     async def fake_fanout(pool, ref, **kwargs):
+        seen["originator"] = kwargs["originator_principal_idx"]
         return {"reference_idx": ref, "shards": 2, "tickets": [10, 11]}
 
     monkeypatch.setattr(
@@ -5179,7 +5220,7 @@ async def test_plan_shards_arm_stages_router_on_fanout(
             run_context(
                 pool=postgres_pool,
                 scope_target=ref_scope,
-                work_ticket_idx=1,
+                work_ticket_idx=pending_work_ticket["work_ticket_idx"],
                 signing_key=b"x" * 32,
                 data_plane_url="grpc://unused:1",
                 dispatch_cb=lambda _idx: None,
@@ -5189,6 +5230,7 @@ async def test_plan_shards_arm_stages_router_on_fanout(
             tmp_path,
         )
         assert out["router_pending"] is True
+        assert seen["originator"] == pending_work_ticket["originator_principal_idx"]
         with duckdb.connect(":memory:") as con:
             rows = con.execute(
                 f"SELECT bucket_name FROM read_parquet('{out['shard_mapping']}')"
@@ -5205,7 +5247,7 @@ async def test_plan_shards_arm_stages_router_on_fanout(
 
 
 async def test_plan_shards_arm_raises_on_zero_shards_when_requested(
-    postgres_pool, reference_idx, tmp_path, monkeypatch
+    postgres_pool, reference_idx, pending_work_ticket, tmp_path, monkeypatch
 ):
     """An EXPLICIT shard_index=true request that yields N == 0 shardable features
     (no genomes / no genome map) FAILS the ticket rather than finalizing an
@@ -5229,7 +5271,7 @@ async def test_plan_shards_arm_raises_on_zero_shards_when_requested(
             run_context(
                 pool=postgres_pool,
                 scope_target=ref_scope,
-                work_ticket_idx=1,
+                work_ticket_idx=pending_work_ticket["work_ticket_idx"],
                 signing_key=b"x" * 32,
                 data_plane_url="grpc://unused:1",
                 dispatch_cb=lambda _idx: None,
@@ -5471,7 +5513,7 @@ async def test_run_workflow_fails_ticket_on_host_filter_resolution_error(
         backend = FakeBackendClient()  # no step should run; resolution fails first
         # run_workflow marks the ticket FAILED AND re-raises (same as any
         # submission-stage failure), so assert both the raise and the row.
-        with pytest.raises(BackendFailure, match="999999999"):
+        with pytest.raises(BackendFailure, match="host_reference_idx does not exist"):
             await _run(work_ticket_idx, postgres_pool, backend, tmp_path / "ws")
 
         row = await postgres_pool.fetchrow(
@@ -5484,7 +5526,7 @@ async def test_run_workflow_fails_ticket_on_host_filter_resolution_error(
         assert row["failure_type"] == "permanent"
         assert row["failure_stage"] == "submission"
         assert row["failure_step_name"] is None
-        assert "999999999" in row["failure_reason"]
+        assert "host_reference_idx does not exist" in row["failure_reason"]
         # Resolution failed before the step loop — no step was dispatched.
         assert backend.calls == []
     finally:
@@ -7790,7 +7832,7 @@ async def test_assembly_gate_is_pending_at_mint_then_completed_at_the_terminal_a
     async def _record_gate(**kwargs):
         seen.append(
             await postgres_pool.fetchval(
-                "SELECT state FROM qiita.assembly_sample WHERE prep_sample_idx = $1",
+                f"SELECT state FROM {ASSEMBLY_SAMPLE_TABLE} WHERE prep_sample_idx = $1",
                 prep_sample_idx,
             )
         )
@@ -7808,7 +7850,7 @@ async def test_assembly_gate_is_pending_at_mint_then_completed_at_the_terminal_a
         )
         assert (
             await postgres_pool.fetchval(
-                "SELECT state FROM qiita.assembly_sample WHERE prep_sample_idx = $1",
+                f"SELECT state FROM {ASSEMBLY_SAMPLE_TABLE} WHERE prep_sample_idx = $1",
                 prep_sample_idx,
             )
             == "completed"
@@ -7842,7 +7884,7 @@ async def test_assembly_gate_closes_at_no_data_when_a_step_produced_none(
         )
         assert (
             await postgres_pool.fetchval(
-                "SELECT state FROM qiita.assembly_sample WHERE prep_sample_idx = $1",
+                f"SELECT state FROM {ASSEMBLY_SAMPLE_TABLE} WHERE prep_sample_idx = $1",
                 prep_sample_idx,
             )
             == "no_data"
@@ -7900,7 +7942,7 @@ async def test_assembly_gate_write_that_raises_leaves_a_recoverable_ticket(
         ) == (None, None, None)
         assert (
             await postgres_pool.fetchval(
-                "SELECT state FROM qiita.assembly_sample WHERE prep_sample_idx = $1",
+                f"SELECT state FROM {ASSEMBLY_SAMPLE_TABLE} WHERE prep_sample_idx = $1",
                 prep_sample_idx,
             )
             == "pending"
@@ -7922,7 +7964,7 @@ async def test_assembly_gate_write_that_raises_leaves_a_recoverable_ticket(
         )
         assert (
             await postgres_pool.fetchval(
-                "SELECT state FROM qiita.assembly_sample WHERE prep_sample_idx = $1",
+                f"SELECT state FROM {ASSEMBLY_SAMPLE_TABLE} WHERE prep_sample_idx = $1",
                 prep_sample_idx,
             )
             == "no_data"
@@ -7951,7 +7993,7 @@ async def test_assembly_gate_is_absent_when_no_data_precedes_the_mint(
         )
         assert (
             await postgres_pool.fetchval(
-                "SELECT count(*) FROM qiita.assembly_sample WHERE prep_sample_idx = $1",
+                f"SELECT count(*) FROM {ASSEMBLY_SAMPLE_TABLE} WHERE prep_sample_idx = $1",
                 prep_sample_idx,
             )
             == 0
@@ -7993,7 +8035,7 @@ async def test_assembly_gate_ignores_a_processing_idx_from_action_context(
     # A live 'pending' row under the submitted key, as a concurrent run of that
     # identity over this sample would have left.
     await postgres_pool.execute(
-        "INSERT INTO qiita.assembly_sample (processing_idx, prep_sample_idx, state)"
+        f"INSERT INTO {ASSEMBLY_SAMPLE_TABLE} (processing_idx, prep_sample_idx, state)"
         " VALUES ($1, $2, 'pending')",
         other,
         prep_sample_idx,
@@ -8009,7 +8051,7 @@ async def test_assembly_gate_ignores_a_processing_idx_from_action_context(
         )
         assert (
             await postgres_pool.fetchval(
-                "SELECT state FROM qiita.assembly_sample"
+                f"SELECT state FROM {ASSEMBLY_SAMPLE_TABLE}"
                 " WHERE processing_idx = $1 AND prep_sample_idx = $2",
                 other,
                 prep_sample_idx,
@@ -8018,7 +8060,7 @@ async def test_assembly_gate_ignores_a_processing_idx_from_action_context(
         )
     finally:
         await postgres_pool.execute(
-            "DELETE FROM qiita.assembly_sample WHERE processing_idx = $1", other
+            f"DELETE FROM {ASSEMBLY_SAMPLE_TABLE} WHERE processing_idx = $1", other
         )
         await teardown()
         await postgres_pool.execute("DELETE FROM qiita.processing WHERE processing_idx = $1", other)
@@ -8058,7 +8100,7 @@ async def test_assembly_gate_ignores_an_action_context_processing_idx_that_does_
         )
         assert (
             await postgres_pool.fetchval(
-                "SELECT count(*) FROM qiita.assembly_sample WHERE prep_sample_idx = $1",
+                f"SELECT count(*) FROM {ASSEMBLY_SAMPLE_TABLE} WHERE prep_sample_idx = $1",
                 prep_sample_idx,
             )
             == 0
@@ -8098,7 +8140,7 @@ async def test_assembly_gate_declared_without_a_threaded_processing_idx_fails_at
         assert "processing_idx" in row["failure_reason"]
         assert (
             await postgres_pool.fetchval(
-                "SELECT count(*) FROM qiita.assembly_sample WHERE prep_sample_idx = $1",
+                f"SELECT count(*) FROM {ASSEMBLY_SAMPLE_TABLE} WHERE prep_sample_idx = $1",
                 prep_sample_idx,
             )
             == 0
@@ -8143,7 +8185,7 @@ async def test_assembly_gate_backstop_refuses_the_pair_validation_cannot_produce
         assert row["failure_stage"] == "submission"
         assert (
             await postgres_pool.fetchval(
-                "SELECT count(*) FROM qiita.assembly_sample WHERE prep_sample_idx = $1",
+                f"SELECT count(*) FROM {ASSEMBLY_SAMPLE_TABLE} WHERE prep_sample_idx = $1",
                 prep_sample_idx,
             )
             == 0
@@ -8174,7 +8216,7 @@ async def test_assembly_gate_reopens_a_no_data_row_for_a_re_run_of_the_same_iden
     try:
         await _run(first_ticket_idx, postgres_pool, backend, tmp_path / "ws1")
         first_gate = await postgres_pool.fetchrow(
-            "SELECT processing_idx, state FROM qiita.assembly_sample WHERE prep_sample_idx = $1",
+            f"SELECT processing_idx, state FROM {ASSEMBLY_SAMPLE_TABLE} WHERE prep_sample_idx = $1",
             prep_sample_idx,
         )
         assert first_gate["state"] == "no_data"
@@ -8204,7 +8246,7 @@ async def test_assembly_gate_reopens_a_no_data_row_for_a_re_run_of_the_same_iden
         async def _record_gate_then_fail(**_kwargs):
             seen.append(
                 await postgres_pool.fetchval(
-                    "SELECT state FROM qiita.assembly_sample WHERE prep_sample_idx = $1",
+                    f"SELECT state FROM {ASSEMBLY_SAMPLE_TABLE} WHERE prep_sample_idx = $1",
                     prep_sample_idx,
                 )
             )
@@ -8216,7 +8258,7 @@ async def test_assembly_gate_reopens_a_no_data_row_for_a_re_run_of_the_same_iden
 
         assert seen == ["pending"]
         second_gate = await postgres_pool.fetchrow(
-            "SELECT processing_idx, state FROM qiita.assembly_sample WHERE prep_sample_idx = $1",
+            f"SELECT processing_idx, state FROM {ASSEMBLY_SAMPLE_TABLE} WHERE prep_sample_idx = $1",
             prep_sample_idx,
         )
         assert second_gate["processing_idx"] == first_gate["processing_idx"]
@@ -8260,7 +8302,7 @@ async def test_assembly_gate_keeps_completed_and_logs_when_a_later_run_finds_non
     try:
         await _run(first_ticket_idx, postgres_pool, backend, tmp_path / "ws1")
         first_gate = await postgres_pool.fetchrow(
-            "SELECT processing_idx, state FROM qiita.assembly_sample WHERE prep_sample_idx = $1",
+            f"SELECT processing_idx, state FROM {ASSEMBLY_SAMPLE_TABLE} WHERE prep_sample_idx = $1",
             prep_sample_idx,
         )
         assert first_gate["state"] == "completed"
@@ -8299,7 +8341,7 @@ async def test_assembly_gate_keeps_completed_and_logs_when_a_later_run_finds_non
             == "no_data"
         )
         second_gate = await postgres_pool.fetchrow(
-            "SELECT processing_idx, state FROM qiita.assembly_sample WHERE prep_sample_idx = $1",
+            f"SELECT processing_idx, state FROM {ASSEMBLY_SAMPLE_TABLE} WHERE prep_sample_idx = $1",
             prep_sample_idx,
         )
         assert second_gate["processing_idx"] == first_gate["processing_idx"]
