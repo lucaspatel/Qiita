@@ -90,6 +90,26 @@ describe('convert_to_zip', () => {
     expect(out.parts).toEqual(['README.md', 'audit', 'fixed', 'original']);
   });
 
+  it('carries a katharoseq control\'s metadata onto the pre-prep: its cell count, and the rest as extra columns', () => {
+    const k = convert({
+      'meta.txt': tsv([
+        ['sample_name', 'qiita_study_id', 'sample_type', 'tube_id', 'katharoseq_cell_count', 'katharoseq_strain', 'katharoseq_batch_information'],
+        ['12345.s1', '12345', 'stool', '12345', '', '', ''],
+        ['12345.KATHARO.1', '12345', 'control positive', '', '3000', 'Paracoccus denitrificans', 'batch 7']
+      ]),
+      'prep.txt': tsv([
+        ['sample_name', 'barcode', 'project_name', 'TubeCode', 'control_description'],
+        ['s1', 'AAAA', 'Study_12345', '0000012345', ''],
+        ['KATHARO.1', 'CCCC', 'Study_12345', '0000077777', '']
+      ])
+    });
+    const [head, ...rows] = k.fixed['prep.txt'].trim().split('\n').map((l) => l.split('\t'));
+    const row = Object.fromEntries(head.map((h, c) => [h, rows[1][c]]));
+    expect(row).toMatchObject({ number_of_cells: '3000', katharoseq_strain: 'Paracoccus denitrificans', katharoseq_batch_information: 'batch 7' });
+    expect(head).not.toContain('katharoseq_cell_count');
+    expect(k.fixed['meta.txt']).not.toContain('KATHARO.1');
+  });
+
   it('names a file it cannot read', () => {
     expect(() => convert({ 'meta.txt': META, 'notes.txt': 'just some words\n' })).toThrow('notes.txt: not a tab-separated sheet');
     expect(() => convert({ 'meta.txt': META })).toThrow(/one pre-prep sheet/);

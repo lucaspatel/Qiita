@@ -29,6 +29,10 @@ TUBE_COLUMN = re.compile(r"^(matrix_)?tube_?(id|code)$|^tubecode$", re.I)
 BLANK_TYPE = re.compile(r"blank", re.I)
 CONTROL_TYPE = re.compile(r"blank|control", re.I)
 META_CELL_COUNT = "katharoseq_cell_count"
+# Any other katharoseq metadata column (strain, aliquot volume, batch) has no pre-flight
+# column of its own; carried onto the pre-prep, it lands verbatim in the pre-flight's
+# legacy_extra_column, so nothing about a control is lost.
+META_KATHAROSEQ = re.compile(r"^katharoseq_", re.I)
 PLACEHOLDER = re.compile(
     r"^(|not applicable|not provided|not collected|control sample|tbd|na|n/a|none|missing:.*)$",
     re.I,
@@ -104,6 +108,37 @@ def _study_of_project(project_name: str) -> str | None:
 def _pad(tube: str) -> str:
     t = tube.strip()
     return t.zfill(TUBE_DIGITS) if t.isdigit() and len(t) < TUBE_DIGITS else t
+
+
+def _carry_katharoseq_extras(p: Sheet, i: int, name: str, hit, audit) -> None:
+    """Copy a katharoseq control's other katharoseq metadata (`META_KATHAROSEQ`, the cell
+    count aside) onto its pre-prep row, under the metadata's column names."""
+    m, j = hit
+    for col in m.header:
+        if not META_KATHAROSEQ.match(col) or col.lower() == META_CELL_COUNT:
+            continue
+        value = m.rows[j][m.col(col)].strip()
+        if not value:
+            continue
+        if p.col(col) is None:
+            p.header.append(col)
+            for r in p.rows:
+                r.append("")
+            audit.changes.append(
+                (
+                    p.name,
+                    1,
+                    "",
+                    col,
+                    "",
+                    "(new column)",
+                    "katharoseq metadata, kept as an extra column",
+                )
+            )
+        c = p.col(col)
+        if not p.rows[i][c].strip():
+            audit.change(p, i, name, col, "", value, "katharoseq metadata, kept as an extra column")
+            p.rows[i][c] = value
 
 
 def _same_tube(a: str, b: str) -> bool:
@@ -257,6 +292,8 @@ def convert(metadata_files: dict[str, bytes], preprep_files: dict[str, bytes]) -
                     r[cells_c] = cells
                 elif not r[cells_c].strip():
                     audit.flag(p, i, name, "katharoseq control with no cell count")
+                if hit is not None:
+                    _carry_katharoseq_extras(p, i, name, hit, audit)
                 audit.flag(p, i, name, "katharoseq: Prepare needs presubmit support to create it")
 
             # Names are never changed: the loader types blanks by a 'BLANK.' prefix only,
