@@ -43,6 +43,22 @@ export type Pcoa = {
   dropped: string[];
 };
 
+/** Classic metadata and pre-prep sheets fixed together (static/classic_convert.py). */
+export type ClassicConvert = {
+  /** original/, fixed/, audit/{changes,flags,completeness}.tsv and README.md. */
+  zip: Uint8Array;
+  kinds: Record<string, 'metadata' | 'preprep'>;
+  studies: string[];
+  /** Changes per rule. */
+  counts: Record<string, number>;
+  /** [file, line, sample, column, old, new, rule] */
+  changes: [string, number, string, string, string, string, string][];
+  /** [file, line ('' for a whole file), sample, problem] */
+  flags: [string, number | '', string, string][];
+  /** [file, what, filled, total]: how full each fixed file is. */
+  completeness: [string, string, number, number][];
+};
+
 /** A run pre-flight as registration reads it (static/preflight_register.py). */
 export type PreflightRead = {
   /** `build` only: [column, group, the values it holds], for each value breaking its
@@ -293,6 +309,16 @@ class MetameqValidator {
     return new Promise((resolve, reject) => {
       this.#pending.set(id, { resolve, reject });
       this.#worker!.postMessage({ type: 'preflight', id, ...req });
+    });
+  }
+
+  /** Classic import files fixed together, sorted into metadata and pre-prep by header. */
+  async classicConvert(files: { name: string; data: Uint8Array }[]): Promise<ClassicConvert> {
+    await this.#ready('preflight');
+    const id = `c-${Date.now()}-${Math.random().toString(36).slice(2)}`;
+    return new Promise((resolve, reject) => {
+      this.#pending.set(id, { resolve, reject });
+      this.#worker!.postMessage({ type: 'preflight', id, op: 'convert', files });
     });
   }
 

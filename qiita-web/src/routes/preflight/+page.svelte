@@ -1,6 +1,7 @@
 <script lang="ts">
-  // Preflight tool — open a run-preflight .db in the browser, query it, edit it,
-  // and export the result. Mirrors the CLI's local-file model (open a preflight,
+  // Preflight tool — Convert fixes a classic import's files (ClassicConvert);
+  // Explore opens a run-preflight .db in the browser, queries it, edits it,
+  // and exports the result. Mirrors the CLI's local-file model (open a preflight,
   // read its rows, edit, then submit); nothing is fetched from or sent to the
   // server, so the service-account-only preflight GET is never involved.
   import {
@@ -33,6 +34,9 @@
   import Button from '$lib/ui/Button.svelte';
   import Spinner from '$lib/ui/Spinner.svelte';
   import Textarea from '$lib/ui/Textarea.svelte';
+  import ClassicConvert from '$lib/preflight/ClassicConvert.svelte';
+
+  let tab = $state<'convert' | 'explore'>('convert');
 
   const nodeTypes = { table: TableNode };
   let flowNodes = $state.raw<Node[]>([]);
@@ -182,12 +186,21 @@
   }
 </script>
 
-<PageHeading title="Preflight tool" subtitle="Open, explore, and edit preflight files in the browser." badge="Local" />
+<PageHeading title="Preflight tool" subtitle="Fix classic import files, or explore a preflight. All in the browser." badge="Local" />
 
 {#if !meLoaded}
   <Spinner label="Checking access…" />
 {:else if !allowed}
   <Alert tone="warn">The preflight tool requires the <span class="font-medium">wet_lab_admin</span> role or higher.</Alert>
+{:else}
+<SegmentedControl
+  label="Tool"
+  class="mb-4"
+  bind:value={tab}
+  options={[{ value: 'convert', label: 'Convert' }, { value: 'explore', label: 'Explore' }]}
+/>
+{#if tab === 'convert'}
+  <ClassicConvert />
 {:else if !db}
   <DropZone accept=".db,.sqlite,.sqlite3" hint="Drop a preflight .db, or click to browse" onfile={openFile} />
   {#if error}<Alert tone="error" class="mt-3">{error}</Alert>{/if}
@@ -278,4 +291,5 @@
       {/if}
     </section>
   </div>
+{/if}
 {/if}

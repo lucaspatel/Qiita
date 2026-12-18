@@ -1,18 +1,31 @@
 <script lang="ts">
   // Reusable dashed drag-and-drop file box. Parent owns the selected file; this
-  // just reports a chosen file via onfile and shows the current name.
+  // just reports a chosen file via onfile (or every file via onfiles, with
+  // `multiple`) and shows the current name.
   let {
     accept = '',
     fileName = '',
     hint = 'Drop a file here, or click to browse',
-    onfile
-  }: { accept?: string; fileName?: string; hint?: string; onfile: (f: File) => void } = $props();
+    multiple = false,
+    onfile,
+    onfiles
+  }: {
+    accept?: string;
+    fileName?: string;
+    hint?: string;
+    multiple?: boolean;
+    onfile?: (f: File) => void;
+    onfiles?: (fs: File[]) => void;
+  } = $props();
 
   let dragging = $state(false);
   let input: HTMLInputElement;
 
-  function pick(f: File | undefined) {
-    if (f) onfile(f);
+  function pick(list: FileList | null | undefined) {
+    const fs = [...(list ?? [])];
+    if (!fs.length) return;
+    if (multiple) onfiles?.(fs);
+    else onfile?.(fs[0]);
   }
 </script>
 
@@ -27,7 +40,7 @@
   ondrop={(e) => {
     e.preventDefault();
     dragging = false;
-    pick(e.dataTransfer?.files?.[0]);
+    pick(e.dataTransfer?.files);
   }}
   onclick={() => input.click()}
   onkeydown={(e) => (e.key === 'Enter' || e.key === ' ') && input.click()}
@@ -49,9 +62,10 @@
     bind:this={input}
     type="file"
     {accept}
+    {multiple}
     onchange={(e) => {
       const el = e.target as HTMLInputElement;
-      pick(el.files?.[0]);
+      pick(el.files);
       el.value = ''; // allow re-picking the same file after a reset
     }}
     class="hidden"

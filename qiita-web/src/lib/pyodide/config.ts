@@ -43,7 +43,7 @@ export const PACKAGE_SETS = {
   preflight: {
     pyodide: ['sqlite3'],
     wheels: ['/wheels/run_preflight-2026.6.1.post48+g9ebff41-py3-none-any.whl'],
-    code: ['/preflight_register.py']
+    code: ['/preflight_register.py', '/classic_convert.py']
   }
 } as const;
 

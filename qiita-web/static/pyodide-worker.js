@@ -194,11 +194,13 @@ const runPermanova = async (groups, key) => {
   }
 };
 
-// A run pre-flight read for registration (static/preflight_register.py). The
-// pre-flight's bytes cross as a Uint8Array and come back as one.
-const runPreflight = async ({ op, data, name, projects, reason, texts }) => {
+// A run pre-flight read for registration (static/preflight_register.py), or a
+// classic import's files fixed together (static/classic_convert.py). Bytes cross
+// as Uint8Arrays and come back as them.
+const runPreflight = async ({ op, data, name, projects, reason, texts, files }) => {
   await ensure('preflight');
   pyodide.globals.set('_pf_data', data ?? null);
+  pyodide.globals.set('_pf_files', files ?? null);
   pyodide.globals.set('_pf_args', JSON.stringify({ name, projects, reason, texts }));
   try {
     return toJs(
@@ -209,11 +211,14 @@ const runPreflight = async ({ op, data, name, projects, reason, texts }) => {
             ? "read_preflight(_pf_data.to_bytes(), _a['name'])"
             : op === 'build'
               ? "build_amplicon(_a['texts'])"
-              : "set_studies(_pf_data.to_bytes(), _a['projects'], _a['reason'])")
+              : op === 'convert'
+                ? 'convert_to_zip({f.name: f.data.to_bytes() for f in _pf_files})'
+                : "set_studies(_pf_data.to_bytes(), _a['projects'], _a['reason'])")
       )
     );
   } finally {
     pyodide.globals.delete('_pf_data');
+    pyodide.globals.delete('_pf_files');
     pyodide.globals.delete('_pf_args');
   }
 };
