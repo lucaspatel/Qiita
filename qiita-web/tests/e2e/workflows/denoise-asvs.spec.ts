@@ -75,20 +75,18 @@ test('a metagenomic pool’s reads get no launcher', async ({ page, api }) => {
 test('denoising a pool presets the newest greengenes2 and submits the pool-scoped ticket', async ({ page, api }) => {
   const { posted } = stubAmplicon(api);
   await openLauncher(page);
-  await expect(page.getByText('Pool 25230 · 96 samples')).toBeVisible();
-  const ref = page.getByLabel('16S reference');
+  const ref = page.getByLabel('Reference');
   await expect(ref).toHaveValue('19');
-  // Only active, non-host sequence references are offered.
-  await expect(ref.locator('option:not([disabled])')).toHaveText(['greengenes2 2022.10', 'greengenes2 2024.09', 'silva 138']);
+  // Of the active, non-host sequence references, only greengenes2 can be picked.
+  await expect(ref.locator('option:not([disabled])')).toHaveText(['greengenes2 2022.10', 'greengenes2 2024.09']);
+  await expect(ref.locator('option[disabled]', { hasText: 'silva 138' })).toHaveCount(1);
   const trim = page.getByLabel('Trim');
   await expect(trim).toHaveValue('150');
-  await trim.fill('5');
-  await expect(page.getByText('Trim is a whole number, 6 or more.')).toBeVisible();
-  await expect(page.getByRole('button', { name: 'Run', exact: true })).toBeDisabled();
-  await trim.fill('120');
+  await expect(trim.locator('option')).toHaveText(['90', '100', '150']);
+  await trim.selectOption('100');
   await page.getByRole('button', { name: 'Run', exact: true }).click();
   await expect.poll(() => posted).toEqual([
-    { action_id: 'amplicon', action_version: '1.1.0', scope_target: POOL, action_context: { sortmerna_reference_idx: 19, trim: 120 } }
+    { action_id: 'amplicon', action_version: '1.1.0', scope_target: POOL, action_context: { sortmerna_reference_idx: 19, trim: 100 } }
   ]);
   // The reload draws the run's ASVs, waiting, and the pool has nothing left to launch.
   await expect(page.getByText('ASVs', { exact: true }).first()).toBeVisible();
@@ -107,7 +105,7 @@ test('with no greengenes2 loaded, nothing is preset and an admin is asked for it
   stubAmplicon(api, { refs: [SILVA, HOST] });
   await openLauncher(page);
   await expect(page.getByText('No greengenes2 reference is loaded. Ask a Qiita admin to load it.')).toBeVisible();
-  await expect(page.getByLabel('16S reference')).toHaveValue('');
+  await expect(page.getByLabel('Reference')).toHaveValue('');
   await expect(page.getByRole('button', { name: 'Run', exact: true })).toBeDisabled();
 });
 

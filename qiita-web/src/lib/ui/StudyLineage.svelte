@@ -1155,16 +1155,13 @@
         {#if launched(g)}
           {@const ln = launch[g.prep_protocol]!}
           {@const { node: fromNode, choices, workflow: wf } = launched(g)!}
-          <div class="flex flex-wrap items-end gap-3 border-t border-gray-200 bg-gray-50 px-4 py-3 sm:px-6">
-            <p class="flex w-full items-center justify-between text-xs font-medium text-gray-500">
-              Run a workflow on {fromNode?.label ?? 'this node'}
-              <button
-                type="button"
-                class="text-gray-400 hover:text-gray-600"
-                aria-label="Close"
-                onclick={() => (launch = { ...launch, [g.prep_protocol]: null })}>✕</button
-              >
-            </p>
+          <div class="relative flex flex-wrap items-end gap-3 border-t border-gray-200 bg-gray-50 py-3 pr-10 pl-4 sm:pl-6">
+            <button
+              type="button"
+              class="absolute top-3 right-4 text-xs text-gray-400 hover:text-gray-600"
+              aria-label="Close"
+              onclick={() => (launch = { ...launch, [g.prep_protocol]: null })}>✕</button
+            >
             <label class="flex flex-col gap-1 text-xs text-gray-600">
               Workflow
               <Select

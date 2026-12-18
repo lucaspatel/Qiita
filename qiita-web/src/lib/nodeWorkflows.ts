@@ -14,9 +14,17 @@ import { isViewId } from './tableViews';
 
 /** One `action_context` key: a JSON Schema property plus its key and whether it is
  *  `required`. `ref` makes an integer a reference picker: the reference's idx, over
- *  the active non-host references of `kind`, preselecting the newest named `prefer`. */
+ *  the active non-host references of `kind`, preselecting the newest named `prefer`
+ *  (and, with `only`, greying out the rest). */
 export type Field = { key: string; title?: string; description?: string; required?: boolean } & (
-  | { type: 'integer'; minimum?: number; maximum?: number; default?: number; ref?: { kind: Reference['kind']; prefer?: string } }
+  | {
+      type: 'integer';
+      minimum?: number;
+      maximum?: number;
+      enum?: number[];
+      default?: number;
+      ref?: { kind: Reference['kind']; prefer?: string; only?: boolean };
+    }
   | { type: 'string'; enum?: string[]; default?: string }
   | { type: 'boolean'; default?: boolean }
 );
@@ -54,13 +62,13 @@ export const NODE_WORKFLOWS: NodeWorkflow[] = [
     fields: [
       {
         key: 'sortmerna_reference_idx',
-        title: '16S reference',
+        title: 'Reference',
         type: 'integer',
         minimum: 1,
         required: true,
-        ref: { kind: 'sequence_reference', prefer: ASVS.reference }
+        ref: { kind: 'sequence_reference', prefer: ASVS.reference, only: true }
       },
-      { key: 'trim', title: 'Trim', type: 'integer', minimum: 6, default: ASVS.trim, required: true }
+      { key: 'trim', title: 'Trim', type: 'integer', enum: [90, 100, 150], default: ASVS.trim, required: true }
     ]
   },
   { id: 'mask-reads', label: 'Mask reads', from: { kinds: ['reads'], protocols: METAGENOMIC }, note: 'not available yet' },
@@ -142,7 +150,13 @@ export function referenceChoices(refs: Reference[], ref: { kind: Reference['kind
 export function fieldOk(f: Field, v: unknown): boolean {
   if (v == null || v === '') return !f.required;
   if (f.type === 'integer')
-    return typeof v === 'number' && Number.isInteger(v) && (f.minimum == null || v >= f.minimum) && (f.maximum == null || v <= f.maximum);
+    return (
+      typeof v === 'number' &&
+      Number.isInteger(v) &&
+      (f.minimum == null || v >= f.minimum) &&
+      (f.maximum == null || v <= f.maximum) &&
+      (!f.enum || f.enum.includes(v))
+    );
   if (f.type === 'string') return typeof v === 'string' && (!f.enum || f.enum.includes(v));
   return typeof v === 'boolean';
 }

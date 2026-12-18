@@ -107,11 +107,6 @@
       {#each targets as t (t.key)}<option value={t.key}>{t.label}</option>{/each}
     </Select>
   </label>
-{:else if targets.length}
-  <div class="flex flex-col gap-1 text-xs text-gray-600">
-    {TARGET_NOUN[workflow.target]}
-    <span class="py-1.5 text-sm text-gray-900">{targets[0].label}</span>
-  </div>
 {/if}
 {#each workflow.fields as f (f.key)}
   {@const bad = !fieldOk(f, values[f.key])}
@@ -128,7 +123,13 @@
           bind:value={() => (values[f.key] == null ? '' : String(values[f.key])), (v) => (values[f.key] = v ? Number(v) : null)}
         >
           <option value="" disabled>{c ? 'Choose a reference…' : 'Loading…'}</option>
-          {#each c?.refs ?? [] as r (r.reference_idx)}<option value={String(r.reference_idx)}>{r.name} {r.version}</option>{/each}
+          {#each c?.refs ?? [] as r (r.reference_idx)}
+            <option value={String(r.reference_idx)} disabled={f.ref.only && r.name !== f.ref.prefer}>{r.name} {r.version}</option>
+          {/each}
+        </Select>
+      {:else if f.type === 'integer' && f.enum}
+        <Select class="w-24" bind:value={() => String(values[f.key] ?? ''), (v) => (values[f.key] = v ? Number(v) : null)}>
+          {#each f.enum as e (e)}<option value={String(e)}>{e}</option>{/each}
         </Select>
       {:else if f.type === 'string' && f.enum}
         <Select class="w-40" bind:value={() => (values[f.key] as string) ?? '', (v) => (values[f.key] = v)}>
@@ -156,7 +157,7 @@
 {#each missing as name (name)}
   <p class="w-full text-xs text-amber-700">No {name} reference is loaded. Ask a Qiita admin to load it.</p>
 {/each}
-{#each workflow.fields.filter((f) => f.type === 'integer' && !f.ref && !fieldOk(f, values[f.key])) as f (f.key)}
+{#each workflow.fields.filter((f) => f.type === 'integer' && !f.ref && !f.enum && !fieldOk(f, values[f.key])) as f (f.key)}
   <p class="w-full text-xs text-red-700">
     {f.title ?? f.key} is a whole number{f.type === 'integer' && f.minimum != null ? `, ${f.minimum} or more` : ''}.
   </p>

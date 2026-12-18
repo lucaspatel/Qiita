@@ -106,9 +106,10 @@ describe('referenceChoices', () => {
 });
 
 describe('fields and bodies', () => {
-  it('checks an integer against its minimum and requires a required field', () => {
+  it('checks an integer against its choices and requires a required field', () => {
     const trim = denoise.fields.find((f) => f.key === 'trim')!;
-    expect([150, 6, 5, 6.5, null, '150'].map((v) => fieldOk(trim, v))).toEqual([true, true, false, false, false, false]);
+    expect([150, 90, 120, 6.5, null, '150'].map((v) => fieldOk(trim, v))).toEqual([true, true, false, false, false, false]);
+    expect(fieldOk({ key: 'x', type: 'integer', minimum: 6 }, 5)).toBe(false);
     expect(fieldOk({ key: 'x', type: 'string', enum: ['a'] }, null)).toBe(true);
     expect(fieldOk({ key: 'x', type: 'string', enum: ['a'] }, 'b')).toBe(false);
   });
