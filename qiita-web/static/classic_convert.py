@@ -9,6 +9,8 @@ its exact bytes. Standard library and kl-run-preflight only, so it runs as-is in
 Pyodide (the /preflight page's Convert tab).
 """
 
+from __future__ import annotations
+
 import io
 import re
 import zipfile
