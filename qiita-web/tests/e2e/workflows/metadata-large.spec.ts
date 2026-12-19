@@ -8,7 +8,7 @@ import { HUMAN_STOOL, wideSheet } from '../data/metadata';
 import { idxs, stubStudy, studyBiosample } from '../data/studies';
 import { biosampleField, globalField } from '../data/workflows';
 import { cell, columnValues, test, typeInto } from '../fixtures';
-import { fakeMetameq } from '../metameq';
+import { fakeMetameq, runCheck } from '../metameq';
 
 const ROWS = 400;
 const COLUMNS = 100;
@@ -30,6 +30,7 @@ test(`a ${ROWS} × ${COLUMNS} sheet loads, is checked, and an edit far into it a
   const started = Date.now();
   await dialog.locator('input[type=file]').first().setInputFiles({ name: 'big.tsv', mimeType: 'text/tab-separated-values', buffer: Buffer.from(wideSheet(ROWS, COLUMNS)) });
   await expect(dialog.getByText(`${ROWS} × ${COLUMNS}`, { exact: true })).toBeVisible();
+  await runCheck(dialog);
   await expect(page.getByRole('status').getByText('Nothing to fix')).toBeVisible();
   expect(Date.now() - started, 'load and first check').toBeLessThan(10_000);
   // The grid renders only what is in view, however big the sheet.
@@ -64,6 +65,7 @@ test(`a study of ${ROWS} stored samples opens on its Samples tab and saves an ed
   api.on('patch', '/api/v1/study/{study_idx}/biosample/{biosample_idx}/metadata', (ctx) => (writes.push(ctx.body), { results: {} }));
   await page.goto('/studies/QS7');
   await page.getByRole('button', { name: /^Samples/ }).click();
+  await runCheck(page);
   await expect(page.getByRole('status').getByText('Nothing to fix')).toBeVisible({ timeout: 30_000 });
 
   const t0 = Date.now();

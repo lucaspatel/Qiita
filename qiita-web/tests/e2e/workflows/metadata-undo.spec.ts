@@ -9,7 +9,7 @@ import { HUMAN_STOOL, type Row } from '../data/metadata';
 import { idxs, stubStudy, studyBiosample } from '../data/studies';
 import { biosampleField, globalField } from '../data/workflows';
 import { cell, test, typeInto } from '../fixtures';
-import { fakeMetameq } from '../metameq';
+import { fakeMetameq, runCheck } from '../metameq';
 
 type Bio = ReturnType<typeof studyBiosample>;
 const stored = (n: number, o: Row = {}): Bio => studyBiosample(n, { ...HUMAN_STOOL, ...o });
@@ -33,6 +33,7 @@ async function openSamples(page: Page, api: FakeApi, bios: Bio[], refuse: (sampl
   await page.goto('/studies/QS7');
   await page.getByRole('button', { name: /^Samples/ }).click();
   await expect(page.locator('[role=grid] tbody tr[data-index]')).toHaveCount(bios.length);
+  await runCheck(page);
   await expect(findings(page)).toBeVisible();
 }
 

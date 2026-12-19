@@ -13,6 +13,7 @@ import { readFileSync } from 'node:fs';
 import { homedir } from 'node:os';
 import { join } from 'node:path';
 import { expect, test, type Page } from '@playwright/test';
+import { runCheck } from '../metameq';
 import { cachePyodide } from '../pyodide';
 
 test.skip(!process.env.QIITA_LIVE, 'needs the local stack (QIITA_LIVE=1)');
@@ -49,6 +50,7 @@ async function openSamples(page: Page, study: string) {
     await page.getByRole('button', { name: /^Samples \(\d+\)/ }).click();
     await expect(page.locator('[role=grid]')).toBeVisible({ timeout: 10_000 });
   }).toPass({ timeout: 120_000 });
+  await runCheck(page);
   await expect(list).toBeVisible({ timeout: FIRST_CHECK });
   return list;
 }

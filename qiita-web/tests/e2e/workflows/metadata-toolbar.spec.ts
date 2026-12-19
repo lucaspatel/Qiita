@@ -10,9 +10,10 @@ import { BLANK, HUMAN_STOOL, humans, tsv, type Row } from '../data/metadata';
 import { idxs, stubStudy, studyBiosample } from '../data/studies';
 import { biosampleField, globalField } from '../data/workflows';
 import { test } from '../fixtures';
-import { checks, fakeMetameq, type FakeMetameqOptions } from '../metameq';
+import { checks, fakeMetameq, runCheck, type FakeMetameqOptions } from '../metameq';
 
-async function openUploader(page: Page, api: FakeApi, rows: Row[], metameq: FakeMetameqOptions = {}) {
+/** Load `rows` into Add samples and, unless `check` is false, click Validate. */
+async function openUploader(page: Page, api: FakeApi, rows: Row[], metameq: FakeMetameqOptions = {}, check = true) {
   await fakeMetameq(page, metameq);
   stubStudy(api);
   api.reply('get', '/api/v1/study/{study_idx}/biosample-field', [biosampleField()]);
@@ -21,6 +22,7 @@ async function openUploader(page: Page, api: FakeApi, rows: Row[], metameq: Fake
   await page.getByRole('button', { name: 'Add samples' }).click();
   const dialog = page.getByRole('dialog', { name: 'Add samples' });
   await dialog.locator('input[type=file]').first().setInputFiles({ name: 'plate1.tsv', mimeType: 'text/tab-separated-values', buffer: Buffer.from(tsv(rows)) });
+  if (check) await runCheck(dialog);
   return dialog;
 }
 
@@ -36,18 +38,27 @@ const isPicked = (select: ReturnType<typeof host>) => expect(select).not.toHaveA
 /** Rows with no host_taxid, whose 9606s would otherwise name the host. */
 const untaxed = (rows: Row[]) => rows.map(({ host_taxid: _, ...r }) => r);
 
-test('Validator spins through the first check, then joins the Host and Sample type it found, each marked a guess', async ({ page, api }) => {
-  await openUploader(page, api, humans(3), { delayMs: 1_000 });
-  await expect(validator(page).locator('svg.animate-spin')).toBeVisible();
-  await expect(host(page)).toHaveCount(0);
-
+test('on load the Host and Sample type it reads join Validate, each a guess; nothing is checked until Validate', async ({ page, api }) => {
+  await openUploader(page, api, humans(3), {}, false);
   await expect(host(page)).toBeVisible();
-  await expect(validator(page).locator('svg.animate-spin')).toHaveCount(0);
   await expect(shown(host(page))).toHaveText(/host_common_name|host_taxid/);
   await expect(shown(sampleType(page))).toHaveText(/sample_type/);
   await isGuess(host(page));
   await isGuess(sampleType(page));
-  // Pre-filled, so the sheet was checked without the user picking anything.
+  await expect(page.getByRole('status').getByText('Nothing to fix')).toHaveCount(0);
+  await expect(findings(page)).toHaveCount(0);
+  expect(await checks(page)).toHaveLength(0);
+
+  await runCheck(page);
+  // Pre-filled, so the sheet is checked without the user picking anything.
+  await expect(page.getByRole('status').getByText('Nothing to fix')).toBeVisible();
+  expect(await checks(page)).toHaveLength(1);
+});
+
+test('Validator spins while it checks', async ({ page, api }) => {
+  await openUploader(page, api, humans(3), { delayMs: 1_000 });
+  await expect(validator(page).locator('svg.animate-spin')).toBeVisible();
+  await expect(validator(page).locator('svg.animate-spin')).toHaveCount(0);
   await expect(page.getByRole('status').getByText('Nothing to fix')).toBeVisible();
 });
 

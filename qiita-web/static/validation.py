@@ -264,7 +264,11 @@ def _resolved_series(
 
 
 def run_metameq_validation(
-    data_path: str, config_path: str, file_ext: str, resolution: dict | None = None
+    data_path: str,
+    config_path: str,
+    file_ext: str,
+    resolution: dict | None = None,
+    types_only: bool = False,
 ):
     """
     Run METAMEQ validation on the provided data file.
@@ -273,7 +277,8 @@ def run_metameq_validation(
     ``{"host": {"column"|"value": ...}, "sample": {"column"|"value": ...}}``. When an
     axis cannot be resolved from it or by inference, the result carries
     ``needsTypeResolution`` with the data's columns and the config taxonomy instead
-    of a hard "missing required columns" error.
+    of a hard "missing required columns" error. `types_only` stops once each axis is
+    resolved (or not), before anything is checked.
     """
     old_stdout, old_stderr = sys.stdout, sys.stderr
     sys.stdout, sys.stderr = io.StringIO(), io.StringIO()
@@ -348,6 +353,8 @@ def run_metameq_validation(
                 ):
                     sample_ctx["unrecognized"].append(sample)
         result["resolvedContext"] = {"host": host_ctx, "sample": sample_ctx}
+        if types_only:
+            return result
 
         unresolved = [
             axis

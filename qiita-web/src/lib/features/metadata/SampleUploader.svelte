@@ -19,6 +19,7 @@
   import { offers, sentAs, withRename, type Rename } from './rename';
   import { alreadyStored, readSheet } from './upload';
   import { studyMetadata } from '$lib/studyMetadata.svelte';
+  import { isPreflightControl } from '$lib/preflight/controlName';
   import { cellOf, columnsOf, SAMPLE_NAME, type Changes, type Sheet } from './validate';
 
   let {
@@ -206,17 +207,12 @@
   const stored = $derived(
     storedRead ? alreadyStored(sheet.names, metadataRows, studyMetadata.samples, idFieldName.trim()) : { same: [], differ: [] }
   );
-  // A blank with no tube code can't be matched to its well when its run loads, which
-  // accessions it from the pre-prep, tube and all; sent now, it would be a second copy.
-  const SAMPLE_TYPE = /^sample_type$/i;
+  // A control the pre-flight names (see isPreflightControl) with no tube code is created by
+  // presubmit from the pre-prep, tube and all; sent now, it would be a second copy. Any
+  // other row, a control named otherwise included, loads as a sample and is sent.
   const blanks = $derived.by(() => {
     const tube = effective.find((c) => c.key === tubeColumn);
-    const type = headers.find((h) => SAMPLE_TYPE.test(h));
-    return sheet.names.flatMap((n, r) =>
-      (/(^|\.)blank\./i.test(n) || (type && /blank|control/i.test(sheet.rows[r]?.[type] ?? ''))) && !/[0-9]/.test(tube?.values[r] ?? '')
-        ? [r]
-        : []
-    );
+    return sheet.names.flatMap((n, r) => (isPreflightControl(n) && !/[0-9]/.test(tube?.values[r] ?? '') ? [r] : []));
   });
   let dropBlanks = $state(true);
   const leftOut = $derived(new Set([...stored.same, ...stored.differ, ...(dropBlanks ? blanks : [])]));
@@ -432,8 +428,8 @@
           {#if blanks.length}
             <Checkbox
               bind:checked={dropBlanks}
-              label="Drop {blanks.length} blank{blanks.length === 1 ? '' : 's'}"
-              title="Blanks with no tube code. Each is added when its run loads, from the pre-prep."
+              label="Drop {blanks.length} control{blanks.length === 1 ? '' : 's'}"
+              title="BLANK. and KATHARO. samples with no tube code. Each is added from the pre-prep."
             />
           {/if}
           {#if idFields && idFields.length > 1}

@@ -10,7 +10,7 @@ import { stubStudy } from './data/studies';
 import { biosampleField, globalField } from './data/workflows';
 import { columnValues, test } from './fixtures';
 import { enableLlm, fakeLlm, type FakeLlmOptions } from './llm';
-import { checks, fakeMetameq } from './metameq';
+import { checks, fakeMetameq, runCheck } from './metameq';
 
 const SHOTS = process.env.LLM_SHOTS;
 
@@ -25,6 +25,7 @@ async function open(page: Page, api: FakeApi, rows: Row[], { llm = true, endpoin
   await page.getByRole('button', { name: 'Add samples' }).click();
   const dialog = page.getByRole('dialog', { name: 'Add samples' });
   await dialog.locator('input[type=file]').first().setInputFiles({ name: 'plate1.tsv', mimeType: 'text/tab-separated-values', buffer: Buffer.from(tsv(rows)) });
+  await runCheck(dialog);
   const list = page.locator('section[aria-label="Things to fix"]');
   await expect(list).toBeVisible();
   return { dialog, list, sent };

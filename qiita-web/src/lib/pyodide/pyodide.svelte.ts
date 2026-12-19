@@ -247,8 +247,9 @@ class MetameqValidator {
    *
    *  `resolution` answers the type-resolution modal: which column, or which single
    *  value, supplies each row's host and sample type. Omit it on the first pass —
-   *  the result's `needsTypeResolution` says when the modal is needed. */
-  async validate(file: File, resolution?: TypeResolution | null): Promise<MetameqValidationResult> {
+   *  the result's `needsTypeResolution` says when the modal is needed. `typesOnly`
+   *  resolves each row's host and sample type and stops, checking nothing. */
+  async validate(file: File, resolution?: TypeResolution | null, typesOnly = false): Promise<MetameqValidationResult> {
     await this.#ready('validation');
     const configYaml = await this.#config();
     const fileData = await file.arrayBuffer();
@@ -261,7 +262,8 @@ class MetameqValidator {
         fileData,
         fileName: file.name,
         configYaml,
-        resolution: resolution ? JSON.stringify(resolution) : null
+        resolution: resolution ? JSON.stringify(resolution) : null,
+        typesOnly
       });
     });
   }

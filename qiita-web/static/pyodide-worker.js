@@ -79,7 +79,7 @@ const writeFileToPyodide = (filename, data) => {
 
 // Run validation. `resolution` (optional) is the type-resolution modal's answer,
 // a JSON string shaped {"host": {"column"|"value": ...}, "sample": {...}}.
-const runValidation = async (fileData, fileName, configYaml, resolution) => {
+const runValidation = async (fileData, fileName, configYaml, resolution, typesOnly = false) => {
   await ensure('validation');
 
   let fileExt = '.' + (fileName.split('.').pop()?.toLowerCase() || 'csv');
@@ -99,8 +99,8 @@ const runValidation = async (fileData, fileName, configYaml, resolution) => {
     // Run validation
     const resultProxy = await pyodide.runPythonAsync(
       `import json as _json\n` +
-        `_r = run_metameq_validation('/tmp/${dataFilename}', '/tmp/${configFilename}', '${fileExt}', _json.loads(_resolution_json))\n` +
-        `_r["review"] = review(_r, '/tmp/${dataFilename}', '/tmp/${configFilename}', '${fileExt}')\n` +
+        `_r = run_metameq_validation('/tmp/${dataFilename}', '/tmp/${configFilename}', '${fileExt}', _json.loads(_resolution_json), ${typesOnly ? 'True' : 'False'})\n` +
+        (typesOnly ? '' : `_r["review"] = review(_r, '/tmp/${dataFilename}', '/tmp/${configFilename}', '${fileExt}')\n`) +
         `_r`
     );
 
@@ -240,7 +240,7 @@ const handle = async (event) => {
         break;
 
       case 'validate':
-        const result = await runValidation(data.fileData, data.fileName, data.configYaml, data.resolution);
+        const result = await runValidation(data.fileData, data.fileName, data.configYaml, data.resolution, data.typesOnly);
         sendMessage('validation-result', { id, result });
         break;
 

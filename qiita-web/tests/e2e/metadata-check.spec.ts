@@ -4,6 +4,7 @@
 import { expect } from '@playwright/test';
 import { idxs, stubStudy, studyBiosample } from './data/studies';
 import { test } from './fixtures';
+import { runCheck } from './metameq';
 import { cachePyodide } from './pyodide';
 
 test.setTimeout(240_000);
@@ -20,6 +21,7 @@ test("metameq's findings are listed, and its defaults fill in as changes", async
   api.reply('get', '/api/v1/study/{study_idx}/biosample/list-idxs', idxs([1, 2]));
   await page.goto('/studies/QS7');
   await page.getByRole('button', { name: /^Samples/ }).click();
+  await runCheck(page);
 
   await expect(page.getByText("'yesterday' is not a date", { exact: false })).toBeVisible({ timeout: 200_000 });
   const taxid = page.getByText("missing; metameq adds '9606'");
@@ -46,6 +48,7 @@ test('a field metameq allows one value in offers it for each bad cell, Apply to 
   api.reply('get', '/api/v1/study/{study_idx}/biosample/list-idxs', idxs([1, 2, 3]));
   await page.goto('/studies/QS7');
   await page.getByRole('button', { name: /^Samples/ }).click();
+  await runCheck(page);
 
   const findings = page.locator('section[aria-label="Things to fix"]');
   const units = findings.locator('li', { hasText: "'not provided' is not an allowed value. Allowed: cm." });

@@ -102,7 +102,6 @@
     }
   }}
   bind:changes
-  autoValidate={false}
   editable={canEdit}
   shown={(c) => showLocal || c.scope === 'global'}
   onreveal={() => (showLocal = true)}

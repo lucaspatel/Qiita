@@ -63,8 +63,7 @@
     actions,
     notice,
     server = [],
-    fill = false,
-    autoValidate = true
+    fill = false
   }: {
     /** The fields, each checked whether shown or not. */
     columns: Column[];
@@ -99,9 +98,6 @@
     server?: Problem[];
     /** Fill a flex parent's remaining height (the grid scrolls within it) instead of `height`. */
     fill?: boolean;
-    /** Check the rows as they load. Off, nothing is checked until Validate; after that,
-     *  edits and picks keep the findings current. */
-    autoValidate?: boolean;
   } = $props();
 
   const ID = '__sample';
@@ -166,7 +162,7 @@
   } | null>(null);
   function resolve(axis: 'host' | 'sample', r: AxisResolution) {
     resolution = { ...resolution, [axis]: r };
-    if (autoValidate || outcome) runValidate();
+    if (outcome) runValidate();
   }
 
   // Other samples start over: their changes, picks and findings mean nothing here.
@@ -186,13 +182,43 @@
     resolution = {};
     types = null;
   });
-  // Check once the rows are in, and again whenever they are replaced (after a save).
+  // Nothing is checked until Validate; after that, edits, picks and replaced rows (after a
+  // save) keep the findings current. Before it, the rows' host and sample types are read
+  // so the pickers start filled.
   let checkedRows: Record<string, string>[] | null = null;
   $effect(() => {
     if (loading || !rows.length || checkedRows === rows) return;
     checkedRows = rows;
-    if (autoValidate || outcome) runValidate();
+    if (outcome) runValidate();
+    else detectTypes();
   });
+
+  function metameqFile(input: MetameqInput): File {
+    return new File([input.tsv], 'metadata.tsv', { type: 'text/tab-separated-values' });
+  }
+  /** The host and sample type pickers, from a check's (or a type read's) result. */
+  function readTypes(result: MetameqValidationResult, input: MetameqInput) {
+    // Only the sheet's own columns hold a type, not the copies metameq reads too.
+    const own = new Set(input.headers);
+    if (result.typeColumns)
+      for (const a of ['host', 'sample'] as const) result.typeColumns[a] = result.typeColumns[a].filter((c) => own.has(c.column));
+    if (result.taxonomy && result.typeColumns)
+      types = {
+        taxonomy: result.taxonomy,
+        columns: result.typeColumns,
+        context: result.resolvedContext ?? { host: null, sample: null }
+      };
+  }
+  async function detectTypes() {
+    const key = namesKey;
+    try {
+      const input = metameqInput(sheet, changes);
+      const result = await metameq.validate(metameqFile(input), resolution, true);
+      if (key === namesKey && !outcome) readTypes(result, input);
+    } catch {
+      // Validate reports whatever went wrong.
+    }
+  }
 
   // A change made while a check runs waits for it, then checks again.
   let recheck = false;
@@ -206,18 +232,8 @@
     const checking = new Set(changes.keys());
     try {
       const input = metameqInput(sheet, changes);
-      const file = new File([input.tsv], 'metadata.tsv', { type: 'text/tab-separated-values' });
-      const result = (await metameq.validate(file, resolution)) as MetameqValidationResult & { review?: Review };
-      // Only the sheet's own columns hold a type, not the copies metameq reads too.
-      const own = new Set(input.headers);
-      if (result.typeColumns)
-        for (const a of ['host', 'sample'] as const) result.typeColumns[a] = result.typeColumns[a].filter((c) => own.has(c.column));
-      if (result.taxonomy && result.typeColumns)
-        types = {
-          taxonomy: result.taxonomy,
-          columns: result.typeColumns,
-          context: result.resolvedContext ?? { host: null, sample: null }
-        };
+      const result = (await metameq.validate(metameqFile(input), resolution)) as MetameqValidationResult & { review?: Review };
+      readTypes(result, input);
       if (result.needsTypeResolution) {
         outcome = { issues: new Map(), problems: [], errors: [], reviewed: false, needsType: true };
         return;
@@ -298,7 +314,7 @@
     historyV++;
     changes = history.now;
     pending = new Set([...pending, ...cells]);
-    if (autoValidate || outcome) runValidate();
+    if (outcome) runValidate();
   }
   const change = (next: Changes) => show(history.record(next));
   const undo = () => show(history.undo());
@@ -419,8 +435,8 @@
     <div class="flex w-full flex-wrap items-center gap-x-3 gap-y-2">
       <span class="shrink-0 text-sm text-gray-500 tabular-nums">{gridRows.length} × {gridColumns.length}</span>
       {@render lead?.()}
-      <!-- The check runs in the background from the start. Once it has run, the host and
-           sample type it checked against join the button; changing either checks again. -->
+      <!-- The host and sample type the rows read as join the button once read; after a
+           Validate, changing either checks again. -->
       <span class="isolate inline-flex items-stretch rounded-md shadow-xs" role="group" aria-label="Validator">
         <Button
           variant="secondary"
@@ -434,7 +450,7 @@
               <path d="M22 12a10 10 0 0 0-10-10" stroke="currentColor" stroke-width="3" stroke-linecap="round" />
             </svg>
           {/if}
-          {outcome || types ? 'Revalidate' : 'Validate'}
+          {outcome ? 'Revalidate' : 'Validate'}
         </Button>
         {#if types}
           {@const hostValue = types.context.host?.mode === 'value' ? types.context.host.value : undefined}

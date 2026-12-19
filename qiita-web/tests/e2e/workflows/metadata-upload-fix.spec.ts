@@ -9,7 +9,7 @@ import { BLANK, HUMAN_STOOL, humans, tsv, type Row } from '../data/metadata';
 import { idxs, stubStudy, studyBiosample } from '../data/studies';
 import { biosampleField, bulkImported, globalField } from '../data/workflows';
 import { cell, columnValues, test, typeInto } from '../fixtures';
-import { fakeMetameq, type FakeMetameqOptions } from '../metameq';
+import { fakeMetameq, runCheck, type FakeMetameqOptions } from '../metameq';
 
 type Bulk = { rows: { owner_biosample_id_value: string; metadata: Record<string, string>; matrix_tube_id: string | null }[] };
 
@@ -43,9 +43,11 @@ async function openUploader(page: Page, api: FakeApi, { metameq = {} as FakeMeta
   return { dialog, sent };
 }
 
+/** Load a sheet and click Validate: nothing is checked until then. */
 async function load(page: Page, text: string | Buffer, name = 'plate1.tsv') {
   const buffer = typeof text === 'string' ? Buffer.from(text) : text;
   await page.getByRole('dialog').locator('input[type=file]').first().setInputFiles({ name, mimeType: 'text/tab-separated-values', buffer });
+  await runCheck(page.getByRole('dialog'));
 }
 
 const uploadButton = (page: Page) => page.getByRole('dialog').getByRole('button', { name: /^(Upload \d+ samples?|Uploading…)$/ });

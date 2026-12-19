@@ -11,10 +11,12 @@
 //                           host_weight_units (only kg), host_life_stage (a list)
 //   sterile water blank     collection_timestamp
 //
+// A message with `typesOnly` resolves the types and stops, as validation.py does.
+//
 // The real metameq is exercised by metadata-check.spec.ts; this one tests what the page
 // does with findings, not which findings the standard makes.
 
-import type { Page } from '@playwright/test';
+import type { Locator, Page } from '@playwright/test';
 
 export type FakeMetameqOptions = {
   /** Milliseconds each check takes, so a test can see the spinner. */
@@ -23,7 +25,8 @@ export type FakeMetameqOptions = {
   fail?: string;
 };
 
-/** Every check the page asks for, with the resolution it sent; read with `checks(page)`. */
+/** Every full check the page asks for (Validate, and the rechecks after it), with the
+ *  resolution it sent; the types-only read on load is not one. */
 export async function checks(page: Page): Promise<{ resolution: unknown; rows: number; headers: string[] }[]> {
   return page.evaluate(() => (window as unknown as { __metameqChecks?: [] }).__metameqChecks ?? []);
 }
@@ -138,7 +141,7 @@ function check(value, field) {
   return null;
 }
 
-function validate(sheet, resolution) {
+function validate(sheet, resolution, typesOnly) {
   const result = {
     success: false, processed: false, errors: [], extendedMetadata: null, validationErrors: null,
     originalColumns: sheet.headers, needsTypeResolution: false, unresolved: [], taxonomy,
@@ -156,6 +159,7 @@ function validate(sheet, resolution) {
     });
   result.resolvedContext = { host: hostCtx, sample: sampleCtx };
   result.unresolved = [!hosts && 'host', !types && 'sample'].filter(Boolean);
+  if (typesOnly) return result;
   if (result.unresolved.length) {
     result.needsTypeResolution = true;
     return result;
@@ -209,10 +213,14 @@ self.onmessage = async (event) => {
   if (OPTS.delayMs) await sleep(OPTS.delayMs);
   const sheet = parse(data.fileData);
   const resolution = data.resolution ? JSON.parse(data.resolution) : null;
-  self.postMessage({ type: '__check', resolution, rows: sheet.rows.length, headers: sheet.headers });
-  if (OPTS.fail) return self.postMessage({ type: 'error', id, message: OPTS.fail });
+  // A types-only read (on load, before any Validate) is not a check: it isn't logged
+  // and never fails, so checks(page) and OPTS.fail speak of full checks only.
+  if (!data.typesOnly) {
+    self.postMessage({ type: '__check', resolution, rows: sheet.rows.length, headers: sheet.headers });
+    if (OPTS.fail) return self.postMessage({ type: 'error', id, message: OPTS.fail });
+  }
   try {
-    self.postMessage({ type: 'validation-result', id, result: validate(sheet, resolution) });
+    self.postMessage({ type: 'validation-result', id, result: validate(sheet, resolution, data.typesOnly) });
   } catch (e) {
     self.postMessage({ type: 'error', id, message: e.message });
   }
@@ -238,4 +246,10 @@ export async function fakeMetameq(page: Page, opts: FakeMetameqOptions = {}) {
       }
     } as typeof Worker;
   });
+}
+
+/** Run the check: nothing is checked until Validate is clicked. `scope` is the dialog or
+ *  page holding one metadata sheet. */
+export async function runCheck(scope: Locator | Page) {
+  await scope.getByRole('group', { name: 'Validator' }).getByRole('button', { name: /^(Validate|Revalidate)$/ }).click();
 }

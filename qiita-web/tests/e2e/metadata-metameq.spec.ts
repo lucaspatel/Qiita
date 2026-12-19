@@ -9,6 +9,7 @@ import { stubStudy } from './data/studies';
 import { biosampleField, globalField } from './data/workflows';
 import { cell, test, typeInto } from './fixtures';
 import { cachePyodide } from './pyodide';
+import { runCheck } from './metameq';
 
 test.setTimeout(240_000);
 /** Booting Pyodide and installing metameq, on a cold cache. */
@@ -25,6 +26,7 @@ async function loadSheet(page: Page, api: FakeApi, rows: Row[]) {
   await page.getByRole('button', { name: 'Add samples' }).click();
   const dialog = page.getByRole('dialog', { name: 'Add samples' });
   await dialog.locator('input[type=file]').first().setInputFiles({ name: 'plate1.tsv', mimeType: 'text/tab-separated-values', buffer: Buffer.from(tsv(rows)) });
+  await runCheck(dialog);
   const list = page.locator('section[aria-label="Things to fix"]');
   await expect(list).toBeVisible({ timeout: FIRST_CHECK });
   return { dialog, list };
