@@ -86,6 +86,30 @@ describe('convert_to_zip', () => {
     expect(out.completeness).toContainEqual(['meta.txt', 'tube code', 2, 2]);
   });
 
+  it('flags a control the loader will not see: a BLANK name with no dot, or a control sample_type', () => {
+    const k = convert({
+      'meta.txt': tsv([
+        ['sample_name', 'qiita_study_id', 'sample_type', 'tube_id'],
+        ['12345.s1', '12345', 'stool', '12345'],
+        ['12345.BLANK247.4A', '12345', 'stool', '0000011111'],
+        ['12345.PBS.control', '12345', 'control pbs', '0000022222']
+      ]),
+      'prep.txt': tsv([
+        ['sample_name', 'barcode', 'project_name', 'TubeCode', 'control_description'],
+        ['s1', 'AAAA', 'Study_12345', '0000012345', ''],
+        ['BLANK247.4A', 'CCCC', 'Study_12345', '0000011111', 'negative_control'],
+        ['PBS.control', 'GGGG', 'Study_12345', '0000022222', '']
+      ])
+    });
+    expect(k.flags.map((f) => [f[2], f[3].match(/\(([^)]*)\)/)![1]])).toEqual([
+      ['BLANK247.4A', "the name, control_description 'negative_control'"],
+      ['PBS.control', "metadata sample_type 'control pbs'"]
+    ]);
+    expect(k.fixed['prep.txt']).toContain('BLANK247.4A\tCCCC\tStudy_12345\t0000011111\t\n');
+    expect(k.fixed['meta.txt']).toContain('12345.BLANK247.4A');
+    expect(k.fixed['meta.txt']).toContain('12345.PBS.control');
+  });
+
   it('zips the originals, the fixed files, the audit and a README', () => {
     expect(out.parts).toEqual(['README.md', 'audit', 'fixed', 'original']);
   });

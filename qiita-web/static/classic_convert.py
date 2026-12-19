@@ -26,8 +26,8 @@ from run_preflight.legacy.parser import control_context_type_for
 from run_preflight.legacy.validate import CONTROL_DESCRIPTION_FOR_CONTEXT_TYPE
 
 TUBE_COLUMN = re.compile(r"^(matrix_)?tube_?(id|code)$|^tubecode$", re.I)
-BLANK_TYPE = re.compile(r"blank", re.I)
 CONTROL_TYPE = re.compile(r"blank|control", re.I)
+CONTROL_NAME = re.compile(r"blank|katharo", re.I)
 META_CELL_COUNT = "katharoseq_cell_count"
 # Any other katharoseq metadata column (strain, aliquot volume, batch) has no pre-flight
 # column of its own; carried onto the pre-prep, it lands verbatim in the pre-flight's
@@ -268,11 +268,9 @@ def convert(metadata_files: dict[str, bytes], preprep_files: dict[str, bytes]) -
                 if not r[tube_c].strip() and tube.isdigit():
                     audit.change(p, i, name, "TubeCode", "", tube, "tube code from the metadata")
                     r[tube_c] = tube
-            meta_blank = hit is not None and bool(BLANK_TYPE.search(meta.sample_type(hit)))
             context = control_context_type_for(name)
             name_blank = context == CONTEXT_TYPE_CONTROL_BLANK
             is_katharo = context == CONTEXT_TYPE_CONTROL_KATHAROSEQ
-            described = desc_c is not None and r[desc_c] == "negative_control"
 
             # Katharoseq: the cell count goes on the pre-prep, where the pre-flight keeps it
             if is_katharo:
@@ -294,27 +292,35 @@ def convert(metadata_files: dict[str, bytes], preprep_files: dict[str, bytes]) -
                     audit.flag(p, i, name, "katharoseq control with no cell count")
                 if hit is not None:
                     _carry_katharoseq_extras(p, i, name, hit, audit)
-                audit.flag(p, i, name, "katharoseq: Prepare needs presubmit support to create it")
 
-            # Names are never changed: the loader types blanks by a 'BLANK.' prefix only,
-            # so a blank named otherwise loads as a real sample and stays in the metadata
-            if meta_blank and not name_blank:
+            # Names are never changed: the loader types controls by a 'BLANK.' or
+            # 'KATHARO.' prefix only, so a control named otherwise loads as a real
+            # sample and stays in the metadata
+            meta_type = meta.sample_type(hit) if hit is not None else ""
+            if not (name_blank or is_katharo):
+                why = []
+                if CONTROL_NAME.search(name):
+                    why.append("the name")
+                if CONTROL_TYPE.search(meta_type):
+                    why.append(f"metadata sample_type {meta_type!r}")
+                if desc_c is not None and r[desc_c].strip():
+                    why.append(f"control_description {r[desc_c]!r}")
+                if why:
+                    audit.flag(
+                        p,
+                        i,
+                        name,
+                        f"looks like a control ({', '.join(why)}), but the name has no "
+                        "'BLANK.' or 'KATHARO.' prefix: loaded as a real sample, "
+                        "kept in the metadata",
+                    )
+            elif name_blank and hit is not None and not CONTROL_TYPE.search(meta_type):
                 audit.flag(
                     p,
                     i,
                     name,
-                    "metadata says blank, but the name has no 'BLANK.' prefix: "
-                    "loaded as a real sample, kept in the metadata",
+                    f"name says blank, metadata says {meta_type!r}; left as blank",
                 )
-            elif name_blank and hit is not None and not CONTROL_TYPE.search(meta.sample_type(hit)):
-                audit.flag(
-                    p,
-                    i,
-                    name,
-                    f"name says blank, metadata says {meta.sample_type(hit)!r}; left as blank",
-                )
-            elif described and not name_blank:
-                audit.flag(p, i, name, "control_description says blank, name and metadata don't")
 
             if desc_c is not None:
                 want = CONTROL_DESCRIPTION_FOR_CONTEXT_TYPE[control_context_type_for(name)]
@@ -364,8 +370,8 @@ def convert(metadata_files: dict[str, bytes], preprep_files: dict[str, bytes]) -
                     "control: presubmit creates it from the pre-prep, with its tube code",
                 )
                 continue
-            if BLANK_TYPE.search(meta.sample_type((s, i))) and key not in is_control:
-                audit.flag(s, i, name, "blank with no pre-prep row; kept")
+            if CONTROL_TYPE.search(meta.sample_type((s, i))) and key not in is_control:
+                audit.flag(s, i, name, "control with no pre-prep row; kept")
             tube, pres = r[tube_c], pre_tubes.get(key, set())
             pre = next(iter(pres)) if len(pres) == 1 else None
             if len(pres) > 1:
