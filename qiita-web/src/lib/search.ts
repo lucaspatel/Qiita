@@ -51,8 +51,10 @@ const STUDY_PAGE = 500;
 const MAX_STUDY_PAGES = 40;
 
 let studies: Promise<StudySummary[]> | null = null;
-/** Every study the caller can see, loaded once per page load. */
-export function studyIndex(): Promise<StudySummary[]> {
+/** Every study the caller can see, loaded once per page load; `fresh` reads them again
+ *  (one was just made, or shared). */
+export function studyIndex(fresh = false): Promise<StudySummary[]> {
+  if (fresh) studies = null;
   return (studies ??= (async () => {
     const all: StudySummary[] = [];
     let after: number | undefined;

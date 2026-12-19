@@ -73,6 +73,7 @@
   import TextLink from './TextLink.svelte';
   import Grid from './grid/Grid.svelte';
   import type { Col } from './grid/types';
+  import { studyIndex } from '$lib/search';
 
   // Mounted while open, so each opening starts fresh.
   let { open = $bindable(false) }: { open?: boolean } = $props();
@@ -161,11 +162,8 @@
   /** The projects whose study the sheet's id found, shown as found until changed. */
   let found = $state<Record<number, boolean>>({});
 
-  async function suggestStudies() {
-    if (!studies.length) {
-      const r = await api.studies({ limit: 200 });
-      studies = r.ok ? r.data.studies.filter((x): x is Readable => 'study_idx' in x) : [];
-    }
+  async function suggestStudies(fresh = false) {
+    if (!studies.length || fresh) studies = (await studyIndex(fresh)).filter((x): x is Readable => 'study_idx' in x);
     // A project's Qiita id names a listed study (only a listed one can be picked): by
     // its handle, which library prep writes, or by a legacy id, held as the study's idx
     // in the reserved range or else as `old_qiita_study_id` on its record.
@@ -190,8 +188,7 @@
   /** Read the studies again (one was just made, or shared), keeping the picks made. */
   async function lookAgain() {
     const kept = { ...studyFor };
-    studies = [];
-    await suggestStudies();
+    await suggestStudies(true);
     for (const [k, v] of Object.entries(kept)) studyFor[Number(k)] ??= v;
   }
   /** Each project's samples on the sheet, blanks aside (they go with the plate). */
@@ -555,7 +552,7 @@
       }
       // From here a reload follows this load.
       if (gone) return;
-      await goto(follow(runIdx, poolIdx, rows[0].primary_study_idx), { replaceState: true, keepFocus: true, noScroll: true });
+      await goto(follow(runIdx, poolIdx, rows.map((x) => x.primary_study_idx)), { replaceState: true, keepFocus: true, noScroll: true });
       // Create-missing, as the CLI does: a re-run converges on the samples made.
       const have = await api.poolSamples(runIdx, poolIdx);
       if (!have.ok) throw new Error(`The pool’s samples can’t be read: ${have.detail}`);
@@ -651,13 +648,16 @@
   });
 
   // --- following a load: `?load=run&run=&pool=&study=` ---
-  const follow = (run: number | null | undefined, pool: number, study?: number) =>
-    `?load=run&run=${run ?? ''}&pool=${pool}${study ? `&study=${study}` : ''}`;
+  // Every study the sheet's samples belong to: a merged sheet has several.
+  const follow = (run: number | null | undefined, pool: number, studies: number[]) => {
+    const st = [...new Set(studies)];
+    return `?load=run&run=${run ?? ''}&pool=${pool}${st.length ? `&study=${st.join(',')}` : ''}`;
+  };
   const tracked = $derived.by(() => {
     const r = Number(page.url.searchParams.get('run'));
     const p = Number(page.url.searchParams.get('pool'));
-    const st = Number(page.url.searchParams.get('study'));
-    return r > 0 && p > 0 ? { run: r, pool: p, study: st > 0 ? st : null } : null;
+    const studies = (page.url.searchParams.get('study') ?? '').split(',').map(Number).filter((x) => x > 0);
+    return r > 0 && p > 0 ? { run: r, pool: p, studies } : null;
   });
   type Track = { mismatch: true } | { error: string } | { c: PoolCompletion; tickets: WorkTicket[] };
   let track = $state.raw<Track | null>(null);
@@ -726,32 +726,43 @@
   // What each sample came to, once the load (and its ASVs) finished: the wet lab's
   // per-sample QC, sample by sample, worst first.
   let outcome = $state.raw<ReturnType<typeof poolOutcomes> | { error: string } | null>(null);
-  async function outcomes(t: { run: number; pool: number; study: number | null }, tickets: WorkTicket[]) {
+  async function outcomes(t: { run: number; pool: number; studies: number[] }, tickets: WorkTicket[]) {
     const asv = tickets.find((x) => x.action_id === ASVS.action_id && x.state === 'completed');
-    if (!asv || t.study == null) return;
-    const study = t.study;
+    if (!asv || !t.studies.length) return;
     const ps = await api.poolSamples(t.run, t.pool);
     if (!ps.ok) return void (outcome = { error: ps.detail });
     const samples = ps.data.samples;
-    const [qb, ref, rec] = await Promise.all([
-      api.lookupStudyBiosamples(study, 'idx', samples.map((x) => String(x.biosample_idx)), 'export_entity_id'),
-      api.reference(Number(asv.action_context?.sortmerna_reference_idx)),
-      api.studyRecord(study)
-    ]);
-    if (!qb.ok || !ref.ok || !rec.ok)
-      return void (outcome = { error: !qb.ok ? qb.detail : !ref.ok ? ref.detail : !rec.ok ? rec.detail : '' });
-    // The study's table: a sample it leaves out had no reads to denoise. (Asked by
-    // biosample, the server refuses a sample with no processed reads outright.)
-    const table = await loadFeatureTable({
-      method: ASVS.action_id,
-      parameters: { sortmerna_reference: { name: ref.data.name, version: ref.data.version }, trim: Number(asv.action_context?.trim) },
-      study: { value: rec.data.export_entity_id }
-    });
-    if (!table.ok) return void (outcome = { error: table.detail });
-    const ft = table.data;
-    const reads = new Float64Array(ft.samples.length);
-    for (let i = 0; i < ft.s.length; i++) reads[ft.s[i]] += ft.c[i];
-    const rich = richness(ft);
+    const ref = await api.reference(Number(asv.action_context?.sortmerna_reference_idx));
+    if (!ref.ok) return void (outcome = { error: ref.detail });
+    // Each study's own samples and table: a merged sheet's samples are in several studies.
+    // A sample a study's table leaves out had no reads to denoise. (Asked by biosample,
+    // the server refuses a sample with no processed reads outright.)
+    const resolved: Record<string, string> = {};
+    // eslint-disable-next-line svelte/prefer-svelte-reactivity -- local, built before it is read; never state
+    const studyOf = new Map<number, number>();
+    const columns: { biosample: string; reads: number; asvs: number }[] = [];
+    for (const study of t.studies) {
+      const [qb, rec] = await Promise.all([
+        api.lookupStudyBiosamples(study, 'idx', samples.map((x) => String(x.biosample_idx)), 'export_entity_id'),
+        api.studyRecord(study)
+      ]);
+      if (!qb.ok || !rec.ok) return void (outcome = { error: !qb.ok ? qb.detail : !rec.ok ? rec.detail : '' });
+      for (const [idx, handle] of Object.entries(qb.data.resolved as Record<string, string>)) {
+        resolved[idx] ??= handle;
+        if (!studyOf.has(Number(idx))) studyOf.set(Number(idx), study);
+      }
+      const table = await loadFeatureTable({
+        method: ASVS.action_id,
+        parameters: { sortmerna_reference: { name: ref.data.name, version: ref.data.version }, trim: Number(asv.action_context?.trim) },
+        study: { value: rec.data.export_entity_id }
+      });
+      if (!table.ok) return void (outcome = { error: table.detail });
+      const ft = table.data;
+      const reads = new Float64Array(ft.samples.length);
+      for (let i = 0; i < ft.s.length; i++) reads[ft.s[i]] += ft.c[i];
+      const rich = richness(ft);
+      ft.samples.forEach((col, k) => columns.push({ biosample: ft.biosampleOf[col], reads: reads[k], asvs: rich.get(col) ?? 0 }));
+    }
     // Each sample's own reads: what demultiplexing landed for its prep sample (none: 404).
     const landed: number[] = [];
     // Without the sheet (after a reload), each sample is named as its study names it.
@@ -762,7 +773,7 @@
           samples.slice(k, k + 12).map(async (x, j) => {
             const [r, b] = await Promise.all([
               api.sequenceRange(x.prep_sample_idx),
-              nameOf.size ? null : api.studyBiosample(study, x.biosample_idx)
+              nameOf.size ? null : api.studyBiosample(studyOf.get(x.biosample_idx) ?? t.studies[0], x.biosample_idx)
             ]);
             if (!r.ok && r.status !== 404) throw new Error(r.detail);
             landed[k + j] = r.ok ? r.data.sequence_idx_stop - r.data.sequence_idx_start + 1 : 0;
@@ -780,14 +791,13 @@
       ? nameOf
       : sampleLabels(samples.map((x, k) => ({ key: x.sequenced_pool_item_id, ...names[k] })));
     // The table names a column's biosample by its accession, else its QB.
-    const resolved = qb.data.resolved as Record<string, string>;
     outcome = poolOutcomes(
       samples.map((x, k) => ({
         label: labels.get(x.sequenced_pool_item_id) ?? x.sequenced_pool_item_id,
         biosample: x.biosample_accession ?? resolved[String(x.biosample_idx)],
         reads: landed[k]
       })),
-      ft.samples.map((col, k) => ({ biosample: ft.biosampleOf[col], reads: reads[k], asvs: rich.get(col) ?? 0 }))
+      columns
     );
   }
   const v_overlap = (v: Extract<PoolVerdict, { kind: 'overlap' }>) => v.pools.reduce((a, p) => a + p.biosamples, 0);
@@ -840,7 +850,7 @@
   );
   const followHref = $derived(
     verdict?.kind === 'same'
-      ? follow(run.state === 'ok' ? run.value.run : null, verdict.pool.sequenced_pool_idx, roster.state === 'ok' ? roster.value[0]?.primary_study_idx : undefined)
+      ? follow(run.state === 'ok' ? run.value.run : null, verdict.pool.sequenced_pool_idx, roster.state === 'ok' ? roster.value.map((x) => x.primary_study_idx) : [])
       : ''
   );
   /** This sheet's pool is loaded or loading: the action is to see it, not to load. */

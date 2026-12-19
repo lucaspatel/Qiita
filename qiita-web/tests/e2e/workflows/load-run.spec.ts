@@ -358,6 +358,25 @@ test('a failed load is tried again, and a 409 from a load already started counts
   expect(posts).toEqual(['run', 'ticket']); // the samples were registered already
 });
 
+test('a study on a later page of the study list is found by its legacy id', async ({ page, api }) => {
+  stubStudy(api);
+  stubRoster(api);
+  // A full first page of other studies; the sheet's study comes after it.
+  const others = [25010, 25009, 25008].map((idx) => studySummary({ study_idx: idx, export_entity_id: `QS${idx}` }));
+  api
+    .on('get', '/api/v1/study', ({ query }) =>
+      query.get('after_study_idx') === '25008' ? studyList([studySummary({ study_idx: STUDY, export_entity_id: QS })]) : studyList(others, 25008)
+    )
+    .on('get', '/api/v1/study/{study_idx}', ({ params }) =>
+      Number(params.study_idx) === STUDY
+        ? studyRecord({ study_idx: STUDY, export_entity_id: QS, extra_metadata: { old_qiita_study_id: '99999' } })
+        : studyRecord({ study_idx: Number(params.study_idx), export_entity_id: `QS${params.study_idx}` })
+    );
+  const dialog = await dropped(page);
+  await expect(dialog.getByText(inStudy(2, QS), { exact: true })).toBeVisible({ timeout: 60_000 });
+  await expect(dialog.getByLabel('Study for MyProject_99999')).toHaveCount(0);
+});
+
 test('a run ID with no run folder is named, and Load waits for a good one', async ({ page, api }) => {
   const { dialog } = await prepared(page, api);
   api.on('post', '/api/v1/run-folder/inspect', ({ body }) =>
@@ -822,4 +841,40 @@ test('a do-not-use sample is left out with a warning, and the rest load from a p
   await expect(dialog.getByText('sample.2: is flagged do-not-use, so presubmit leaves it out')).toBeVisible();
   expect(lastPresubmits[1].sent.check_legacy_sample_name).toBe(false); // not a converted sheet
   await expect(dialog.getByRole('button', { name: 'Load 1 sample' })).toBeEnabled();
+});
+
+
+test('a sheet of two studies: each study’s samples are read from its own table', async ({ page, api }) => {
+  const OTHER = 25084;
+  stubFollowed(api, [
+    ticketSummary({ work_ticket_idx: 29, action_id: 'golay-demux', state: 'completed', scope_target: AT, on_success: { action_id: 'amplicon', action_version: '1.1.0', action_context: {} }, follow_on_work_ticket_idx: 30 }),
+    ticketSummary({ work_ticket_idx: 30, action_id: 'amplicon', state: 'completed', scope_target: AT, action_context: { sortmerna_reference_idx: 1, trim: 150 } })
+  ], loaded(4));
+  // Biosamples 1-2 are IBD's (QS1083), 3-4 the other study's (QS1084).
+  const ownBy: Record<number, number[]> = { [IBD]: [1, 2], [OTHER]: [3, 4] };
+  api
+    .on('get', '/api/v1/study/{study_idx}', ({ params }) => {
+      const idx = Number(params.study_idx);
+      return studyRecord({ study_idx: idx, export_entity_id: idx === IBD ? 'QS1083' : 'QS1084' });
+    })
+    .on('post', '/api/v1/study/{study_idx}/biosample/lookup', ({ params }) => {
+      const own = ownBy[Number(params.study_idx)];
+      return { resolved: Object.fromEntries(own.map((n) => [n, `QB${n}`])), missing: [1, 2, 3, 4].filter((n) => !own.includes(n)).map(String) };
+    })
+    .on('get', '/api/v1/sequence-range/{prep_sample_idx}', ({ params }) => ({ ...sequenceRange(Number(params.prep_sample_idx)), sequence_idx_stop: 300 }));
+  const tableOf = (ns: number[]) =>
+    Buffer.from(
+      featureTableAnswer(
+        { method: 'amplicon', samples: ns.map((n) => ({ export_id: `QM${n}`, biosample: `QB${n}` })) },
+        ns.map((n) => ({ sample: `QM${n}`, feature: 'QF1', value: 100, sequence: 'ACGT', md5: null }))
+      )
+    );
+  await page.route(/\/feature-table$/, (route) => {
+    const own = JSON.stringify(route.request().postDataJSON()).includes('QS1084') ? [3, 4] : [1, 2];
+    return route.fulfill({ body: tableOf(own), contentType: 'application/vnd.apache.arrow.stream' });
+  });
+  await page.goto(`/workflows?load=run&run=16&pool=25018&study=${IBD},${OTHER}`);
+  const dialog = page.getByRole('dialog', { name: 'Load a run' });
+  await expect(dialog.getByText('4 samples with ASVs', { exact: true })).toBeVisible();
+  await expect(dialog.getByText(/no ASVs/)).toHaveCount(0);
 });
