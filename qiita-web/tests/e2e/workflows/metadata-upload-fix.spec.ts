@@ -44,10 +44,10 @@ async function openUploader(page: Page, api: FakeApi, { metameq = {} as FakeMeta
 }
 
 /** Load a sheet and click Validate: nothing is checked until then. */
-async function load(page: Page, text: string | Buffer, name = 'plate1.tsv') {
+async function load(page: Page, text: string | Buffer, name = 'plate1.tsv', check = true) {
   const buffer = typeof text === 'string' ? Buffer.from(text) : text;
   await page.getByRole('dialog').locator('input[type=file]').first().setInputFiles({ name, mimeType: 'text/tab-separated-values', buffer });
-  await runCheck(page.getByRole('dialog'));
+  if (check) await runCheck(page.getByRole('dialog'));
 }
 
 const uploadButton = (page: Page) => page.getByRole('dialog').getByRole('button', { name: /^(Upload \d+ samples?|Uploading…)$/ });
@@ -111,6 +111,18 @@ test("values that don't fit their field are marked on their cells and listed, ea
   await list.locator('li', { hasText: "'3 months' is not a number" }).getByRole('button', { name: 'gut.4' }).click();
   await expect(selected(await cell(page, 'host_age', 3))).toBeAttached();
   await expect(selected(await cell(page, 'latitude', 3))).toHaveCount(0);
+});
+
+test('a must-fix finding holds Upload until its cell is fixed', async ({ page, api }) => {
+  await openUploader(page, api);
+  await load(page, tsv([{ sample_name: 'gut.1', ...HUMAN_STOOL, host_age: '3 months' }]));
+  const list = await checked(page);
+  await expect(uploadButton(page)).toBeDisabled();
+  await expect(uploadButton(page)).toHaveAttribute('title', 'Fix the 1 must-fix finding first');
+  await list.getByRole('button', { name: 'gut.1' }).click();
+  await page.keyboard.type('3');
+  await page.keyboard.press('Enter');
+  await expect(uploadButton(page)).toBeEnabled();
 });
 
 test("after picking a finding the user can type the fix straight into its cell", async ({ page, api }) => {
@@ -283,7 +295,7 @@ test.describe('Excel artifacts', () => {
       fields: [...FIELDS, biosampleField({ biosample_study_field_idx: 20, display_name: 'collector', unique_in_study: false })]
     });
     const csv = 'sample_name,collector,host_common_name,sample_type\ngut.1,"Smith, J",human,feces\n';
-    await load(page, csv, 'plate1.csv');
+    await load(page, csv, 'plate1.csv', false);
     await expect(dialog.getByText('1 × 4', { exact: true })).toBeVisible();
     await uploadButton(page).click();
     await expect(dialog.getByText(/✓ Created 1 biosample/)).toBeVisible({ timeout: 3_000 });

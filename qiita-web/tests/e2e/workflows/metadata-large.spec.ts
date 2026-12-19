@@ -50,7 +50,8 @@ test(`a ${ROWS} × ${COLUMNS} sheet loads, is checked, and an edit far into it a
   await expect(page.locator(`[role=grid] tbody tr[data-index="${last}"]`)).toBeInViewport();
 
   expect((await columnValues(page, 'host_age')).length).toBe(ROWS);
-  await expect(dialog.getByRole('button', { name: `Upload ${ROWS} samples` })).toBeEnabled();
+  // The finding must be fixed before the sheet uploads.
+  await expect(dialog.getByRole('button', { name: `Upload ${ROWS} samples` })).toBeDisabled();
 });
 
 test(`a study of ${ROWS} stored samples opens on its Samples tab and saves an edit`, async ({ page, api }) => {

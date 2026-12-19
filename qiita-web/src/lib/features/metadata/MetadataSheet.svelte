@@ -63,7 +63,8 @@
     actions,
     notice,
     server = [],
-    fill = false
+    fill = false,
+    mustFix = $bindable([])
   }: {
     /** The fields, each checked whether shown or not. */
     columns: Column[];
@@ -98,6 +99,9 @@
     server?: Problem[];
     /** Fill a flex parent's remaining height (the grid scrolls within it) instead of `height`. */
     fill?: boolean;
+    /** Out: the findings shown that must be fixed, errors on the sheet. A check that
+     *  couldn't run is not one. */
+    mustFix?: Problem[];
   } = $props();
 
   const ID = '__sample';
@@ -270,9 +274,10 @@
   // A refusal of a whole row is marked on its name.
   const refusedHere = $derived(server.map((p) => (p.at?.column === idColumn.label ? { ...p, at: { ...p.at, column: ID } } : p)));
   const lastLine = (msg: string) => msg.trim().split('\n').filter(Boolean).at(-1) ?? msg;
+  const checkFailed = $derived((outcome?.errors ?? []).map((e): Problem => ({ level: 'error', message: `Couldn't validate: ${lastLine(e)}` })));
   const shownProblems = $derived<Problem[]>([
     ...repeats,
-    ...(outcome?.errors ?? []).map((e): Problem => ({ level: 'error', message: `Couldn't validate: ${lastLine(e)}` })),
+    ...checkFailed,
     ...(outcome?.needsType
       ? [{ level: 'warning', message: `Not checked: pick a ${[!types?.context.host && 'host', !types?.context.sample && 'sample type'].filter(Boolean).join(' and ')}` } as Problem]
       : []),
@@ -286,6 +291,9 @@
       (p) => (!p.at || !pending.has(`${p.at.row}:${p.at.column}`)) && !(p.ai && dismissed.has(dismissKey(p)))
     )
   ]);
+  $effect(() => {
+    mustFix = shownProblems.filter((p) => p.level === 'error' && !checkFailed.includes(p));
+  });
   // A clean check needs no band below the toolbar; it says so beside Revalidate.
   const band = $derived(shownProblems.length > 0 || (settings.llm.enabled && ai.running));
   const shownIssues = $derived(

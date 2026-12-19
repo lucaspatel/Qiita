@@ -20,6 +20,7 @@
   import { alreadyStored, readSheet } from './upload';
   import { studyMetadata } from '$lib/studyMetadata.svelte';
   import { isPreflightControl } from '$lib/preflight/controlName';
+  import { coveredBy, mergeReports, splitRows } from './bulkParts';
   import { cellOf, columnsOf, SAMPLE_NAME, type Changes, type Sheet } from './validate';
 
   let {
@@ -238,16 +239,22 @@
 
   // Two rows of one name would be one sample twice: the sheet's findings name them.
   const repeated = $derived(repeatedNames(sheet.names, SAMPLE_NAME).length > 0);
-  const ready = $derived(!!ownerIdx && idCol >= 0 && storedRead && toSend.length > 0 && !repeated && !clash && !submitting);
+  // The sheet's must-fix findings, on a row it sends or on the sheet as a whole, hold Upload.
+  let mustFix = $state<Problem[]>([]);
+  const blocking = $derived(mustFix.filter((p) => !p.at || !leftOut.has(p.at.row)).length);
+  const ready = $derived(!!ownerIdx && idCol >= 0 && storedRead && toSend.length > 0 && !repeated && !clash && !submitting && !blocking);
 
   // The server's report on how the upload would use each column, until it is approved
   // (the upload sent again with its code). An edit drops it; a rename replaces it by
   // asking again.
   let preview = $state<BulkImportPreview | null>(null);
+  // A sheet sent in parts: each part's code, from its own report; `preview` is their merge.
+  let partCodes: (string | null)[] = [];
   const made = $derived(new Set(preview?.report.new_study_local_field_columns.map((c) => c.column) ?? []));
   $effect(() => {
     void [sheet, changes, idFieldName];
     preview = null;
+    partCodes = [];
   });
 
   // `approve` sends the report's code; without it the import only reports. A refresh
@@ -261,6 +268,12 @@
     void [sheet, changes, idFieldName];
     sent++;
   });
+  // A sheet over one request's caps goes in parts (see bulkParts). Without approval each
+  // part only reports (an empty report creates at once, as for a single request), and
+  // the parts' reports show as one. Approved, each part is sent with its code; a part
+  // whose report changed only because an earlier part made its fields is sent again with
+  // its new code, and one that asks anything new stops the upload there.
+  let partNote = $state('');
   async function upload(approve = true) {
     const mine = ++sent;
     submitting = true;
@@ -268,24 +281,50 @@
     refreshing = !approve;
     result = null;
     submitErr = '';
+    partNote = '';
     refreshFailed = false;
-    const r = await api.bulkImportBiosamples(studyIdx, samples(), sentColumns, approve ? preview?.approval_code : undefined);
+    const rows = samples();
+    const parts = splitRows(rows);
+    const approved = approve && preview ? preview : null;
+    const codes = approved ? partCodes : [];
+    const saved: BulkImportResult['results'] = [];
+    const reports: BulkImportPreview[] = [];
+    let failed: Awaited<ReturnType<typeof api.bulkImportBiosamples>> | null = null;
+    let failedAt = 0;
+    for (const [k, [a, b]] of parts.entries()) {
+      let r = await api.bulkImportBiosamples(studyIdx, rows.slice(a, b), sentColumns, approved ? (codes[k] ?? undefined) : undefined);
+      if (approved && 'preview' in r && coveredBy(r.preview.report, approved.report))
+        r = await api.bulkImportBiosamples(studyIdx, rows.slice(a, b), sentColumns, r.preview.approval_code);
+      if (r.ok) saved.push(...r.data.results);
+      else if ('preview' in r && !approved) reports.push(r.preview);
+      else {
+        failed = r;
+        failedAt = a;
+        break;
+      }
+      // Each part's code by its place, for the approved upload to send.
+      if (!approved) codes[k] = 'preview' in r ? r.preview.approval_code : null;
+    }
     submitting = false;
     refreshing = false;
     // A report or a refresh's answer for an earlier sheet is dropped; an upload's other
     // answers are not, since they say whether samples were created.
-    if (mine !== sent && (!approve || 'preview' in r)) return;
-    if ('preview' in r) {
+    if (mine !== sent && !saved.length && (!failed || 'preview' in failed)) return;
+    // Saved parts drop out of the sheet as stored samples, so a retry sends the rest.
+    if (saved.length && (failed || reports.length)) onUploaded?.();
+    if (!failed && reports.length) {
       // A stale code is answered with the current report and a new code.
-      preview = r.preview;
+      partCodes = codes;
+      preview =
+        parts.length === 1 ? reports[0] : { message: reports[0].message, approval_code: '', report: mergeReports(reports.map((x) => x.report)) };
+      if (saved.length) partNote = `${saved.length} samples were saved; approve to upload the rest.`;
       return;
     }
+    const was = preview;
     preview = null;
-    // A 409 on a refresh means a sample is already in the study: shown as on upload.
-    refreshFailed = !approve && !r.ok && r.status !== 409;
-    submitConflict = !r.ok && r.status === 409;
-    if (r.ok) {
-      result = r.data;
+    partCodes = [];
+    if (!failed) {
+      result = { results: saved };
       onUploaded?.();
       // Back to the drop zone; the success banner reports the result.
       headers = [];
@@ -294,11 +333,22 @@
       renames = [];
       loaded = false;
       fileName = '';
-    } else if ('refused' in r) {
+      return;
+    }
+    if (saved.length) partNote = `${saved.length} of ${rows.length} samples were saved before a part stopped. Upload again to send the rest.`;
+    if ('preview' in failed) {
+      // A later part asks what the approved report didn't: approve that too, with the rest.
+      preview = { ...failed.preview, approval_code: '', report: mergeReports([...(was ? [was.report] : []), failed.preview.report]) };
+      return;
+    }
+    // A 409 on a refresh means a sample is already in the study: shown as on upload.
+    refreshFailed = !approve && failed.status !== 409;
+    submitConflict = failed.status === 409;
+    if ('refused' in failed) {
       // Listed with the sheet's other findings, on their cells: no banner to repeat them.
-      refused = r.refused.flatMap(onSheet);
+      refused = failed.refused.map((e) => ({ ...e, row: e.row + failedAt })).flatMap(onSheet);
     } else {
-      submitErr = errorText(r);
+      submitErr = errorText(failed);
     }
   }
 
@@ -387,11 +437,12 @@
         <Alert tone="error" variant="banner">
           {submitErr}
           <span class="text-xs text-red-600/80"
-            >No samples were created: {submitConflict
-              ? 'a sample already in this study is changed on the Samples tab, not added again.'
-              : 'fix them and upload again.'}</span
+            >{partNote || 'No samples were created:'}
+            {submitConflict ? 'A sample already in this study is changed on the Samples tab, not added again.' : partNote ? '' : 'fix them and upload again.'}</span
           >
         </Alert>
+      {:else if partNote}
+        <Alert tone="warn" variant="banner">{partNote}</Alert>
       {/if}
       {#if leftOut.size}
         {@const names = (rows: number[]) => rows.slice(0, 5).map((r) => sheet.names[r]).join(', ') + (rows.length > 5 ? ` and ${rows.length - 5} more` : '')}
@@ -419,6 +470,7 @@
         server={[...refusedLeft.map((p) => ({ ...p, source: 'qiita' as const })), ...reported, ...renamed]}
         idColumn={{ label: SAMPLE_NAME, values: sheet.names }}
         bind:changes
+        bind:mustFix
         editable
         fill
       >
@@ -446,7 +498,11 @@
         variant="primary"
         onclick={() => upload()}
         disabled={!ready}
-        title={repeated ? 'Each sample needs its own name: see the rows listed below' : undefined}
+        title={repeated
+          ? 'Each sample needs its own name: see the rows listed below'
+          : blocking
+            ? `Fix the ${blocking} must-fix finding${blocking === 1 ? '' : 's'} first`
+            : undefined}
         >{refreshing
           ? 'Checking…'
           : submitting
