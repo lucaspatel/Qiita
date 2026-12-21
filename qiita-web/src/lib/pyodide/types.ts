@@ -85,6 +85,8 @@ export interface MetameqValidationResult {
   taxonomy: TypeTaxonomy | null;
   typeColumns?: { host: TypeColumn[]; sample: TypeColumn[] } | null;
   resolvedContext: { host: ResolvedAxisContext | null; sample: ResolvedAxisContext | null } | null;
+  /** The fields metameq rewrites before checking (its pre-transformers). */
+  transformedFields?: string[];
   stdout?: string;
   stderr?: string;
   summary: {

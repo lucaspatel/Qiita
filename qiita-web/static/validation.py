@@ -128,6 +128,28 @@ def _with_sample_type_maps(config: dict) -> dict:
     return config
 
 
+# The date fields metameq's own date transformer reformats, which its standards leave
+# off: a value it can't parse is left as it is, for validation to report.
+_DATE_FIELDS = ("collection_date", "collection_timestamp")
+
+
+def _with_date_transformers(config: dict) -> dict:
+    """`config` with metameq's date transformer on each date field that has none, so a
+    date written another way (11/18/24) is offered in the standard form. Mutates and
+    returns it."""
+    pre = config.setdefault("metadata_transformers", {}).setdefault("pre_transformers", {})
+    for field in _DATE_FIELDS:
+        pre.setdefault(
+            field,
+            {
+                "function": "transform_date_to_formatted_date",
+                "overwrite_non_nans": True,
+                "sources": [field],
+            },
+        )
+    return config
+
+
 def _type_taxonomy(config: dict) -> dict:
     """The config's host/sample type vocabulary, for the resolution modal: the
     valid host types, the valid sample types under each, the reverse map (which
@@ -295,6 +317,7 @@ def run_metameq_validation(
         "taxonomy": None,
         "typeColumns": None,
         "resolvedContext": None,
+        "transformedFields": [],
         "stdout": "",
         "stderr": "",
         "summary": {"totalRows": 0, "validRows": 0, "errorCount": 0},
@@ -319,9 +342,16 @@ def run_metameq_validation(
 
         # 3. Load config and its type taxonomy, and the columns that could hold
         #    each type (what the caller offers to pick from)
-        config = _with_sample_type_maps(_with_insdc_missing_terms(extract_config_dict(config_path)))
+        config = _with_date_transformers(
+            _with_sample_type_maps(_with_insdc_missing_terms(extract_config_dict(config_path)))
+        )
         taxonomy = _type_taxonomy(config)
         result["taxonomy"] = taxonomy
+        # The fields metameq rewrites before it checks them: a value it rewrote is
+        # valid only in its rewritten form, which the page offers.
+        result["transformedFields"] = sorted(
+            (config.get("metadata_transformers") or {}).get("pre_transformers") or {}
+        )
         names = {axis: _type_names(config, axis, taxonomy) for axis in ("host", "sample")}
         matches = {axis: _column_matches(raw_df, names[axis]) for axis in ("host", "sample")}
         result["typeColumns"] = matches

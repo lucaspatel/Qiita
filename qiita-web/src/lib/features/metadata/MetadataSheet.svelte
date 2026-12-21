@@ -244,7 +244,7 @@
       }
       const review = result.review;
       const errors = (review?.errors ?? result.errors ?? []).map((e) => e.message);
-      lastExtension = extensionFixes(input, result.extendedMetadata);
+      lastExtension = extensionFixes(input, result.extendedMetadata, result.transformedFields);
       plain = sheetChecks(input);
       runAi(input, review ?? null, result.taxonomy);
       outcome = review ? { ...placed(review, input), errors, reviewed: true } : { issues: new Map(), problems: [], errors, reviewed: false };

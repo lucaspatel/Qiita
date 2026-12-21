@@ -155,7 +155,12 @@ export function placeReview(review: Review, input: MetameqInput, idColumn: strin
  *  on the sheet's column for the field.
  *  `extended` is its extended metadata, one record per row, keyed by sample name: the
  *  k-th record of a name is the k-th row of that name. */
-export function extensionFixes(input: MetameqInput, extended: Record<string, unknown>[] | null | undefined): Problem[] {
+export function extensionFixes(
+  input: MetameqInput,
+  extended: Record<string, unknown>[] | null | undefined,
+  transformed: string[] = []
+): Problem[] {
+  const rewrites = new Set(transformed);
   const unclaimed = rowsByName(input);
   const colOf = new Map(input.headers.map((h, i) => [h, i]));
   const out: Problem[] = [];
@@ -168,7 +173,22 @@ export function extensionFixes(input: MetameqInput, extended: Record<string, unk
       const value = raw == null ? '' : String(raw);
       const column = input.columnOf.get(field) ?? field;
       const c = colOf.get(column);
-      if (column === SAMPLE_NAME || !value.trim() || (c !== undefined && input.rows[row][c].trim()) || fixed.has(column)) continue;
+      const had = c === undefined ? '' : input.rows[row][c].trim();
+      if (column === SAMPLE_NAME || !value.trim() || fixed.has(column)) continue;
+      // A filled cell is offered only where metameq rewrote it, which it checked in the
+      // rewritten form: a must-fix until the rewrite is applied. A rewrite that only
+      // extends the value (a date given a time) leaves it as valid as it was.
+      if (had) {
+        if (!rewrites.has(field) || value.startsWith(had)) continue;
+        fixed.add(column);
+        out.push({
+          level: 'error',
+          message: `metameq writes '${value}'`,
+          at: { row, column, label: name, value: had },
+          fix: { value, label: value, source: 'auto' }
+        });
+        continue;
+      }
       fixed.add(column);
       out.push({
         level: 'warning',

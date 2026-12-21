@@ -247,6 +247,17 @@ describe('extensionFixes', () => {
   it('offers nothing without an extension', () => {
     expect(extensionFixes(input, null)).toEqual([]);
   });
+
+  it('offers a rewrite of a filled cell as a must-fix, only for a field metameq rewrites and only where it changes the value', () => {
+    const dated = [sample(1, { collection_date: '11/18/24', ph: '7' }), sample(2, { collection_date: '2024-11-19', ph: '7' })];
+    const rewritten = [
+      { sample_name: 'QB1', collection_date: '2024-11-18 00:00', ph: '7.0' },
+      { sample_name: 'QB2', collection_date: '2024-11-19 00:00', ph: '7.0' }
+    ];
+    expect(extensionFixes(metameqInput(dated), rewritten, ['collection_date']).map((p) => [p.at?.row, p.at?.column, p.level, p.fix?.value])).toEqual([
+      [0, 'collection_date', 'error', '2024-11-18 00:00']
+    ]);
+  });
 });
 
 describe("metameq's names for Qiita's columns", () => {
