@@ -20,8 +20,19 @@ from typing import NamedTuple
 
 import asyncpg
 
+from . import require_transaction
 from ._sample_helpers import fetch_study_idxs_by_entity_idx
+from .biosample import fetch_biosample
 from .prep_sample_metadata import PREP_SAMPLE_METADATA_SPEC
+
+
+class RetiredBiosampleError(Exception):
+    """A prep_sample was asked for on a retired biosample. Its text is the
+    user-facing refusal."""
+
+    def __init__(self, biosample_idx: int) -> None:
+        super().__init__(f"biosample {biosample_idx} is retired")
+        self.biosample_idx = biosample_idx
 
 
 async def fetch_active_study_idxs_for_prep_sample(
@@ -50,15 +61,12 @@ async def fetch_active_study_idxs_by_prep_sample_idx(
     """Batched `fetch_active_study_idxs_for_prep_sample`: one query for a whole
     cohort, keyed by prep_sample_idx.
 
-    A sample with no active link is **absent from the mapping**, not present
-    with an empty list — the caller must decide what an unlinked sample means,
-    and the two gates that ask differ. The work-ticket submit gate lets it pass;
-    the alignment read gate denies it, because failing open on a data-integrity
-    anomaly is the wrong default when the question is "may this person read
-    this".
+    A prep_sample with no active link is **absent from the mapping**, not
+    present with an empty list: the caller decides what an unlinked prep_sample
+    means.
 
     Exists so a per-study access check over a large cohort costs one query plus
-    one lookup per DISTINCT study, rather than one round trip per sample — a
+    one lookup per DISTINCT study, rather than one round trip per prep_sample — a
     pool's cohort can run to thousands. Uncapped for the same reason the
     single-sample version is: the gate must see every linked study to be
     correct. Empty input short-circuits, mirroring
@@ -252,8 +260,16 @@ async def insert_prep_sample(
     no place in a supertype create call. Retirement and metadata-touch
     timestamps are populated by triggers, defaults, or schema CHECKs.
 
-    Raises asyncpg.PostgresError on FK violation or constraint failure.
+    Must run inside a transaction. Raises RetiredBiosampleError when the
+    biosample is retired, and
+    asyncpg.PostgresError on FK violation or constraint failure.
     """
+    require_transaction(conn)
+    # The lock is held to commit, so a concurrent retire (which locks the row for
+    # update) either waits for this insert or commits first and is seen here.
+    biosample = await fetch_biosample(conn, biosample_idx, lock="key_share")
+    if biosample is not None and biosample["retired"]:
+        raise RetiredBiosampleError(biosample_idx)
     # Single INSERT carrying every supertype caller-settable column.
     return await conn.fetchval(
         "INSERT INTO qiita.prep_sample ("
